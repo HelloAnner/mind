@@ -2,7 +2,6 @@ import React from 'react';
 import { useLocalization } from '@fluent/react';
 import cx from 'classnames';
 import IconThumbnails from '../../../../res/icons/20/thumbnail.svg';
-import IconAnnotations from '../../../../res/icons/20/annotation.svg';
 import IconOutline from '../../../../res/icons/20/outline.svg';
 import SearchBox from './search-box';
 
@@ -36,10 +35,6 @@ function Sidebar(props) {
 		}
 		toggleCollapsed(props.outline, checkCollapsed(props.outline));
 		props.onUpdateOutline([...props.outline]);
-	}
-
-	function handleSearchInput(query) {
-		props.onChangeFilter({ ...props.filter, query });
 	}
 
 	function handleOutlineSearchInput(query) {
@@ -116,16 +111,6 @@ function Sidebar(props) {
 						><IconThumbnails/></button>
 					}
 					<button
-						id="viewAnnotations"
-						className={cx('toolbar-button', { active: props.view === 'annotations' })}
-						tabIndex={-1}
-						title={l10n.getString('reader-show-annotations')}
-						role="tab"
-						aria-selected={props.view === 'annotations' }
-						aria-controls="annotationsView"
-						onClick={() => props.onChangeView('annotations')}
-					><IconAnnotations/></button>
-					<button
 						id="viewOutline"
 						className={cx('toolbar-button', { active: props.view === 'outline' })}
 						tabIndex={-1}
@@ -138,13 +123,6 @@ function Sidebar(props) {
 					><IconOutline/></button>
 				</div>
 				<div className="end">
-					{props.view === 'annotations' &&
-						<SearchBox
-							query={props.filter.query}
-							onInput={handleSearchInput}
-							placeholder={l10n.getString('reader-search-annotations')}
-						/>
-					}
 					{props.view === 'outline' &&
 						<SearchBox
 							query={props.outlineQuery}
@@ -157,9 +135,6 @@ function Sidebar(props) {
 			<div id="sidebarContent" className="sidebar-content">
 				<div className={cx("viewWrapper", { hidden: props.view !== 'thumbnails'})}>
 					{props.thumbnailsView}
-				</div>
-				<div id="annotationsView" role="tabpanel" aria-labelledby="viewAnnotations" className={cx("viewWrapper", { hidden: props.view !== 'annotations'})}>
-					{props.annotationsView}
 				</div>
 				<div className={cx("viewWrapper", { hidden: props.view !== 'outline'})} role="tabpanel">
 					{props.outlineView}

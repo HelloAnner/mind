@@ -21,4 +21,10 @@
 		inset-block: 0;
 		inset-inline: 0;
 	}
+
+	&.sidebar-resizer-right {
+		inset-inline-start: auto;
+		inset-inline-end: var(--annotations-sidebar-width);
+		bottom: var(--bottom-placeholder-height);
+	}
 }

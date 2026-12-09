@@ -223,6 +223,21 @@ class Reader {
 			onSetVoice: data => this._setReadAloudVoice(data),
 		});
 
+		let savedAnnotationsSidebarOpen = false;
+		let savedAnnotationsSidebarWidth = 280;
+		try {
+			savedAnnotationsSidebarOpen = window.localStorage?.getItem('zotero.reader.annotationsSidebarOpen') === 'true';
+			let parsedWidth = parseInt(window.localStorage?.getItem('zotero.reader.annotationsSidebarWidth'), 10);
+			if (parsedWidth >= 180 && parsedWidth <= 1000) {
+				savedAnnotationsSidebarWidth = parsedWidth;
+			}
+		} catch (e) {}
+
+		let initialSidebarView = options.sidebarView !== undefined ? options.sidebarView : 'outline';
+		if (initialSidebarView === 'annotations') {
+			initialSidebarView = 'outline';
+		}
+
 		this._state = {
 			splitType: null,
 			splitSize: '50%',
@@ -260,7 +275,9 @@ class Reader {
 			pageLabels: [],
 			sidebarOpen: options.sidebarOpen !== undefined ? options.sidebarOpen : true,
 			sidebarWidth: options.sidebarWidth !== undefined ? options.sidebarWidth : 240,
-			sidebarView: options.sidebarView !== undefined ? options.sidebarView : 'annotations',
+			sidebarView: initialSidebarView,
+			annotationsSidebarOpen: options.annotationsSidebarOpen !== undefined ? options.annotationsSidebarOpen : savedAnnotationsSidebarOpen,
+			annotationsSidebarWidth: options.annotationsSidebarWidth !== undefined ? options.annotationsSidebarWidth : savedAnnotationsSidebarWidth,
 			contextPaneOpen: options.contextPaneOpen !== undefined ? options.contextPaneOpen : false,
 			bottomPlaceholderHeight: options.bottomPlaceholderHeight || null,
 			toolbarPlaceholderWidth: options.toolbarPlaceholderWidth || 0,
@@ -428,6 +445,12 @@ class Reader {
 						onResizeSidebar={(width) => {
 							this.setSidebarWidth(width);
 							this._onChangeSidebarWidth(width);
+						}}
+						onToggleAnnotationsSidebar={(open) => {
+							this.toggleAnnotationsSidebar(open);
+						}}
+						onResizeAnnotationsSidebar={(width) => {
+							this.setAnnotationsSidebarWidth(width);
 						}}
 						onChangeTheme={(theme) => {
 							if (getCurrentColorScheme(this._state.colorScheme) === 'dark') {
@@ -618,7 +641,6 @@ class Reader {
 
 	_updateState(state, init) {
 		let previousState = this._state;
-
 		this._state = { ...this._state, ...state };
 		this._readerRef.current?.setState(this._state);
 
@@ -765,6 +787,10 @@ class Reader {
 			this._activeSecondaryView?.setSidebarOpen(this._state.sidebarOpen);
 		}
 
+		if (init || this._state.annotationsSidebarOpen !== previousState.annotationsSidebarOpen) {
+			document.body.classList.toggle('annotations-sidebar-open', this._state.annotationsSidebarOpen);
+		}
+
 		if (init || this._state.splitType !== previousState.splitType) {
 			document.body.classList.remove('enable-horizontal-split-view');
 			document.body.classList.remove('enable-vertical-split-view');
@@ -818,6 +844,10 @@ class Reader {
 
 		if (init || this._state.sidebarWidth !== previousState.sidebarWidth) {
 			document.documentElement.style.setProperty('--sidebar-width', this._state.sidebarWidth + 'px');
+		}
+
+		if (init || this._state.annotationsSidebarWidth !== previousState.annotationsSidebarWidth) {
+			document.documentElement.style.setProperty('--annotations-sidebar-width', this._state.annotationsSidebarWidth + 'px');
 		}
 
 		if (init || this._state.bottomPlaceholderHeight !== previousState.bottomPlaceholderHeight) {
@@ -2562,7 +2592,7 @@ class Reader {
 								this._enableAnnotationDeletionFromComment = true;
 								setTimeout(() => {
 									let content;
-									if (this._state.sidebarOpen && this._state.sidebarView === 'annotations') {
+									if (this._state.annotationsSidebarOpen) {
 										content = document.querySelector(`[data-sidebar-annotation-id="${id}"] .comment .content`);
 									}
 									else {
@@ -2632,6 +2662,10 @@ class Reader {
 	}
 
 	setSidebarView(view) {
+		if (view === 'annotations') {
+			this.toggleAnnotationsSidebar(true);
+			return;
+		}
 		this._updateState({ sidebarView: view });
 	}
 
@@ -2681,6 +2715,23 @@ class Reader {
 			open = !this._state.sidebarOpen;
 		}
 		this._updateState({ sidebarOpen: open });
+	}
+
+	toggleAnnotationsSidebar(open) {
+		if (open === undefined) {
+			open = !this._state.annotationsSidebarOpen;
+		}
+		try {
+			window.localStorage?.setItem('zotero.reader.annotationsSidebarOpen', String(!!open));
+		} catch (e) {}
+		this._updateState({ annotationsSidebarOpen: !!open });
+	}
+
+	setAnnotationsSidebarWidth(width) {
+		try {
+			window.localStorage?.setItem('zotero.reader.annotationsSidebarWidth', String(width));
+		} catch (e) {}
+		this._updateState({ annotationsSidebarWidth: width });
 	}
 
 	setContextPaneOpen(open) {

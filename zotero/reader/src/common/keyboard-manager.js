@@ -231,9 +231,8 @@ export class KeyboardManager {
 			// Prevent text selection if not inside a text box
 			if (!isTextBox(event.target)) {
 				event.preventDefault();
-				// If sidebar is open and Mod-A was inside a view or sidebar, select visible annotations
-				if (this._reader._state.sidebarOpen
-					&& this._reader._state.sidebarView === 'annotations'
+				// If annotations sidebar is open and Mod-A was inside a view or sidebar, select visible annotations
+				if (this._reader._state.annotationsSidebarOpen
 					&& (view || event.target.closest('#annotationsView'))) {
 					let selectedAnnotationIDs = this._reader._state.annotations.filter(x => !x._hidden).map(x => x.id);
 					this._reader._updateState({ selectedAnnotationIDs });

@@ -11,7 +11,11 @@ async function getReader(signatures) {
 	const t1 = Date.now();
 
 	const modulePath = path.join(__dirname, '..', 'reader');
-	
+	const targetDir = path.join(__dirname, '..', 'build', 'resource', 'reader');
+	const localBuildDir = path.join(modulePath, 'build', 'zotero');
+	const localPdfDir = path.join(localBuildDir, 'pdf');
+	const pdfMjsPath = path.join(localPdfDir, 'build', 'pdf.mjs');
+
 	let hash = '09af7187f0b219cec3e32f5fec56f77269a44b67';
 	if (await fs.pathExists(path.join(modulePath, '.git'))) {
 		try {
@@ -19,47 +23,50 @@ async function getReader(signatures) {
 			hash = stdout.trim();
 		} catch (e) {}
 	}
-	
-	if (!('reader' in signatures) || signatures['reader'].hash !== hash) {
-		const targetDir = path.join(__dirname, '..', 'build', 'resource', 'reader');
-		try {
-			const filename = hash + '.zip';
-			const tmpDir = path.join(__dirname, '..', 'tmp', 'builds', 'reader');
-			const url = buildsURL + 'reader/' + filename;
 
-			await fs.remove(targetDir);
-			await fs.ensureDir(targetDir);
-			await fs.ensureDir(tmpDir);
-
-			await exec(
-				`cd ${tmpDir}`
-				+ ` && (test -f ${filename} || curl -f ${url} -o ${filename})`
-				+ ` && unzip ${filename} zotero/* -d ${targetDir}`
-			);
-
-			// Move the contents of zotero/ up a level (not in the shell, whose glob
-			// handling breaks on Windows paths)
-			for (let entry of await fs.readdir(path.join(targetDir, 'zotero'))) {
-				await fs.move(path.join(targetDir, 'zotero', entry), path.join(targetDir, entry));
-			}
-			await fs.remove(path.join(targetDir, 'zotero'));
+	// Ensure prebuilt pdf.js assets exist inside reader/build/zotero/pdf
+	if (!(await fs.pathExists(pdfMjsPath))) {
+		const existingTargetPdf = path.join(targetDir, 'pdf');
+		if (await fs.pathExists(path.join(existingTargetPdf, 'build', 'pdf.mjs'))) {
+			await fs.ensureDir(localBuildDir);
+			await fs.copy(existingTargetPdf, localPdfDir);
 		}
-		catch (e) {
-			if (!e.message?.includes('The requested URL returned error: 403')) {
-				console.error(e);
+		else {
+			try {
+				const filename = hash + '.zip';
+				const tmpDir = path.join(__dirname, '..', 'tmp', 'builds', 'reader');
+				const url = buildsURL + 'reader/' + filename;
+				await fs.ensureDir(tmpDir);
+				await fs.ensureDir(localBuildDir);
+				await exec(
+					`cd ${tmpDir}`
+					+ ` && (test -f ${filename} || curl -f ${url} -o ${filename})`
+					+ ` && unzip -o ${filename} 'zotero/pdf/*' -d ${tmpDir}/extracted`
+				);
+				await fs.copy(path.join(tmpDir, 'extracted', 'zotero', 'pdf'), localPdfDir);
+				await fs.remove(path.join(tmpDir, 'extracted'));
 			}
-			await exec('npm ci', { cwd: modulePath });
-			// The reader's npm scripts use POSIX shell syntax, which cmd.exe (npm's default
-			// script shell on Windows) can't run
-			await exec('npm run build:zotero --script-shell=bash', { cwd: modulePath });
-			if (!fs.pathExists(path.join(modulePath, 'build', 'zotero', 'pdf', 'build', 'pdf.mjs'))) {
-				throw new Error('pdf.js build failed to produce output');
+			catch (e) {
+				await exec('PDFJS_CONFIG=zotero bash pdfjs/build', { cwd: modulePath });
 			}
-			await fs.copy(path.join(modulePath, 'build', 'zotero'), targetDir);
 		}
-		signatures['reader'] = { hash };
 	}
-	
+
+	if (!(await fs.pathExists(path.join(modulePath, 'node_modules')))) {
+		await exec('npm ci', { cwd: modulePath });
+	}
+
+	// Always build local reader source with webpack (preserves build/zotero/pdf)
+	await exec('npx webpack --config-name zotero', { cwd: modulePath, maxBuffer: 20 * 1024 * 1024 });
+
+	if (!(await fs.pathExists(pdfMjsPath))) {
+		throw new Error('pdf.js build failed to produce output');
+	}
+
+	await fs.remove(targetDir);
+	await fs.copy(localBuildDir, targetDir);
+	signatures['reader'] = { hash: 'local' };
+
 	const t2 = Date.now();
 
 	return {

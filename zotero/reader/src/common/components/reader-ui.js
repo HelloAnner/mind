@@ -2,6 +2,7 @@ import React, { Fragment, useState, useRef, useImperativeHandle } from 'react';
 import { LocalizationProvider, ReactLocalization } from "@fluent/react";
 import Toolbar from './toolbar';
 import Sidebar from './sidebar/sidebar';
+import AnnotationsSidebar from './sidebar/annotations-sidebar';
 import SelectionPopup from './view-popup/selection-popup';
 import FindPopup from './view-popup/find-popup';
 import AnnotationPopup from './view-popup/annotation-popup';
@@ -63,7 +64,7 @@ function View(props) {
 			}
 			{state[name + 'ViewAnnotationPopup']
 				&& (
-					(!state.sidebarOpen || state.sidebarView !== 'annotations')
+					!state.annotationsSidebarOpen
 					&& state.annotations.find(x => x.id === state[name + 'ViewAnnotationPopup'].annotation.id)
 				)
 				&& <AnnotationPopup
@@ -130,6 +131,7 @@ const ReaderUI = React.forwardRef((props, ref) => {
 						usePhysicalPageNumbers={viewStats.usePhysicalPageNumbers}
 						percentage={viewStats.percentage || ''}
 						sidebarOpen={state.sidebarOpen}
+						annotationsSidebarOpen={state.annotationsSidebarOpen}
 						enableZoomOut={viewStats.canZoomOut}
 						enableZoomIn={viewStats.canZoomIn}
 						enableZoomReset={viewStats.canZoomReset}
@@ -150,6 +152,7 @@ const ReaderUI = React.forwardRef((props, ref) => {
 						showContextPaneToggle={showContextPaneToggle}
 						showReadAloudToggle={props.enableReadAloud}
 						onToggleSidebar={props.onToggleSidebar}
+						onToggleAnnotationsSidebar={props.onToggleAnnotationsSidebar}
 						onZoomIn={props.onZoomIn}
 						onZoomOut={props.onZoomOut}
 						onZoomReset={props.onZoomReset}
@@ -188,25 +191,6 @@ const ReaderUI = React.forwardRef((props, ref) => {
 										onNavigate={props.onNavigate}
 									/>
 								}
-								annotationsView={
-									<AnnotationsView
-										ref={annotationsViewRef}
-										type={props.type}
-										readOnly={state.readOnly}
-										filter={state.filter}
-										annotations={state.annotations}
-										selectedIDs={state.selectedAnnotationIDs}
-										authorName="test"
-										onSelectAnnotations={props.onSelectAnnotations}
-										onUpdateAnnotations={props.onUpdateAnnotations}
-										onSetDataTransferAnnotations={props.onSetDataTransferAnnotations}
-										onOpenTagsPopup={props.onOpenTagsPopup}
-										onOpenPageLabelPopup={props.onOpenPageLabelPopup}
-										onOpenAnnotationContextMenu={props.onOpenAnnotationContextMenu}
-										onOpenSelectorContextMenu={props.onOpenSelectorContextMenu}
-										onChangeFilter={props.onChangeFilter}
-									/>
-								}
 								outlineView={
 									<OutlineView
 										outline={state.outline}
@@ -227,6 +211,34 @@ const ReaderUI = React.forwardRef((props, ref) => {
 					<SplitViewResizer onResize={props.onResizeSplitView}/>
 					{state.splitType && <View {...props} primary={false} state={state} />}
 				</div>
+				{state.annotationsSidebarOpen === true &&
+					<Fragment>
+						<SidebarResizer side="right" onResize={props.onResizeAnnotationsSidebar}/>
+						<AnnotationsSidebar
+							filter={state.filter}
+							onChangeFilter={props.onChangeFilter}
+							annotationsView={
+								<AnnotationsView
+									ref={annotationsViewRef}
+									type={props.type}
+									readOnly={state.readOnly}
+									filter={state.filter}
+									annotations={state.annotations}
+									selectedIDs={state.selectedAnnotationIDs}
+									authorName="test"
+									onSelectAnnotations={props.onSelectAnnotations}
+									onUpdateAnnotations={props.onUpdateAnnotations}
+									onSetDataTransferAnnotations={props.onSetDataTransferAnnotations}
+									onOpenTagsPopup={props.onOpenTagsPopup}
+									onOpenPageLabelPopup={props.onOpenPageLabelPopup}
+									onOpenAnnotationContextMenu={props.onOpenAnnotationContextMenu}
+									onOpenSelectorContextMenu={props.onOpenSelectorContextMenu}
+									onChangeFilter={props.onChangeFilter}
+								/>
+							}
+						/>
+					</Fragment>
+				}
 				{state.contextMenu && <ContextMenu params={state.contextMenu} onClose={props.onCloseContextMenu}/>}
 				{state.labelPopup && <LabelPopup params={state.labelPopup} onUpdateAnnotations={props.onUpdateAnnotations} onClose={props.onCloseLabelPopup}/>}
 				{state.passwordPopup && <PasswordPopup params={state.passwordPopup} onEnterPassword={props.onEnterPassword}/>}

@@ -22,6 +22,7 @@ import IconImage from '../../../res/icons/20/annotate-area.svg';
 import IconInk from '../../../res/icons/20/annotate-ink.svg';
 import IconEraser from '../../../res/icons/20/annotate-eraser.svg';
 import IconFind from '../../../res/icons/20/magnifier.svg';
+import IconAnnotations from '../../../res/icons/20/annotation.svg';
 import IconReadAloud from '../../../res/icons/20/read-aloud.svg';
 import IconChevronDown8 from '../../../res/icons/8/chevron-8.svg';
 import IconGoBack from '../../../res/icons/20/go-back.svg';
@@ -270,6 +271,14 @@ function Toolbar(props) {
 			</div>
 			<div className="end">
 				<CustomSections type="Toolbar"/>
+				<button
+					id="annotationsSidebarToggle"
+					className={cx('toolbar-button annotations-sidebar-toggle', { active: props.annotationsSidebarOpen })}
+					title={l10n.getString('reader-show-annotations')}
+					tabIndex={-1}
+					aria-pressed={props.annotationsSidebarOpen}
+					onClick={() => props.onToggleAnnotationsSidebar(!props.annotationsSidebarOpen)}
+				><IconAnnotations/></button>
 				<button
 					id="appearance"
 					className={cx('toolbar-button', { active: props.appearancePopup })}

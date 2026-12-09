@@ -6,7 +6,8 @@ const SIDEBAR_MIN_WIDTH = 180; // Pixels
 
 function SidebarResizer(props) {
 	const [resizing, setResizing] = useState(false);
-	const handlePointerMoveCallback = useCallback(handlePointerMove, [resizing]);
+	const isRight = props.side === 'right';
+	const handlePointerMoveCallback = useCallback(handlePointerMove, [resizing, isRight]);
 	const handlePointerUpCallback = useCallback(handlePointerUp, [resizing]);
 
 	useEffect(() => {
@@ -22,10 +23,9 @@ function SidebarResizer(props) {
 		if (!resizing) {
 			return;
 		}
-		let width = event.clientX;
-		if (document.documentElement.dir === 'rtl') {
-			width = window.innerWidth - width;
-		}
+		let isRtl = document.documentElement.dir === 'rtl';
+		let fromRight = isRight ? !isRtl : isRtl;
+		let width = fromRight ? (window.innerWidth - event.clientX) : event.clientX;
 		let maxWidth = Math.floor(window.innerWidth / 2);
 		if (width > maxWidth) {
 			width = maxWidth;
@@ -46,7 +46,7 @@ function SidebarResizer(props) {
 
 	return (
 		<div
-			className={cx('sidebar-resizer', { resizing })}
+			className={cx('sidebar-resizer', { 'sidebar-resizer-right': isRight, resizing })}
 			onPointerDown={handlePointerDown}
 		/>
 	);

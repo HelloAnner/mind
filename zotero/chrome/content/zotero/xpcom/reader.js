@@ -333,7 +333,9 @@ class ReaderInstance {
 			autoDisableNoteTool: Zotero.Prefs.get('reader.autoDisableTool.note'),
 			autoDisableTextTool: Zotero.Prefs.get('reader.autoDisableTool.text'),
 			autoDisableImageTool: Zotero.Prefs.get('reader.autoDisableTool.image'),
-			sidebarView: Zotero.Prefs.get('reader.lastSidebarTab'),
+			sidebarView: Zotero.Prefs.get('reader.lastSidebarTab') === 'annotations'
+				? 'outline'
+				: Zotero.Prefs.get('reader.lastSidebarTab'),
 			popupPositions: this._getPopupPositions(),
 			enableReadAloud: true,
 			readAloudVoices: this._getReadAloudVoices(),

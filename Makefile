@@ -1,4 +1,4 @@
-.PHONY: help setup build install open stop dev watch clean
+.PHONY: help setup check check-all build install open stop dev watch clean
 
 ZOTERO_DIR  := zotero
 APP_NAME    := Zotero.app
@@ -9,8 +9,10 @@ CHANNEL     := source
 
 help:
 	@echo "Available targets:"
-	@echo "  make install  - Production build Zotero.app, install to /Applications, and relaunch"
-	@echo "  make build    - Production build Zotero.app into $(STAGE_APP)"
+	@echo "  make install    - Run static check, production build Zotero.app, install to /Applications, and relaunch"
+	@echo "  make check      - Run static ESLint checks (syntax/no-undef) on modified JS/JSX files"
+	@echo "  make check-all  - Run static ESLint checks on core modified reader files"
+	@echo "  make build      - Run static check and production build Zotero.app into $(STAGE_APP)"
 	@echo "  make open     - Launch $(INSTALL_APP)"
 	@echo "  make stop     - Gracefully stop running Zotero instances"
 	@echo "  make dev      - Fast incremental dev build & run from staging"
@@ -27,7 +29,13 @@ setup:
 		cd "$(ZOTERO_DIR)" && app/scripts/fetch_xulrunner -p m; \
 	fi
 
-build: setup
+check: setup
+	@node scripts/check.mjs
+
+check-all: setup
+	@node scripts/check.mjs --all
+
+build: setup check
 	@echo "==> [1/4] Building JS/SCSS/submodules (production)..."
 	cd "$(ZOTERO_DIR)" && NODE_ENV=production NODE_OPTIONS=--openssl-legacy-provider node js-build/build.js
 	@echo "==> [2/4] Cleaning stale symlinks in build/..."
