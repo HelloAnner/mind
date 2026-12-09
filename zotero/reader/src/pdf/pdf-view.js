@@ -165,6 +165,7 @@ class PDFView {
 		this._lastFocusedObject = null;
 
 		this._lastNavigationTime = 0;
+		this._outlineSyncTimeout = null;
 
 		this._scrolling = false;
 		this._dragging = false;
@@ -2343,6 +2344,15 @@ class PDFView {
 			this._onManualNavigation();
 		}
 		this._lastNavigationTime = Date.now();
+		clearTimeout(this._outlineSyncTimeout);
+		// Sync outline highlight after non-outline navigations (e.g. clicking annotations/links)
+		if (options.block !== 'start') {
+			this._outlineSyncTimeout = setTimeout(() => {
+				if (!this._destroyed && this._iframeWindow?.PDFViewerApplication?.pdfDocument) {
+					this._updateViewStats();
+				}
+			}, 650);
+		}
 		if (location.annotationID && this._annotations.find(x => x.id === location.annotationID)) {
 			let annotation = this._annotations.find(x => x.id === location.annotationID);
 			this.navigateToPosition(annotation.position, options);
@@ -4354,21 +4364,30 @@ class PDFView {
 	};
 
 	_updateViewStats() {
+		let pdfViewer = this._iframeWindow.PDFViewerApplication.pdfViewer;
 		let {
 			currentPageNumber,
 			currentScaleValue,
 			pagesCount,
 			scrollMode,
 			spreadMode
-		} = this._iframeWindow.PDFViewerApplication.pdfViewer;
+		} = pdfViewer;
 
 		let pageIndex = currentPageNumber - 1;
 
 		let outlinePath = null;
-		// Do not set the outline path if navigation has just been triggered,
-		// because the actual location in the document can be different
-		if (this._outline && Date.now() - this._lastNavigationTime > 1500) {
-			outlinePath = getOutlinePath(this._outline, pageIndex);
+		// Do not override the outline path immediately after a manual click navigation
+		if (this._outline && Date.now() - this._lastNavigationTime > 500) {
+			let loc = pdfViewer._location;
+			let locPageIndex = (loc?.pageNumber ?? currentPageNumber) - 1;
+			let viewportTop = null;
+			if (loc && typeof loc.top === 'number') {
+				let scale = loc.scale || pdfViewer.currentScale || 1;
+				// Anchor ~180px below the top edge of the viewport so headings entering the
+				// upper reading area are highlighted naturally
+				viewportTop = loc.top - (180 / scale);
+			}
+			outlinePath = getOutlinePath(this._outline, locPageIndex, viewportTop);
 		}
 
 		this._onChangeViewStats({

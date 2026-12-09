@@ -16,22 +16,30 @@
 					text-decoration: none;
 					display: block;
 					height: auto;
-					font-size: .6875rem;
-					line-height: 1.2;
+					font-size: .8125rem;
+					line-height: 1.35;
 					-moz-user-select: none;
 					user-select: none;
 					white-space: normal;
-					padding: 0.21875rem;
+					padding: 0.25rem 0.375rem;
+					border-radius: 5px;
 					cursor: pointer;
 				}
 
+				&:hover .title {
+					background-color: var(--fill-quinary);
+				}
+
 				&.active .title {
-					outline: 3px solid var(--accent-blue50);
+					background-color: var(--accent-blue10);
+					color: var(--fill-primary);
+					font-weight: 500;
+					outline: 2px solid var(--accent-blue50);
 					border-radius: 5px;
 				}
 
 				.toggle {
-					height: 1.25rem;
+					height: 1.45rem;
 					width: 9px;
 					flex-shrink: 0;
 					color: var(--fill-secondary);

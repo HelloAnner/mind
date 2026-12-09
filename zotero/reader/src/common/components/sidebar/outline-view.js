@@ -2,6 +2,34 @@ import React, { useEffect, useRef } from 'react';
 import cx from 'classnames';
 import IconChevronDown8 from '../../../../res/icons/8/chevron-8.svg';
 
+function expandByDefault(items) {
+	let changed = false;
+	for (let item of items) {
+		if (item.items?.length) {
+			if (item.expanded === undefined) {
+				item.expanded = true;
+				changed = true;
+			}
+			if (expandByDefault(item.items)) {
+				changed = true;
+			}
+		}
+	}
+	return changed;
+}
+
+function hasActive(items) {
+	for (let item of items) {
+		if (item.active) {
+			return true;
+		}
+		if (item.items?.length && hasActive(item.items)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 function clearActive(items) {
 	for (let item of items) {
 		item.active = false;
@@ -123,13 +151,30 @@ function OutlineView({ outline, currentOutlinePath, onNavigate, onOpenLink, onUp
 	let containerRef = useRef();
 
 	useEffect(() => {
-		if (currentOutlinePath && !needsActivation(outline, currentOutlinePath)) {
+		if (!outline) {
+			return;
+		}
+		let changed = expandByDefault(outline);
+		if (currentOutlinePath && !hasActive(outline)) {
+			setActive(outline, currentOutlinePath);
+			changed = true;
+			setTimeout(() => {
+				containerRef.current?.querySelector('.active')?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+			}, 150);
+		}
+		if (changed) {
+			handleUpdate();
+		}
+	}, [outline]);
+
+	useEffect(() => {
+		if (outline && currentOutlinePath && !needsActivation(outline, currentOutlinePath)) {
 			clearActive(outline);
 			setActive(outline, currentOutlinePath);
 			handleUpdate();
 			setTimeout(() => {
-				containerRef.current.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-			}, 200);
+				containerRef.current?.querySelector('.active')?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+			}, 150);
 		}
 	}, [currentOutlinePath]);
 
