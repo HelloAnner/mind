@@ -1,0 +1,88 @@
+.PHONY: help setup build install open stop dev watch clean
+
+ZOTERO_DIR  := zotero
+APP_NAME    := Zotero.app
+STAGE_APP   := $(ZOTERO_DIR)/app/staging/$(APP_NAME)
+INSTALL_DIR := /Applications
+INSTALL_APP := $(INSTALL_DIR)/$(APP_NAME)
+CHANNEL     := source
+
+help:
+	@echo "Available targets:"
+	@echo "  make install  - Production build Zotero.app, install to /Applications, and relaunch"
+	@echo "  make build    - Production build Zotero.app into $(STAGE_APP)"
+	@echo "  make open     - Launch $(INSTALL_APP)"
+	@echo "  make stop     - Gracefully stop running Zotero instances"
+	@echo "  make dev      - Fast incremental dev build & run from staging"
+	@echo "  make watch    - Watch JS/SCSS changes in $(ZOTERO_DIR)"
+	@echo "  make clean    - Clean build and staging directories"
+
+setup:
+	@if [ ! -d "$(ZOTERO_DIR)/node_modules" ]; then \
+		echo "==> Installing npm dependencies..."; \
+		cd "$(ZOTERO_DIR)" && npm install; \
+	fi
+	@if [ ! -d "$(ZOTERO_DIR)/app/xulrunner" ]; then \
+		echo "==> Fetching macOS Gecko runtime..."; \
+		cd "$(ZOTERO_DIR)" && app/scripts/fetch_xulrunner -p m; \
+	fi
+
+build: setup
+	@echo "==> [1/4] Building JS/SCSS/submodules (production)..."
+	cd "$(ZOTERO_DIR)" && NODE_ENV=production NODE_OPTIONS=--openssl-legacy-provider node js-build/build.js
+	@echo "==> [2/4] Cleaning stale symlinks in build/..."
+	@if [ -d "$(ZOTERO_DIR)/build" ]; then \
+		find -L "$(ZOTERO_DIR)/build" -type l -delete; \
+	fi
+	@echo "==> [3/4] Assembling production $(APP_NAME) (compressed + optimized omni.ja)..."
+	@set -euo pipefail; \
+	HASH=$$(git rev-parse --short HEAD 2>/dev/null || echo "7371c34"); \
+	BUILD_DIR=$$(mktemp -d); \
+	trap 'rm -rf "$$BUILD_DIR"' EXIT; \
+	ROOT_ABS=$$(cd "$(ZOTERO_DIR)" && pwd); \
+	"$$ROOT_ABS/app/scripts/prepare_build" -s "$$ROOT_ABS/build" -o "$$BUILD_DIR" -c "$(CHANNEL)" -m "$$HASH"; \
+	"$$ROOT_ABS/app/build.sh" -d "$$BUILD_DIR" -p m -c "$(CHANNEL)" -s; \
+	echo "==> [4/4] Ad-hoc signing $(APP_NAME) for macOS..."; \
+	"$$ROOT_ABS/app/scripts/codesign_local" "$$ROOT_ABS/app/staging/$(APP_NAME)"
+	@echo "==> Production build ready: $(STAGE_APP)"
+
+stop:
+	@if pgrep -f "Zotero.app/Contents/MacOS/zotero" >/dev/null 2>&1; then \
+		echo "==> Gracefully stopping running Zotero..."; \
+		osascript -e 'tell application id "org.zotero.zotero-source" to quit' >/dev/null 2>&1 || true; \
+		osascript -e 'tell application id "org.zotero.zotero" to quit' >/dev/null 2>&1 || true; \
+		pkill -TERM -f "Zotero.app/Contents/MacOS/zotero" >/dev/null 2>&1 || true; \
+		for i in 1 2 3 4 5 6 7 8 9 10; do \
+			if ! pgrep -f "Zotero.app/Contents/MacOS/zotero" >/dev/null 2>&1; then \
+				break; \
+			fi; \
+			sleep 1; \
+		done; \
+		if pgrep -f "Zotero.app/Contents/MacOS/zotero" >/dev/null 2>&1; then \
+			echo "==> Force stopping lingering Zotero process..."; \
+			pkill -KILL -f "Zotero.app/Contents/MacOS/zotero" >/dev/null 2>&1 || true; \
+			sleep 1; \
+		fi; \
+	fi
+
+open:
+	@echo "==> Launching $(INSTALL_APP)..."
+	open -a "$(INSTALL_APP)"
+
+install: build stop
+	@echo "==> Installing $(STAGE_APP) -> $(INSTALL_APP)..."
+	rm -rf "$(INSTALL_APP)"
+	ditto "$(STAGE_APP)" "$(INSTALL_APP)"
+	@echo "==> Launching $(INSTALL_APP)..."
+	open -a "$(INSTALL_APP)"
+	@echo "==> Done! Installed and launched $(INSTALL_APP)"
+
+dev:
+	cd "$(ZOTERO_DIR)" && app/scripts/build_and_run
+
+watch:
+	cd "$(ZOTERO_DIR)" && npm start
+
+clean:
+	cd "$(ZOTERO_DIR)" && npm run clean
+	rm -rf "$(ZOTERO_DIR)/app/staging" "$(ZOTERO_DIR)/app/tmp"

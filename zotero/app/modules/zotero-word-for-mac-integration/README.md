@@ -1,0 +1,82 @@
+# Zotero Word for Mac Integration
+
+This is a Firefox add-on that consists of a library written in ObjC that communicates with Microsoft Word out of process using AppleScript, a js-ctypes wrapper for said library, and a template that is installed into Microsoft Word to communicate with Zotero.
+
+## ObjC Library
+
+### To Build the ObjC Library
+Run `scripts/build_dylib.sh` (needs Xcode). It builds `install/libZoteroWordIntegration.dylib`
+(universal, arm64 and x86_64) from `build/src/libZoteroMacWordIntegration.xcodeproj`, and checks
+that it runs on macOS 10.15, the oldest macOS that Zotero supports. Zotero crashes on older macOS
+if the dylib needs a newer one. Recent Xcode versions only accept deployment targets from macOS 12,
+so the project sets `MACOSX_DEPLOYMENT_TARGET` to 12.0 and `LLVM_TARGET_TRIPLE_OS_VERSION`, which
+the compiler and linker use, to macOS 10.15.
+
+## Template
+
+`install/Zotero.dotm` is the template that Zotero installs into Word's startup folder. Its VBA
+source is unpacked into `build/template/Zotero.dotm/word/vbaProject.bin` so that changes can be
+reviewed.
+
+### To Modify the Template
+- Quit Word, and remove Zotero.dotm from Word's startup folder
+  (`~/Library/Group Containers/UBF8T346G9.Office/User Content/Startup/Word`) or uncheck it in
+  Tools -> Templates and Add-ins, so that the installed copy isn't loaded alongside the one being
+  edited
+- Open `install/Zotero.dotm` with File -> Open in Word. Opening it from Finder creates a new
+  document based on the template instead
+- Open Tools -> Macro -> Visual Basic Editor and edit the modules of the `ZoteroTemplate` project,
+  or remove a module and import its new version with File -> Import File
+- Go to Debug -> Compile ZoteroTemplate to ensure there are no code errors, and save
+- Run `build/template/unpack_templates.sh` (needs Python 2 for `build/tools/officeparser`) and
+  check the diff
+
+The VBA project of Zotero.dotm is named `ZoteroTemplate` (Properties window in the Visual Basic
+Editor), and the plugin calls the macros by their full name,
+`ZoteroTemplate.ZoteroMacros.<macro>`, so that macros of the same name in other templates aren't
+used. Keep the name when rebuilding the template.
+
+### Word automation
+
+The plugin automates Word in one of two ways:
+
+- With macros in the template (`ZoteroMacros.bas`), which `resource/macroDocument.mjs` calls
+  through `build/src/macros.m`. This is preferred.
+- With Scripting Bridge (the rest of `build/src`). Word handles one Apple Event per display frame
+  (17 ms on a 60 Hz display), and most operations take many events, so this is slow.
+
+The plugin falls back to Scripting Bridge if the installed template doesn't have the macros it
+expects, for example when the template failed to update or Word hasn't been restarted since the
+update, and for documents that store citations as bookmarks.
+
+When the macro input or output format changes, increase `PROTOCOL_VERSION` in `ZoteroMacros.bas`
+and `macroDocument.mjs`, `templateVersion$` in `Zotero.bas`, and `TEMPLATE_VERSIONS.MacWord16` in
+Zotero's `integration.js`, so that Zotero asks users with an older template to update the plugin.
+
+## Development Starter's Guide
+
+Start by opening the dotm/dot template in Word. Word templates have support for custom macros and adding UI elements
+to call the macros, which is how the extension is implemented on Word. 
+RibbonUI can be edited by extracting the dotm file. To edit the .dot template UI Word for Windows 2003 is needed.
+In VBA Macros code you will see that calls to Zotero are
+executed by writing commands to a file named `.zoteroIntegrationPipe`. The command format is:
+
+```.bash
+echo "MacWord2016 <commandName>" > $PIPE
+```
+
+The pipe is created in [zoteroMacWordIntegration2016Pipe.js](https://github.com/zotero/zotero-word-for-mac-integration/blob/823fd6daed429b43070eab2ea2195384944d58d6/components/zoteroMacWordIntegration2016Pipe.js#L34-L34)
+for Word 2016 or [integration.js](https://github.com/zotero/zotero/blob/aa783878dee10ebb9f0649593ac52354d51947c7/chrome/content/zotero/xpcom/integration.js#L68-L68)
+for Word 2011 and older, and requests are handled in [integration.js](https://github.com/zotero/zotero/blob/aa783878dee10ebb9f0649593ac52354d51947c7/chrome/content/zotero/xpcom/integration.js#L2273-L2273).
+
+Zotero talks to Word via [js-ctypes bindings](https://github.com/zotero/zotero-word-for-mac-integration/blob/00d9743f40649178b0eaa39d7d0ae2427e714bb1/components/zoteroMacWordIntegration.js#L74-L74)
+to an [ObjC library](https://github.com/zotero/zotero-word-for-mac-integration/blob/f6d9042e35892050a717f7837e05b63f6bcb3135/build/src/zoteroMacWordIntegration.h).
+The ObjC library itself utilises ScriptBridge to call [AppleScript commands](https://github.com/zotero/zotero-word-for-mac-integration/blob/952ac04bf2748a79c8cc54eadc1a8f8cabacbc2d/build/src/Word.h)
+and interact with a running Word process. Header files, such as `Word.h`, are generated by running
+
+```.bash
+sdef /Applications/Microsoft\ Word.app | sdp -fh --basename Word
+```
+
+as explained in [Scripting Bridge Programming Guide](https://developer.apple.com/library/content/documentation/Cocoa/Conceptual/ScriptingBridgeConcepts/UsingScriptingBridge/UsingScriptingBridge.html).
+AppleScript command definitions can be found within ScriptEditor > File > Open Dictionary...

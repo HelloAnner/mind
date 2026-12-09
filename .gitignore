@@ -1,0 +1,33 @@
+.DS_Store
+*~
+
+# Dependencies
+node_modules/
+
+# Zotero build & runtime outputs
+zotero/build/
+zotero/.signatures.json
+zotero/tmp/
+zotero/app/cache/
+zotero/app/config-custom.sh
+zotero/app/dist/
+zotero/app/lastrev/
+zotero/app/staging/
+zotero/app/tmp/
+zotero/app/xulrunner/
+
+# Submodule build artifacts
+zotero/note-editor/build/
+zotero/note-editor/locales/
+zotero/reader/build/
+zotero/document-worker/build/
+
+# Large non-source test fixtures & demos in submodules
+zotero/reader/pdfjs/pdf.js/test/
+zotero/reader/pdfjs/pdf.js/examples/
+zotero/reader/demo/
+zotero/reader/test/
+zotero/document-worker/pdf.js/test/
+zotero/document-worker/pdf.js/examples/
+zotero/document-worker/test/
+zotero/note-editor/test/
