@@ -4,6 +4,66 @@ import { getString } from "../utils/locale";
 import { getPref, setPref } from "../utils/prefs";
 import { addTranslateTask, getLastTranslateTask } from "../utils/task";
 import { slice } from "../utils/str";
+import {
+  cycleSelectedRate,
+  cycleSelectedVoice,
+  getSelectedRate,
+  getSelectedVoice,
+  getTTSState,
+  hasEnglishText,
+  subscribeTTSStatus,
+  toggleSpeakEnglish,
+} from "./tts";
+
+const SPEAKER_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-inline-end:5px;flex-shrink:0"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
+const STOP_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" style="margin-inline-end:5px;flex-shrink:0"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`;
+
+let ttsSubscribed = false;
+
+function refreshPopupTTSButtons(popup: HTMLDivElement | null) {
+  if (!popup) return;
+  const idPrefix = popup.getAttribute(`${config.addonRef}-prefix`);
+  if (!idPrefix) return;
+  const playBtn = popup.querySelector(
+    `#${idPrefix}-tts-play`,
+  ) as HTMLButtonElement | null;
+  const voiceBtn = popup.querySelector(
+    `#${idPrefix}-tts-voice`,
+  ) as HTMLButtonElement | null;
+  const rateBtn = popup.querySelector(
+    `#${idPrefix}-tts-rate`,
+  ) as HTMLButtonElement | null;
+
+  const { status } = getTTSState();
+  const voice = getSelectedVoice();
+  const rate = getSelectedRate();
+
+  if (playBtn) {
+    if (status === "loading") {
+      playBtn.innerHTML = `${SPEAKER_ICON_SVG}Loading…`;
+    } else if (status === "playing") {
+      playBtn.innerHTML = `${STOP_ICON_SVG}Stop`;
+    } else {
+      playBtn.innerHTML = `${SPEAKER_ICON_SVG}Read`;
+    }
+  }
+  if (voiceBtn) {
+    voiceBtn.textContent = voice.shortLabel;
+    voiceBtn.title = `Voice: ${voice.label} (click to switch)`;
+  }
+  if (rateBtn) {
+    rateBtn.textContent = `${rate.toFixed(rate === 1 ? 1 : 2)}x`;
+    rateBtn.title = `Speed: ${rate}x (click to switch)`;
+  }
+}
+
+function ensureTTSSubscribed() {
+  if (ttsSubscribed) return;
+  ttsSubscribed = true;
+  subscribeTTSStatus(() => {
+    refreshPopupTTSButtons(addon.data.popup.currentPopup || null);
+  });
+}
 
 export function updateReaderPopup() {
   const popup = addon.data.popup.currentPopup;
@@ -24,6 +84,9 @@ export function updateReaderPopup() {
   const translateButton = popup?.querySelector(
     `#${makeId("translate")}`,
   ) as HTMLDivElement;
+  const ttsBar = popup?.querySelector(
+    `#${makeId("ttsbar")}`,
+  ) as HTMLDivElement | null;
   const textarea = popup?.querySelector(
     `#${makeId("text")}`,
   ) as HTMLTextAreaElement;
@@ -31,7 +94,8 @@ export function updateReaderPopup() {
     `#${makeId("addtonote")}`,
   ) as HTMLDivElement;
 
-  const updateHidden = (elem: HTMLElement, hidden: boolean) => {
+  const updateHidden = (elem: HTMLElement | null, hidden: boolean) => {
+    if (!elem) return;
     if (hidden) {
       elem.style.display = "none";
     } else {
@@ -42,6 +106,7 @@ export function updateReaderPopup() {
   if (!enablePopup) {
     updateHidden(audiobox, true);
     updateHidden(translateButton, true);
+    updateHidden(ttsBar, true);
     updateHidden(textarea, true);
     updateHidden(addToNoteButton, true);
     return;
@@ -51,6 +116,12 @@ export function updateReaderPopup() {
     return;
   }
   popup.setAttribute("translate-task-id", task.id);
+
+  const showTTS = hasEnglishText(task.raw || addon.data.translate.selectedText);
+  if (ttsBar) {
+    ttsBar.style.display = showTTS ? "flex" : "none";
+    refreshPopupTTSButtons(popup);
+  }
 
   if (task.audio.length > 0 && getPref("showPlayBtn")) {
     audiobox.innerHTML = "";
@@ -142,6 +213,12 @@ export function buildReaderPopup(
   const onTextAreaCopy = getOnTextAreaCopy(popup, makeId("text"));
 
   const hidePopupTextarea = getPref("enableHidePopupTextarea") as boolean;
+  ensureTTSSubscribed();
+  const initialVoice = getSelectedVoice();
+  const initialRate = getSelectedRate();
+  const initialShowTTS = hasEnglishText(
+    annotation?.text || addon.data.translate.selectedText,
+  );
   append(
     ztoolkit.UI.createElement(doc, "fragment", {
       children: [
@@ -189,6 +266,122 @@ export function buildReaderPopup(
             },
           ],
           ignoreIfExists: true,
+        },
+        {
+          tag: "div",
+          id: makeId("ttsbar"),
+          classList: [`${config.addonRef}-readerpopup`],
+          styles: {
+            display: initialShowTTS ? "flex" : "none",
+            alignItems: "center",
+            gap: "4px",
+            width: "calc(100% - 4px)",
+            margin: "4px 2px 2px",
+          },
+          ignoreIfExists: true,
+          children: [
+            {
+              tag: "button",
+              namespace: "html",
+              id: makeId("tts-play"),
+              classList: ["toolbar-button", "wide-button"],
+              attributes: {
+                tabindex: "-1",
+                title: "Read English aloud (Edge Neural TTS)",
+              },
+              styles: {
+                flex: "1 1 auto",
+                margin: "0",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+              },
+              properties: {
+                innerHTML: `${SPEAKER_ICON_SVG}Read`,
+              },
+              listeners: [
+                {
+                  type: "click",
+                  listener: (ev: Event) => {
+                    ev.stopPropagation();
+                    const text =
+                      getLastTranslateTask({ type: "text" })?.raw ||
+                      addon.data.translate.selectedText ||
+                      annotation?.text ||
+                      "";
+                    void toggleSpeakEnglish(text);
+                  },
+                },
+              ],
+            },
+            {
+              tag: "button",
+              namespace: "html",
+              id: makeId("tts-voice"),
+              classList: ["toolbar-button"],
+              attributes: {
+                tabindex: "-1",
+                title: `Voice: ${initialVoice.label} (click to switch)`,
+              },
+              styles: {
+                minWidth: "36px",
+                padding: "0 6px",
+                fontSize: "11px",
+                fontWeight: "500",
+                margin: "0",
+              },
+              properties: {
+                textContent: initialVoice.shortLabel,
+              },
+              listeners: [
+                {
+                  type: "click",
+                  listener: (ev: Event) => {
+                    ev.stopPropagation();
+                    cycleSelectedVoice();
+                    refreshPopupTTSButtons(popup);
+                    if (getTTSState().status !== "idle") {
+                      const text =
+                        getLastTranslateTask({ type: "text" })?.raw ||
+                        addon.data.translate.selectedText ||
+                        annotation?.text ||
+                        "";
+                      void toggleSpeakEnglish(text, true);
+                    }
+                  },
+                },
+              ],
+            },
+            {
+              tag: "button",
+              namespace: "html",
+              id: makeId("tts-rate"),
+              classList: ["toolbar-button"],
+              attributes: {
+                tabindex: "-1",
+                title: `Speed: ${initialRate}x (click to switch)`,
+              },
+              styles: {
+                minWidth: "38px",
+                padding: "0 5px",
+                fontSize: "11px",
+                margin: "0",
+              },
+              properties: {
+                textContent: `${initialRate.toFixed(initialRate === 1 ? 1 : 2)}x`,
+              },
+              listeners: [
+                {
+                  type: "click",
+                  listener: (ev: Event) => {
+                    ev.stopPropagation();
+                    cycleSelectedRate();
+                    refreshPopupTTSButtons(popup);
+                  },
+                },
+              ],
+            },
+          ],
         },
         {
           tag: "textarea",
