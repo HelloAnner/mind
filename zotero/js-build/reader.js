@@ -52,12 +52,17 @@ async function getReader(signatures) {
 		}
 	}
 
-	if (!(await fs.pathExists(path.join(modulePath, 'node_modules')))) {
-		await exec('npm ci', { cwd: modulePath });
+	if (!(await fs.pathExists(path.join(modulePath, 'node_modules', '.bin', 'webpack')))) {
+		const env = { ...process.env };
+		delete env.NODE_ENV;
+		delete env.npm_config_allow_scripts;
+		delete env.NPM_CONFIG_ALLOW_SCRIPTS;
+		env.NPM_CONFIG_USERCONFIG = '/dev/null';
+		await exec('npm ci --include=dev', { cwd: modulePath, env });
 	}
 
 	// Always build local reader source with webpack (preserves build/zotero/pdf)
-	await exec('npx webpack --config-name zotero', { cwd: modulePath, maxBuffer: 20 * 1024 * 1024 });
+	await exec('./node_modules/.bin/webpack --config-name zotero', { cwd: modulePath, maxBuffer: 20 * 1024 * 1024 });
 
 	if (!(await fs.pathExists(pdfMjsPath))) {
 		throw new Error('pdf.js build failed to produce output');

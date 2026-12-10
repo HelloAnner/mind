@@ -50,7 +50,14 @@ async function getDocumentWorker(signatures) {
 		}
 		catch (e) {
 			console.error(e);
-			await exec('npm ci', { cwd: modulePath });
+			if (!(await fs.pathExists(path.join(modulePath, 'node_modules')))) {
+				const env = { ...process.env };
+				delete env.NODE_ENV;
+				delete env.npm_config_allow_scripts;
+				delete env.NPM_CONFIG_ALLOW_SCRIPTS;
+				env.NPM_CONFIG_USERCONFIG = '/dev/null';
+				await exec('npm ci --include=dev', { cwd: modulePath, env });
+			}
 			await exec('npm run build', { cwd: modulePath });
 			await fs.copy(path.join(modulePath, 'build'), targetDir);
 			let missingFiles = await getMissingFiles(targetDir);
