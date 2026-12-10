@@ -46,6 +46,9 @@ const READ_ALOUD_VOICE_DEFAULTS_PATH = PathUtils.join(Zotero.Profile.dir, 'readA
 
 // Whether the Read Aloud audio cache has been pruned of stale versions this session
 let readAloudCachePruned = false;
+// Cache Fluent (.ftl) contents per locale list to avoid synchronous I/O on every reader tab open
+let _readerFTLCacheKey = null;
+let _readerFTLCache = null;
 
 /**
  * Return the custom reader themes from the synced setting
@@ -287,23 +290,29 @@ class ReaderInstance {
 			this._blockingObserver = null;
 		}
 
-		// Prepare Fluent data
+		// Prepare Fluent data (cached per app locale list)
 		// Reverse app locales so primary overrides fallbacks
 		let locales = Services.locale.appLocalesAsBCP47.reverse();
-		let ftlURLs = locales.flatMap(locale => [
-			`resource://app/localization/${locale}/branding/brand.ftl`,
-			`resource://app/localization/${locale}/zotero.ftl`,
-			`resource://app/localization/${locale}/reader.ftl`,
-		]);
-		let ftl = [];
-		for (let ftlURL of ftlURLs) {
-			try {
-				ftl.push(Zotero.File.getContentsFromURL(ftlURL));
+		let cacheKey = locales.join(',');
+		if (_readerFTLCacheKey !== cacheKey || !_readerFTLCache) {
+			let ftlURLs = locales.flatMap(locale => [
+				`resource://app/localization/${locale}/branding/brand.ftl`,
+				`resource://app/localization/${locale}/zotero.ftl`,
+				`resource://app/localization/${locale}/reader.ftl`,
+			]);
+			let loadedFTL = [];
+			for (let ftlURL of ftlURLs) {
+				try {
+					loadedFTL.push(Zotero.File.getContentsFromURL(ftlURL));
+				}
+				catch {
+					// Ignore
+				}
 			}
-			catch {
-				// Ignore
-			}
+			_readerFTLCacheKey = cacheKey;
+			_readerFTLCache = loadedFTL;
 		}
+		let ftl = _readerFTLCache;
 
 		this._internalReader = this._iframeWindow.wrappedJSObject.createReader(Components.utils.cloneInto({
 			type: this._type,

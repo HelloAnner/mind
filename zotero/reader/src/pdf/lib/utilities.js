@@ -648,67 +648,98 @@ export function getRangeRects(chars, offsetStart, offsetEnd) {
 	return rects;
 }
 
-export function getOutlinePath(outline, pageIndex, viewportTop = null) {
-	let bestMatch = {
-		path: null,
-		pageIndex: -Infinity,
-		y: Infinity
-	};
-	let firstOnOrAfterPage = null;
-
-	function getItemY(item) {
-		let rects = item.location?.position?.rects;
-		if (Array.isArray(rects) && rects.length && Array.isArray(rects[0])) {
-			// In PDF page coordinates, larger y is closer to the top of the page
-			let y = rects[0][3] ?? rects[0][1];
-			if (typeof y === 'number' && Number.isFinite(y)) {
-				return y;
-			}
+function getOutlineItemY(item) {
+	let rects = item.location?.position?.rects;
+	if (Array.isArray(rects) && rects.length && Array.isArray(rects[0])) {
+		// In PDF page coordinates, larger y is closer to the top of the page
+		let y = rects[0][3] ?? rects[0][1];
+		if (typeof y === 'number' && Number.isFinite(y)) {
+			return y;
 		}
-		return Infinity;
 	}
+	return Infinity;
+}
 
-	function helper(items, path) {
+export function buildOutlineIndex(outline) {
+	if (!Array.isArray(outline) || !outline.length) {
+		return null;
+	}
+	let entries = [];
+	let firstDfsPath = null;
+	let order = 0;
+
+	function traverse(items, path) {
 		for (let i = 0; i < items.length; i++) {
 			let item = items[i];
 			let currentPath = path.concat(i);
 			let itemPage = item.location?.position?.pageIndex;
 
 			if (typeof itemPage === 'number') {
-				let itemY = getItemY(item);
-				if (!firstOnOrAfterPage && itemPage >= pageIndex) {
-					firstOnOrAfterPage = currentPath;
+				if (!firstDfsPath) {
+					firstDfsPath = currentPath;
 				}
-
-				// Match items on earlier pages, or on the current page at/above the reading anchor
-				let isBeforeOrAtViewport = itemPage < pageIndex
-					|| (itemPage === pageIndex && (viewportTop === null || itemY >= viewportTop));
-
-				if (isBeforeOrAtViewport) {
-					// Higher pageIndex wins; on the same page, lower y (further down) wins
-					let isBetter = itemPage > bestMatch.pageIndex
-						|| (itemPage === bestMatch.pageIndex && itemY <= bestMatch.y);
-					if (isBetter) {
-						bestMatch = {
-							path: currentPath,
-							pageIndex: itemPage,
-							y: itemY
-						};
-					}
-				}
+				entries.push({
+					pageIndex: itemPage,
+					y: getOutlineItemY(item),
+					path: currentPath,
+					order: order++
+				});
 			}
 
-			// Recursively search child items if they exist
 			if (item.items && item.items.length > 0) {
-				helper(item.items, currentPath);
+				traverse(item.items, currentPath);
 			}
 		}
 	}
 
-	// Start the recursive search from the top level
-	helper(outline, []);
+	traverse(outline, []);
 
-	return bestMatch.path || firstOnOrAfterPage;
+	if (!entries.length) {
+		return null;
+	}
+
+	// Sort by reading order: ascending pageIndex, descending y (top of page first),
+	// then ascending DFS order so binary search finds the exact same winner as DFS.
+	entries.sort((a, b) => {
+		if (a.pageIndex !== b.pageIndex) {
+			return a.pageIndex - b.pageIndex;
+		}
+		if (a.y !== b.y) {
+			return b.y - a.y;
+		}
+		return a.order - b.order;
+	});
+
+	return { entries, firstDfsPath };
+}
+
+export function getOutlinePath(outline, pageIndex, viewportTop = null, outlineIndex = null) {
+	let index = outlineIndex || buildOutlineIndex(outline);
+	if (!index) {
+		return null;
+	}
+
+	let { entries, firstDfsPath } = index;
+	let lo = 0;
+	let hi = entries.length - 1;
+	let bestIdx = -1;
+
+	while (lo <= hi) {
+		let mid = (lo + hi) >>> 1;
+		let entry = entries[mid];
+		let isBeforeOrAtViewport = entry.pageIndex < pageIndex
+			|| (entry.pageIndex === pageIndex && (viewportTop === null || entry.y >= viewportTop));
+
+		if (isBeforeOrAtViewport) {
+			bestIdx = mid;
+			lo = mid + 1;
+		}
+		else {
+			hi = mid - 1;
+		}
+	}
+
+	return bestIdx >= 0 ? entries[bestIdx].path : firstDfsPath;
 }
 
 export function roundPositionValues(position) {

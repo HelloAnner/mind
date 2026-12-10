@@ -250,4 +250,4 @@ function ThumbnailsView(props) {
 	);
 }
 
-export default ThumbnailsView;
+export default memo(ThumbnailsView);

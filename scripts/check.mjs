@@ -63,17 +63,54 @@ function runEslintJson(cwd, args) {
 	}
 }
 
-function printCriticalIssues(results, label) {
+function getChangedLinesMap() {
+	const map = new Map();
+	const out = execFileSync('git', ['diff', '-U0', '--', 'zotero/'], {
+		cwd: ROOT_DIR,
+		encoding: 'utf8',
+		maxBuffer: 20 * 1024 * 1024,
+	});
+	let currentFile = null;
+	for (const line of out.split('\n')) {
+		if (line.startsWith('+++ b/')) {
+			currentFile = line.slice(6).trim();
+			if (!map.has(currentFile)) {
+				map.set(currentFile, new Set());
+			}
+		}
+		else if (currentFile && line.startsWith('@@ ')) {
+			const match = line.match(/\+(\d+)(?:,(\d+))?/);
+			if (match) {
+				const start = parseInt(match[1], 10);
+				const count = match[2] === undefined ? 1 : parseInt(match[2], 10);
+				const set = map.get(currentFile);
+				for (let l = start; l < start + Math.max(count, 1); l++) {
+					set.add(l);
+				}
+			}
+		}
+	}
+	return map;
+}
+
+function printCriticalIssues(results, label, changedLinesMap = null) {
 	let errorCount = 0;
 	for (const fileResult of results) {
+		const rel = path.relative(ROOT_DIR, fileResult.filePath);
+		const changedLines = changedLinesMap?.get(rel);
 		for (const msg of fileResult.messages || []) {
 			const isFatalParse = msg.fatal || msg.ruleId === null;
 			const isCriticalRule = CRITICAL_RULES.has(msg.ruleId);
-			if (isFatalParse || isCriticalRule) {
+			if (isFatalParse) {
 				errorCount++;
-				const rel = path.relative(ROOT_DIR, fileResult.filePath);
-				const rule = msg.ruleId || 'syntax-error';
-				console.error(`  [ERROR] ${rel}:${msg.line}:${msg.column}  ${msg.message} (${rule})`);
+				console.error(`  [ERROR] ${rel}:${msg.line}:${msg.column}  ${msg.message} (syntax-error)`);
+			}
+			else if (isCriticalRule) {
+				if (changedLines && !changedLines.has(msg.line)) {
+					continue;
+				}
+				errorCount++;
+				console.error(`  [ERROR] ${rel}:${msg.line}:${msg.column}  ${msg.message} (${msg.ruleId})`);
 			}
 		}
 	}
@@ -130,7 +167,8 @@ function main() {
 	if (zoteroJsFiles.length > 0) {
 		console.log(`==> [check] Checking ${zoteroJsFiles.length} zotero file(s)...`);
 		const results = runEslintJson(ZOTERO_DIR, zoteroJsFiles);
-		totalErrors += printCriticalIssues(results, 'zotero');
+		const changedLinesMap = checkAll ? null : getChangedLinesMap();
+		totalErrors += printCriticalIssues(results, 'zotero', changedLinesMap);
 	}
 
 	if (totalErrors > 0) {

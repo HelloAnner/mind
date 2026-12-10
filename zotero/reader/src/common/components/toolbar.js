@@ -372,4 +372,4 @@ function ReadingProgress(props) {
 	);
 }
 
-export default Toolbar;
+export default React.memo(Toolbar);

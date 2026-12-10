@@ -1982,18 +1982,37 @@ class Reader {
 
 		let onChangeViewStats = debounce((stats) => {
 			let stateKey = primary ? 'primaryViewStats' : 'secondaryViewStats';
+			let prevStats = this._state[stateKey];
 			// While the SDT overlay is active, page numbers and progress keep
 			// coming from the base view (which the overlay scroll-syncs), and
 			// everything else from the overlay
 			let sdtViewActive = !!(primary ? this._primarySDTView : this._secondarySDTView);
 			if (sdtViewActive) {
-				let merged = { ...this._state[stateKey] };
+				let merged = { ...prevStats };
 				for (let key in stats) {
 					if (BASE_VIEW_STATS_KEYS.has(key) === !sdt) {
 						merged[key] = stats[key];
 					}
 				}
 				stats = merged;
+			}
+			// Stabilize outlinePath reference when its contents are identical
+			if (
+				prevStats
+				&& Array.isArray(prevStats.outlinePath)
+				&& Array.isArray(stats.outlinePath)
+				&& prevStats.outlinePath.length === stats.outlinePath.length
+				&& prevStats.outlinePath.every((v, idx) => v === stats.outlinePath[idx])
+			) {
+				stats = { ...stats, outlinePath: prevStats.outlinePath };
+			}
+			// Skip redundant ReaderUI state updates during scrolling when nothing actually changed
+			if (prevStats) {
+				let prevKeys = Object.keys(prevStats);
+				let nextKeys = Object.keys(stats);
+				if (prevKeys.length === nextKeys.length && nextKeys.every(k => prevStats[k] === stats[k])) {
+					return;
+				}
 			}
 			this._updateState({ [stateKey]: stats });
 		}, DEBOUNCE_STATS_CHANGE, { maxWait: DEBOUNCE_STATS_CHANGE });

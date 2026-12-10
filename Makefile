@@ -1,4 +1,4 @@
-.PHONY: help setup check check-all build install open stop dev watch clean
+.PHONY: help setup check check-all build build-fast install install-fast open stop dev watch clean
 
 ZOTERO_DIR  := zotero
 APP_NAME    := Zotero.app
@@ -9,10 +9,12 @@ CHANNEL     := source
 
 help:
 	@echo "Available targets:"
-	@echo "  make install    - Run static check, production build Zotero.app, install to /Applications, and relaunch"
-	@echo "  make check      - Run static ESLint checks (syntax/no-undef) on modified JS/JSX files"
-	@echo "  make check-all  - Run static ESLint checks on core modified reader files"
-	@echo "  make build      - Run static check and production build Zotero.app into $(STAGE_APP)"
+	@echo "  make install      - Run static check, production build Zotero.app, incrementally install to /Applications, and relaunch"
+	@echo "  make install-fast - Fast local iteration build (-q, skips network fetches & omni.ja -9 compression), install, and relaunch"
+	@echo "  make check        - Run static ESLint checks (syntax/no-undef) on modified JS/JSX files"
+	@echo "  make check-all    - Run static ESLint checks on core modified reader files"
+	@echo "  make build        - Run static check and production build Zotero.app into $(STAGE_APP)"
+	@echo "  make build-fast   - Run static check and fast local build Zotero.app into $(STAGE_APP)"
 	@echo "  make open     - Launch $(INSTALL_APP)"
 	@echo "  make stop     - Gracefully stop running Zotero instances"
 	@echo "  make dev      - Fast incremental dev build & run from staging"
@@ -54,6 +56,25 @@ build: setup check
 	"$$ROOT_ABS/app/scripts/codesign_local" "$$ROOT_ABS/app/staging/$(APP_NAME)"
 	@echo "==> Production build ready: $(STAGE_APP)"
 
+build-fast: setup check
+	@echo "==> [1/4] Building JS/SCSS/submodules (incremental)..."
+	cd "$(ZOTERO_DIR)" && NODE_ENV=production NODE_OPTIONS=--openssl-legacy-provider node js-build/build.js
+	@echo "==> [2/4] Cleaning stale symlinks in build/..."
+	@if [ -d "$(ZOTERO_DIR)/build" ]; then \
+		find -L "$(ZOTERO_DIR)/build" -type l -delete; \
+	fi
+	@echo "==> [3/4] Assembling fast local $(APP_NAME) (uncompressed omni.ja, offline)..."
+	@set -euo pipefail; \
+	HASH=$$(git rev-parse --short HEAD 2>/dev/null || echo "7371c34"); \
+	BUILD_DIR=$$(mktemp -d); \
+	trap 'rm -rf "$$BUILD_DIR"' EXIT; \
+	ROOT_ABS=$$(cd "$(ZOTERO_DIR)" && pwd); \
+	"$$ROOT_ABS/app/scripts/prepare_build" -s "$$ROOT_ABS/build" -o "$$BUILD_DIR" -c "$(CHANNEL)" -m "$$HASH"; \
+	"$$ROOT_ABS/app/build.sh" -d "$$BUILD_DIR" -p m -c "$(CHANNEL)" -s -q; \
+	echo "==> [4/4] Ad-hoc signing $(APP_NAME) for macOS..."; \
+	"$$ROOT_ABS/app/scripts/codesign_local" "$$ROOT_ABS/app/staging/$(APP_NAME)"
+	@echo "==> Fast build ready: $(STAGE_APP)"
+
 stop:
 	@if pgrep -f "Zotero.app/Contents/MacOS/zotero" >/dev/null 2>&1; then \
 		echo "==> Gracefully stopping running Zotero..."; \
@@ -78,12 +99,28 @@ open:
 	open -a "$(INSTALL_APP)"
 
 install: build stop
-	@echo "==> Installing $(STAGE_APP) -> $(INSTALL_APP)..."
-	rm -rf "$(INSTALL_APP)"
-	ditto "$(STAGE_APP)" "$(INSTALL_APP)"
+	@echo "==> Installing $(STAGE_APP) -> $(INSTALL_APP) (incremental sync)..."
+	@if [ -d "$(INSTALL_APP)" ]; then \
+		rsync -a --delete "$(STAGE_APP)/" "$(INSTALL_APP)/"; \
+	else \
+		ditto "$(STAGE_APP)" "$(INSTALL_APP)"; \
+	fi
+	@touch "$(INSTALL_APP)"
 	@echo "==> Launching $(INSTALL_APP)..."
 	open -a "$(INSTALL_APP)"
 	@echo "==> Done! Installed and launched $(INSTALL_APP)"
+
+install-fast: build-fast stop
+	@echo "==> Installing $(STAGE_APP) -> $(INSTALL_APP) (incremental sync)..."
+	@if [ -d "$(INSTALL_APP)" ]; then \
+		rsync -a --delete "$(STAGE_APP)/" "$(INSTALL_APP)/"; \
+	else \
+		ditto "$(STAGE_APP)" "$(INSTALL_APP)"; \
+	fi
+	@touch "$(INSTALL_APP)"
+	@echo "==> Launching $(INSTALL_APP)..."
+	open -a "$(INSTALL_APP)"
+	@echo "==> Done! Fast-installed and launched $(INSTALL_APP)"
 
 dev:
 	cd "$(ZOTERO_DIR)" && app/scripts/build_and_run

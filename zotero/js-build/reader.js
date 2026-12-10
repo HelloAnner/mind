@@ -1,11 +1,93 @@
 'use strict';
 
+const crypto = require('crypto');
 const fs = require('fs-extra');
 const path = require('path');
 const util = require('util');
 const exec = util.promisify(require('child_process').exec);
 const { getSignatures, writeSignatures, onSuccess, onError } = require('./utils');
 const { buildsURL } = require('./config');
+
+async function collectFileMetadata(rootDir, relPath, out) {
+	const fullPath = path.join(rootDir, relPath);
+	let stat;
+	try {
+		stat = await fs.stat(fullPath);
+	}
+	catch (_) {
+		return;
+	}
+	if (stat.isDirectory()) {
+		const entries = (await fs.readdir(fullPath)).sort();
+		for (const entry of entries) {
+			if (entry === 'node_modules' || entry === '.git' || entry === '.DS_Store') {
+				continue;
+			}
+			await collectFileMetadata(rootDir, path.join(relPath, entry), out);
+		}
+	}
+	else if (stat.isFile()) {
+		out.push(`${relPath}:${stat.size}:${Math.trunc(stat.mtimeMs)}`);
+	}
+}
+
+async function computeReaderSourceHash(modulePath) {
+	const watchTargets = [
+		'src',
+		'res',
+		'structured-document-text/src',
+		'webpack.config.js',
+		'package.json',
+		'index.reader.html',
+		'index.read-aloud-first-run.html',
+		'index.read-aloud-voices.html',
+	];
+	const metadata = [];
+	for (const target of watchTargets) {
+		await collectFileMetadata(modulePath, target, metadata);
+	}
+	return crypto.createHash('sha1').update(metadata.join('\n')).digest('hex');
+}
+
+async function hasCompleteReaderOutput(dir) {
+	const requiredFiles = [
+		path.join(dir, 'reader.js'),
+		path.join(dir, 'reader.css'),
+		path.join(dir, 'reader.html'),
+		path.join(dir, 'pdf', 'build', 'pdf.mjs'),
+	];
+	for (const file of requiredFiles) {
+		if (!(await fs.pathExists(file))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+async function syncReaderBuildToTarget(localBuildDir, targetDir) {
+	await fs.ensureDir(targetDir);
+	const targetPdfMjs = path.join(targetDir, 'pdf', 'build', 'pdf.mjs');
+	const hasTargetPdf = await fs.pathExists(targetPdfMjs);
+
+	const entries = await fs.readdir(localBuildDir);
+	const expectedNames = new Set(entries);
+
+	// Remove stale top-level entries in targetDir (preserving pdf/ when intact)
+	for (const existing of await fs.readdir(targetDir)) {
+		if (!expectedNames.has(existing)) {
+			await fs.remove(path.join(targetDir, existing));
+		}
+	}
+
+	for (const entry of entries) {
+		if (entry === 'pdf' && hasTargetPdf) {
+			continue;
+		}
+		const src = path.join(localBuildDir, entry);
+		const dest = path.join(targetDir, entry);
+		await fs.copy(src, dest, { overwrite: true });
+	}
+}
 
 async function getReader(signatures) {
 	const t1 = Date.now();
@@ -22,6 +104,20 @@ async function getReader(signatures) {
 			const { stdout } = await exec('git rev-parse HEAD', { cwd: modulePath });
 			hash = stdout.trim();
 		} catch (e) {}
+	}
+
+	const sourceHash = await computeReaderSourceHash(modulePath);
+	if (
+		signatures['reader']
+		&& signatures['reader'].sourceHash === sourceHash
+		&& (await hasCompleteReaderOutput(targetDir))
+	) {
+		return {
+			action: 'reader',
+			count: 0,
+			totalCount: 1,
+			processingTime: Date.now() - t1
+		};
 	}
 
 	// Ensure prebuilt pdf.js assets exist inside reader/build/zotero/pdf
@@ -61,16 +157,15 @@ async function getReader(signatures) {
 		await exec('npm ci --include=dev', { cwd: modulePath, env });
 	}
 
-	// Always build local reader source with webpack (preserves build/zotero/pdf)
+	// Build local reader source with webpack (uses persistent filesystem cache; preserves build/zotero/pdf)
 	await exec('./node_modules/.bin/webpack --config-name zotero', { cwd: modulePath, maxBuffer: 20 * 1024 * 1024 });
 
 	if (!(await fs.pathExists(pdfMjsPath))) {
 		throw new Error('pdf.js build failed to produce output');
 	}
 
-	await fs.remove(targetDir);
-	await fs.copy(localBuildDir, targetDir);
-	signatures['reader'] = { hash: 'local' };
+	await syncReaderBuildToTarget(localBuildDir, targetDir);
+	signatures['reader'] = { hash: 'local', sourceHash };
 
 	const t2 = Date.now();
 

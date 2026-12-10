@@ -1,116 +1,117 @@
-import React, { useEffect, useRef } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import cx from 'classnames';
 import IconChevronDown8 from '../../../../res/icons/8/chevron-8.svg';
 
-function expandByDefault(items) {
-	let changed = false;
-	for (let item of items) {
-		if (item.items?.length) {
-			if (item.expanded === undefined) {
-				item.expanded = true;
-				changed = true;
-			}
-			if (expandByDefault(item.items)) {
-				changed = true;
-			}
-		}
-	}
-	return changed;
+const VIRTUALIZE_THRESHOLD = 80;
+const ESTIMATED_ROW_HEIGHT = 30;
+const OVERSCAN = 15;
+
+function isItemExpanded(item) {
+	return item.expanded !== false;
 }
 
-function hasActive(items) {
-	for (let item of items) {
-		if (item.active) {
-			return true;
-		}
-		if (item.items?.length && hasActive(item.items)) {
-			return true;
-		}
+function resolveVisiblePathKey(outline, path) {
+	if (!outline || !path?.length) {
+		return null;
 	}
-	return false;
-}
-
-function clearActive(items) {
-	for (let item of items) {
-		item.active = false;
-		if (item.items) {
-			clearActive(item.items);
-		}
-	}
-}
-
-function setActive(outline, path) {
 	let items = outline;
+	let resolved = [];
 	for (let i = 0; i < path.length; i++) {
 		const index = path[i];
 		const item = items[index];
-		if (!item) return;
-
-		// If the item is not expanded, set it as active and stop traversal
-		if (!item.expanded) {
-			item.active = true;
-			return;
-		}
-
-		// If we are at the last index, set the item as active
-		if (i === path.length - 1) {
-			item.active = true;
-			return;
-		}
-
-		// Move to the next level
-		items = item.items || [];
-	}
-}
-
-function needsActivation(outline, path) {
-	let items = outline;
-	let itemToActivate = null;
-
-	for (let i = 0; i < path.length; i++) {
-		const index = path[i];
-		const item = items[index];
-		// Invalid path
 		if (!item) {
-			return false;
+			return null;
 		}
-
-		// If the item is not expanded, it should be the active item
-		if (!item.expanded) {
-			itemToActivate = item;
-			break;
+		resolved.push(index);
+		if (!isItemExpanded(item) || i === path.length - 1) {
+			return resolved.join('-');
 		}
-
-		// If we are at the last index, this is the item to activate
-		if (i === path.length - 1) {
-			itemToActivate = item;
-			break;
-		}
-
-		// Move to the next level
 		items = item.items || [];
 	}
-
-	// If there's no item to activate, return false
-	if (!itemToActivate) return false;
-
-	// Return true if the item is already active, false otherwise
-	return !!itemToActivate.active;
+	return null;
 }
 
-function Item({ item, id, children, onOpenLink, onUpdate, onSelect }) {
+function flattenVisibleOutline(outline) {
+	if (!outline?.length) {
+		return [];
+	}
+	let rows = [];
+	function visit(items, depth, prefix) {
+		for (let i = 0; i < items.length; i++) {
+			let item = items[i];
+			let hasChildren = !!item.items?.length;
+			// Default to expanded on initial load (outside search mode)
+			if (hasChildren && item.expanded === undefined && item.matched === undefined) {
+				item.expanded = true;
+			}
+			let visible = (item.matched !== false) || (item.childMatched !== false);
+			if (!visible) {
+				continue;
+			}
+			let pathKey = prefix ? `${prefix}-${i}` : `${i}`;
+			let expanded = hasChildren && isItemExpanded(item);
+			rows.push({
+				item,
+				depth,
+				pathKey,
+				hasChildren,
+				expanded,
+				showToggle: hasChildren && item.childMatched !== false,
+				unmatched: item.matched === false,
+			});
+			if (expanded && item.childMatched !== false) {
+				visit(item.items, depth + 1, pathKey);
+			}
+		}
+	}
+	visit(outline, 0, '');
+	return rows;
+}
+
+function findIndexAtOffset(offsets, target) {
+	let lo = 0;
+	let hi = offsets.length - 2;
+	while (lo <= hi) {
+		let mid = (lo + hi) >>> 1;
+		if (offsets[mid + 1] <= target) {
+			lo = mid + 1;
+		}
+		else if (offsets[mid] > target) {
+			hi = mid - 1;
+		}
+		else {
+			return mid;
+		}
+	}
+	return Math.max(0, Math.min(lo, offsets.length - 2));
+}
+
+const OutlineItem = memo(function OutlineItem({
+	item,
+	depth,
+	pathKey,
+	id,
+	active,
+	expanded,
+	hasChildren,
+	showToggle,
+	unmatched,
+	onOpenLink,
+	onToggle,
+	onSelect,
+	rowRef,
+}) {
 	function handleExpandToggleClick() {
-		item.expanded = !item.expanded;
-		onUpdate();
+		onToggle(item);
 	}
 
 	function handlePointerDown() {
-		onSelect(item);
+		onSelect(item, pathKey);
 	}
 
 	function handleDoubleClick() {
-		if (item.items?.length) {
-			handleExpandToggleClick();
+		if (hasChildren) {
+			onToggle(item);
 		}
 	}
 
@@ -119,173 +120,316 @@ function Item({ item, id, children, onOpenLink, onUpdate, onSelect }) {
 		onOpenLink(item.url);
 	}
 
-	let toggle;
-	if (item.items?.length && item.childMatched !== false) {
-		toggle = <div className="toggle" onClick={handleExpandToggleClick}><IconChevronDown8/></div>;
-	}
-	else {
-		toggle = <div className="toggle"></div>;
-	}
-
-	let { expanded, active } = item;
-
 	return (
-		<li id={`outline-${id}`} aria-label={item.title}>
+		<li
+			ref={rowRef}
+			id={`outline-${id}`}
+			data-path-key={pathKey}
+			aria-label={item.title}
+			style={depth ? { paddingInlineStart: `${depth * 16}px` } : undefined}
+		>
 			<div
-				className={cx('item', { expandable: !!item.items?.length, unmatched: item.matched === false, expanded, active })}
+				className={cx('item', { expandable: hasChildren, unmatched, expanded, active })}
 				data-id={id}
 			>
-				{toggle}
+				{showToggle
+					? <div className="toggle" onClick={handleExpandToggleClick}><IconChevronDown8/></div>
+					: <div className="toggle"></div>
+				}
 				<div
 					className="title"
 					onPointerDown={handlePointerDown}
 					onDoubleClick={handleDoubleClick}
-				>{item.title}{item.url && (<> [<a href={item.url} onClick={handleURLClick}>URL</a>]</>)}</div>
+				>
+					{item.title}
+					{item.url && (<> [<a href={item.url} onClick={handleURLClick}>URL</a>]</>)}
+				</div>
 			</div>
-			{children && <div className="children">{children}</div>}
 		</li>
 	);
-}
+});
 
-function OutlineView({ outline, currentOutlinePath, onNavigate, onOpenLink, onUpdate}) {
-	let containerRef = useRef();
+const OutlineView = memo(function OutlineView({ outline, currentOutlinePath, onNavigate, onOpenLink, onUpdate }) {
+	const containerRef = useRef(null);
+	const scrollTimeoutRef = useRef(null);
+	const heightsRef = useRef(new Map());
+	const observedNodesRef = useRef(new Map());
+	const refCallbacksRef = useRef(new Map());
+	const resizeObserverRef = useRef(null);
+	const measureRafRef = useRef(null);
 
+	const [activeKey, setActiveKey] = useState(() => resolveVisiblePathKey(outline, currentOutlinePath));
+	const [viewport, setViewport] = useState({ scrollTop: 0, height: 600 });
+	const [measureTick, setMeasureTick] = useState(0);
+
+	const rows = useMemo(() => flattenVisibleOutline(outline), [outline]);
+	const isVirtualized = rows.length > VIRTUALIZE_THRESHOLD;
+
+	const pathKeyToIndex = useMemo(() => {
+		let map = new Map();
+		for (let i = 0; i < rows.length; i++) {
+			map.set(rows[i].pathKey, i);
+		}
+		return map;
+	}, [rows]);
+
+	const offsets = useMemo(() => {
+		if (!isVirtualized) {
+			return null;
+		}
+		let arr = new Float64Array(rows.length + 1);
+		let acc = 0;
+		let heights = heightsRef.current;
+		for (let i = 0; i < rows.length; i++) {
+			arr[i] = acc;
+			acc += heights.get(rows[i].pathKey) ?? ESTIMATED_ROW_HEIGHT;
+		}
+		arr[rows.length] = acc;
+		return arr;
+	}, [isVirtualized, rows, measureTick]);
+
+	const offsetsRef = useRef(offsets);
+	offsetsRef.current = offsets;
+
+	// Clean up height cache when outline document is replaced
 	useEffect(() => {
-		if (!outline) {
-			return;
-		}
-		let changed = expandByDefault(outline);
-		if (currentOutlinePath && !hasActive(outline)) {
-			setActive(outline, currentOutlinePath);
-			changed = true;
-			setTimeout(() => {
-				containerRef.current?.querySelector('.active')?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
-			}, 150);
-		}
-		if (changed) {
-			handleUpdate();
+		heightsRef.current.clear();
+		refCallbacksRef.current.clear();
+		if (outline && currentOutlinePath) {
+			let nextKey = resolveVisiblePathKey(outline, currentOutlinePath);
+			if (nextKey) {
+				setActiveKey(prev => (prev === nextKey ? prev : nextKey));
+			}
 		}
 	}, [outline]);
 
+	// Sync active outline item from reading position without mutating outline or triggering parent re-render
 	useEffect(() => {
-		if (outline && currentOutlinePath && !needsActivation(outline, currentOutlinePath)) {
-			clearActive(outline);
-			setActive(outline, currentOutlinePath);
-			handleUpdate();
-			setTimeout(() => {
-				containerRef.current?.querySelector('.active')?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
-			}, 150);
+		if (!outline || !currentOutlinePath) {
+			return;
 		}
-	}, [currentOutlinePath]);
+		let nextKey = resolveVisiblePathKey(outline, currentOutlinePath);
+		if (nextKey) {
+			setActiveKey(prev => (prev === nextKey ? prev : nextKey));
+		}
+	}, [outline, currentOutlinePath]);
 
-	function handleUpdate() {
+	// Scroll active outline item into view with proper timer cancellation
+	useEffect(() => {
+		if (!activeKey) {
+			return;
+		}
+		clearTimeout(scrollTimeoutRef.current);
+		scrollTimeoutRef.current = setTimeout(() => {
+			let container = containerRef.current;
+			if (!container) {
+				return;
+			}
+			let activeEl = container.querySelector('.item.active');
+			if (activeEl) {
+				activeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+				return;
+			}
+			// If active row is outside the virtualized window, jump scroll parent near it
+			let idx = pathKeyToIndex.get(activeKey);
+			let curOffsets = offsetsRef.current;
+			let scrollEl = container.closest('.sidebar-content');
+			if (idx !== undefined && curOffsets && scrollEl) {
+				let itemTop = curOffsets[idx];
+				let itemBottom = curOffsets[idx + 1];
+				let viewTop = scrollEl.scrollTop;
+				let viewBottom = viewTop + scrollEl.clientHeight;
+				if (itemTop < viewTop || itemBottom > viewBottom) {
+					let targetTop = Math.max(0, itemTop - scrollEl.clientHeight * 0.35);
+					scrollEl.scrollTo({ top: targetTop, behavior: 'smooth' });
+				}
+			}
+		}, 120);
+
+		return () => {
+			clearTimeout(scrollTimeoutRef.current);
+		};
+	}, [activeKey, pathKeyToIndex]);
+
+	// Track scroll container position & size only when virtualized
+	useEffect(() => {
+		if (!isVirtualized) {
+			return;
+		}
+		let scrollEl = containerRef.current?.closest('.sidebar-content');
+		if (!scrollEl) {
+			return;
+		}
+
+		let rafId = null;
+		const updateViewport = () => {
+			rafId = null;
+			let nextTop = scrollEl.scrollTop;
+			let nextHeight = scrollEl.clientHeight || 600;
+			setViewport(prev => (
+				Math.abs(prev.scrollTop - nextTop) < 1 && Math.abs(prev.height - nextHeight) < 1
+					? prev
+					: { scrollTop: nextTop, height: nextHeight }
+			));
+		};
+
+		const handleScroll = () => {
+			if (rafId === null) {
+				rafId = requestAnimationFrame(updateViewport);
+			}
+		};
+
+		updateViewport();
+		scrollEl.addEventListener('scroll', handleScroll, { passive: true });
+		let ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleScroll) : null;
+		ro?.observe(scrollEl);
+
+		return () => {
+			scrollEl.removeEventListener('scroll', handleScroll);
+			ro?.disconnect();
+			if (rafId !== null) {
+				cancelAnimationFrame(rafId);
+			}
+		};
+	}, [isVirtualized]);
+
+	// Observe rendered row heights when virtualized
+	useEffect(() => {
+		if (!isVirtualized || typeof ResizeObserver === 'undefined') {
+			return;
+		}
+		let ro = new ResizeObserver((entries) => {
+			let changed = false;
+			for (let entry of entries) {
+				let key = entry.target.dataset.pathKey;
+				if (!key) continue;
+				let h = entry.target.getBoundingClientRect().height;
+				if (h > 0) {
+					let prev = heightsRef.current.get(key);
+					if (prev === undefined || Math.abs(prev - h) > 0.5) {
+						heightsRef.current.set(key, h);
+						changed = true;
+					}
+				}
+			}
+			if (changed && measureRafRef.current === null) {
+				measureRafRef.current = requestAnimationFrame(() => {
+					measureRafRef.current = null;
+					setMeasureTick(t => t + 1);
+				});
+			}
+		});
+		resizeObserverRef.current = ro;
+		for (let node of observedNodesRef.current.values()) {
+			ro.observe(node);
+		}
+		return () => {
+			ro.disconnect();
+			resizeObserverRef.current = null;
+			if (measureRafRef.current !== null) {
+				cancelAnimationFrame(measureRafRef.current);
+				measureRafRef.current = null;
+			}
+		};
+	}, [isVirtualized]);
+
+	const getRowRef = useCallback((pathKey) => {
+		let cb = refCallbacksRef.current.get(pathKey);
+		if (!cb) {
+			cb = (node) => {
+				let prev = observedNodesRef.current.get(pathKey);
+				if (prev && prev !== node) {
+					resizeObserverRef.current?.unobserve(prev);
+					observedNodesRef.current.delete(pathKey);
+				}
+				if (node) {
+					observedNodesRef.current.set(pathKey, node);
+					resizeObserverRef.current?.observe(node);
+				}
+			};
+			refCallbacksRef.current.set(pathKey, cb);
+		}
+		return cb;
+	}, []);
+
+	const handleToggle = useCallback((item) => {
+		item.expanded = !isItemExpanded(item);
 		onUpdate([...outline]);
-	}
+	}, [outline, onUpdate]);
 
-	function handleSelect(item) {
-		clearActive(outline);
-		item.active = true;
-		handleUpdate();
+	const handleSelect = useCallback((item, pathKey) => {
+		setActiveKey(pathKey);
 		if (item.location) {
 			onNavigate(item.location, { block: 'start' });
 		}
-	}
+	}, [onNavigate]);
 
-	function flatten(items, list = []) {
-		for (let item of items) {
-			if ((item.matched !== false) || (item.childMatched !== false)) {
-				list.push(item);
-			}
-			if (item.items && item.expanded && (item.childMatched !== false)) {
-				flatten(item.items, list);
-			}
+	const handleKeyDown = useCallback((event) => {
+		if (!outline?.length || !rows.length) {
+			return;
 		}
-		return list;
-	}
-
-	
-	function handleKeyDown(event) {
 		let { key } = event;
-
-		let list = flatten(outline);
-
-		let currentIndex = list.findIndex(x => x.active);
-		let currentItem = list[currentIndex];
+		let currentIndex = activeKey ? (pathKeyToIndex.get(activeKey) ?? -1) : -1;
+		let currentRow = rows[currentIndex];
 
 		if (key === 'ArrowUp') {
-			let previousItem = list[currentIndex - 1];
-			if (previousItem) {
-				clearActive(outline);
-				previousItem.active = true;
-				if (previousItem.location) {
-					onNavigate(previousItem.location, { block: 'start' });
-				}
-				let element = containerRef.current.querySelector(`[data-id="${currentIndex - 1}"]`);
-				if (element) {
-					element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+			let prevRow = rows[currentIndex - 1];
+			if (prevRow) {
+				setActiveKey(prevRow.pathKey);
+				if (prevRow.item.location) {
+					onNavigate(prevRow.item.location, { block: 'start' });
 				}
 			}
 		}
 		else if (key === 'ArrowDown') {
-			let nextItem = list[currentIndex + 1];
-			if (nextItem) {
-				clearActive(outline);
-				nextItem.active = true;
-				if (nextItem.location) {
-					onNavigate(nextItem.location, { block: 'start' });
-				}
-				let element = containerRef.current.querySelector(`[data-id="${currentIndex + 1}"]`);
-				if (element) {
-					element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+			let nextRow = rows[currentIndex + 1];
+			if (nextRow) {
+				setActiveKey(nextRow.pathKey);
+				if (nextRow.item.location) {
+					onNavigate(nextRow.item.location, { block: 'start' });
 				}
 			}
 		}
 		else if (key === 'Enter') {
-			if (currentItem.items.length) {
-				currentItem.expanded = !currentItem.expanded;
+			if (!currentRow) return;
+			if (currentRow.item.items?.length) {
+				currentRow.item.expanded = !isItemExpanded(currentRow.item);
+				onUpdate([...outline]);
 			}
-			else if (currentItem.url) {
-				onOpenLink(currentItem.url);
-			}
-		}
-		else if (!window.rtl && event.key === 'ArrowLeft' || window.rtl && event.key === 'ArrowRight') {
-			if (currentItem.items.length) {
-				currentItem.expanded = false;
+			else if (currentRow.item.url) {
+				onOpenLink(currentRow.item.url);
 			}
 		}
-		else if (!window.rtl && event.key === 'ArrowRight' || window.rtl && event.key === 'ArrowLeft') {
-			if (currentItem.items.length) {
-				currentItem.expanded = true;
+		else if (!window.rtl && key === 'ArrowLeft' || window.rtl && key === 'ArrowRight') {
+			if (currentRow?.item.items?.length) {
+				currentRow.item.expanded = false;
+				onUpdate([...outline]);
 			}
 		}
-		else {
-			return;
+		else if (!window.rtl && key === 'ArrowRight' || window.rtl && key === 'ArrowLeft') {
+			if (currentRow?.item.items?.length) {
+				currentRow.item.expanded = true;
+				onUpdate([...outline]);
+			}
 		}
-		handleUpdate();
+	}, [outline, rows, activeKey, pathKeyToIndex, onNavigate, onOpenLink, onUpdate]);
+
+	let startIdx = 0;
+	let endIdx = rows.length - 1;
+	let topSpacerHeight = 0;
+	let bottomSpacerHeight = 0;
+
+	if (isVirtualized && offsets && rows.length > 0) {
+		let firstVisible = findIndexAtOffset(offsets, viewport.scrollTop);
+		let lastVisible = findIndexAtOffset(offsets, viewport.scrollTop + viewport.height);
+		startIdx = Math.max(0, firstVisible - OVERSCAN);
+		endIdx = Math.min(rows.length - 1, lastVisible + OVERSCAN);
+		topSpacerHeight = offsets[startIdx];
+		bottomSpacerHeight = Math.max(0, offsets[rows.length] - offsets[endIdx + 1]);
 	}
 
-	function renderItems(items, counter = ({ n: -1 })) {
-		return (
-			<ul>{items.map((item, index) => {
-				counter.n++;
-				return (
-					((item.matched !== false) || (item.childMatched !== false)) &&
-					<Item
-						key={index}
-						item={item}
-						id={counter.n}
-						onOpenLink={onOpenLink}
-						onUpdate={handleUpdate}
-						onSelect={handleSelect}
-					>
-						{item.expanded && item?.items && renderItems(item.items, counter)}
-					</Item>
-				);
-			})}</ul>
-		);
-	}
+	let activeIndex = activeKey ? (pathKeyToIndex.get(activeKey) ?? -1) : -1;
 
-	let active = flatten(outline || []).findIndex(item => item.active);
 	return (
 		<div
 			ref={containerRef}
@@ -296,11 +440,41 @@ function OutlineView({ outline, currentOutlinePath, onNavigate, onOpenLink, onUp
 			role="listbox"
 			aria-labelledby="viewOutline"
 			onKeyDown={handleKeyDown}
-			aria-activedescendant={active !== -1 ? `outline-${active}` : null}
+			aria-activedescendant={activeIndex !== -1 ? `outline-${activeIndex}` : null}
 		>
-			{outline === null ? <div className="spinner"/> : renderItems(outline)}
+			{outline === null ? <div className="spinner"/> : (
+				<ul>
+					{topSpacerHeight > 0 && (
+						<li className="virtual-spacer" aria-hidden="true" style={{ height: `${topSpacerHeight}px` }} />
+					)}
+					{rows.slice(startIdx, endIdx + 1).map((row, sliceOffset) => {
+						let idx = startIdx + sliceOffset;
+						return (
+							<OutlineItem
+								key={row.pathKey}
+								item={row.item}
+								depth={row.depth}
+								pathKey={row.pathKey}
+								id={idx}
+								active={row.pathKey === activeKey}
+								expanded={row.expanded}
+								hasChildren={row.hasChildren}
+								showToggle={row.showToggle}
+								unmatched={row.unmatched}
+								onOpenLink={onOpenLink}
+								onToggle={handleToggle}
+								onSelect={handleSelect}
+								rowRef={isVirtualized ? getRowRef(row.pathKey) : undefined}
+							/>
+						);
+					})}
+					{bottomSpacerHeight > 0 && (
+						<li className="virtual-spacer" aria-hidden="true" style={{ height: `${bottomSpacerHeight}px` }} />
+					)}
+				</ul>
+			)}
 		</div>
 	);
-}
+});
 
 export default OutlineView;

@@ -16,6 +16,13 @@ function generateReaderConfig(build) {
 		name: build,
 		mode: build === 'dev' ? 'development' : 'production',
 		devtool: (build === 'zotero' || build === 'web') ? false : 'source-map',
+		cache: {
+			type: 'filesystem',
+			name: `reader-${build}`,
+			buildDependencies: {
+				config: [__filename],
+			},
+		},
 		entry: {
 			reader: [
 				'./src/index.' + build + '.js',

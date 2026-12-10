@@ -36,4 +36,4 @@ function AnnotationsSidebar(props) {
 	);
 }
 
-export default AnnotationsSidebar;
+export default React.memo(AnnotationsSidebar);

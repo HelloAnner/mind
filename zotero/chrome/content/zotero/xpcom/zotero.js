@@ -561,13 +561,18 @@ const { CommandLineOptions } = ChromeUtils.importESModule("chrome://zotero/conte
 			}
 		}
 		
-		try {
-			let { CertRevocations } = ChromeUtils.importESModule("chrome://zotero/content/modules/certRevocations.mjs");
-			await CertRevocations.update();
-		}
-		catch (e) {
-			Zotero.logError(e);
-		}
+		// Defer OneCRL certificate revocation update until after the UI is ready
+		// so startup isn't blocked by JSON parsing and nsICertStorage writes.
+		Zotero.uiReadyPromise.then(async () => {
+			if (Zotero.closing) return;
+			try {
+				let { CertRevocations } = ChromeUtils.importESModule("chrome://zotero/content/modules/certRevocations.mjs");
+				await CertRevocations.update();
+			}
+			catch (e) {
+				Zotero.logError(e);
+			}
+		});
 
 		Zotero.HTTP.triggerProxyAuth();
 
@@ -738,9 +743,11 @@ const { CommandLineOptions } = ChromeUtils.importESModule("chrome://zotero/conte
 			await Zotero.ItemTypes.init();
 			await Zotero.ItemFields.init();
 			await Zotero.CreatorTypes.init();
-			await Zotero.FileTypes.init();
-			await Zotero.CharacterSets.init();
-			await Zotero.RelationPredicates.init();
+			await Promise.all([
+				Zotero.FileTypes.init(),
+				Zotero.CharacterSets.init(),
+				Zotero.RelationPredicates.init(),
+			]);
 			
 			await Zotero.Session.init();
 			
@@ -786,19 +793,31 @@ const { CommandLineOptions } = ChromeUtils.importESModule("chrome://zotero/conte
 			await Zotero.Groups.init();
 			await Zotero.Relations.init();
 			await Zotero.Retractions.init();
-			await Zotero.Dictionaries.init();
 			Zotero.Reader.init();
 			Zotero.AttachmentReadObserver.init();
+			// Defer loading optional spellcheck dictionaries until after UI is ready
+			Zotero.uiReadyPromise.then(async () => {
+				if (Zotero.closing) return;
+				try {
+					await Zotero.Dictionaries.init();
+				}
+				catch (e) {
+					Zotero.logError(e);
+				}
+			});
 			
 			// Load all library data except for items, which are loaded when libraries are first
 			// clicked on or if otherwise necessary
-			await Array.fromAsync(Zotero.Libraries.getAll(), async (library) => {
-				await Zotero.SyncedSettings.loadAll(library.libraryID);
+			await Promise.all(Array.from(Zotero.Libraries.getAll()).map(async (library) => {
+				let tasks = [Zotero.SyncedSettings.loadAll(library.libraryID)];
 				if (library.libraryType != 'feed') {
-					await Zotero.Collections.loadAll(library.libraryID);
-					await Zotero.Searches.loadAll(library.libraryID);
+					tasks.push(
+						Zotero.Collections.loadAll(library.libraryID),
+						Zotero.Searches.loadAll(library.libraryID)
+					);
 				}
-			});
+				await Promise.all(tasks);
+			}));
 			
 			Zotero.Items.startEmptyTrashTimer();
 			

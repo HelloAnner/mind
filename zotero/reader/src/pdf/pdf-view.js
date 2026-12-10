@@ -22,6 +22,7 @@ import {
 	getAxialAlignedBoundingBox,
 	getBoundingBox,
 	getClosestObject,
+	buildOutlineIndex,
 	getOutlinePath,
 	getPageIndexesFromAnnotations,
 	getPositionBoundingRect,
@@ -113,6 +114,7 @@ class PDFView {
 		this._passwordUpdateCallback = null;
 		this._tools = options.tools;
 		this._outline = options.outline;
+		this._outlineIndex = options.outline ? buildOutlineIndex(options.outline) : null;
 		this._lightTheme = options.lightTheme;
 		this._darkTheme = options.darkTheme;
 		this._forcedColorScheme = options.colorScheme;
@@ -4387,7 +4389,7 @@ class PDFView {
 				// upper reading area are highlighted naturally
 				viewportTop = loc.top - (180 / scale);
 			}
-			outlinePath = getOutlinePath(this._outline, locPageIndex, viewportTop);
+			outlinePath = getOutlinePath(this._outline, locPageIndex, viewportTop, this._outlineIndex);
 		}
 
 		this._onChangeViewStats({
@@ -5423,7 +5425,10 @@ class PDFView {
 	}
 
 	setOutline(outline) {
-		this._outline = outline;
+		if (this._outline !== outline) {
+			this._outline = outline;
+			this._outlineIndex = outline ? buildOutlineIndex(outline) : null;
+		}
 	}
 
 	async _getPositionFromDestination(dest) {

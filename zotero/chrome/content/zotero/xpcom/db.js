@@ -1678,10 +1678,16 @@ Zotero.DBConnection.prototype._openConnectionAsync = async function () {
 			}
 		}
 
-		// Set page cache size to 8MB
-		let pageSize = await this.valueQueryAsync("PRAGMA page_size");
-		let cacheSize = 8192000 / pageSize;
-		await this.queryAsync("PRAGMA cache_size=" + cacheSize);
+		// Set page cache size to 64MB (negative value specifies KiB)
+		await this.queryAsync("PRAGMA cache_size=-65536");
+		try {
+			// Enable memory-mapped I/O (256MB) and keep temporary tables/sorts in RAM
+			await this.queryAsync("PRAGMA mmap_size=268435456");
+			await this.queryAsync("PRAGMA temp_store=MEMORY");
+		}
+		catch (e) {
+			Zotero.debug("Optional SQLite tuning PRAGMA failed: " + e.message, 2);
+		}
 		
 		// Enable foreign key checks
 		await this.queryAsync("PRAGMA foreign_keys=true");
