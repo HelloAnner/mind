@@ -31,3 +31,8 @@ zotero/document-worker/pdf.js/test/
 zotero/document-worker/pdf.js/examples/
 zotero/document-worker/test/
 zotero/note-editor/test/
+
+# Local plugins build artifacts
+plugins/*/build/
+plugins/*/.scaffold/
+plugins/.signatures.json

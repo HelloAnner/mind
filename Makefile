@@ -1,4 +1,4 @@
-.PHONY: help setup check check-all build build-fast install install-fast open stop dev watch clean
+.PHONY: help setup check check-all build build-fast build-plugins install install-fast open stop dev watch clean
 
 ZOTERO_DIR  := zotero
 APP_NAME    := Zotero.app
@@ -13,8 +13,9 @@ help:
 	@echo "  make install-fast - Fast local iteration build (-q, skips network fetches & omni.ja -9 compression), install, and relaunch"
 	@echo "  make check        - Run static ESLint checks (syntax/no-undef) on modified JS/JSX files"
 	@echo "  make check-all    - Run static ESLint checks on core modified reader files"
-	@echo "  make build        - Run static check and production build Zotero.app into $(STAGE_APP)"
-	@echo "  make build-fast   - Run static check and fast local build Zotero.app into $(STAGE_APP)"
+	@echo "  make build        - Run static check and production build Zotero.app + local plugins into $(STAGE_APP)"
+	@echo "  make build-fast   - Run static check and fast local build Zotero.app + local plugins into $(STAGE_APP)"
+	@echo "  make build-plugins - Incrementally build all local plugins under plugins/"
 	@echo "  make open     - Launch $(INSTALL_APP)"
 	@echo "  make stop     - Gracefully stop running Zotero instances"
 	@echo "  make dev      - Fast incremental dev build & run from staging"
@@ -37,14 +38,17 @@ check: setup
 check-all: setup
 	@node scripts/check.mjs --all
 
+build-plugins:
+	@node scripts/build-plugins.mjs
+
 build: setup check
-	@echo "==> [1/4] Building JS/SCSS/submodules (production)..."
+	@echo "==> [1/5] Building JS/SCSS/submodules (production)..."
 	cd "$(ZOTERO_DIR)" && NODE_ENV=production NODE_OPTIONS=--openssl-legacy-provider node js-build/build.js
-	@echo "==> [2/4] Cleaning stale symlinks in build/..."
+	@echo "==> [2/5] Cleaning stale symlinks in build/..."
 	@if [ -d "$(ZOTERO_DIR)/build" ]; then \
 		find -L "$(ZOTERO_DIR)/build" -type l -delete; \
 	fi
-	@echo "==> [3/4] Assembling production $(APP_NAME) (compressed + optimized omni.ja)..."
+	@echo "==> [3/5] Assembling production $(APP_NAME) (compressed + optimized omni.ja)..."
 	@set -euo pipefail; \
 	HASH=$$(git rev-parse --short HEAD 2>/dev/null || echo "7371c34"); \
 	BUILD_DIR=$$(mktemp -d); \
@@ -52,18 +56,20 @@ build: setup check
 	ROOT_ABS=$$(cd "$(ZOTERO_DIR)" && pwd); \
 	"$$ROOT_ABS/app/scripts/prepare_build" -s "$$ROOT_ABS/build" -o "$$BUILD_DIR" -c "$(CHANNEL)" -m "$$HASH"; \
 	"$$ROOT_ABS/app/build.sh" -d "$$BUILD_DIR" -p m -c "$(CHANNEL)" -s; \
-	echo "==> [4/4] Ad-hoc signing $(APP_NAME) for macOS..."; \
+	echo "==> [4/5] Building & staging local plugins into $(APP_NAME)..."; \
+	node scripts/build-plugins.mjs --stage "$(STAGE_APP)"; \
+	echo "==> [5/5] Ad-hoc signing $(APP_NAME) for macOS..."; \
 	"$$ROOT_ABS/app/scripts/codesign_local" "$$ROOT_ABS/app/staging/$(APP_NAME)"
 	@echo "==> Production build ready: $(STAGE_APP)"
 
 build-fast: setup check
-	@echo "==> [1/4] Building JS/SCSS/submodules (incremental)..."
+	@echo "==> [1/5] Building JS/SCSS/submodules (incremental)..."
 	cd "$(ZOTERO_DIR)" && NODE_ENV=production NODE_OPTIONS=--openssl-legacy-provider node js-build/build.js
-	@echo "==> [2/4] Cleaning stale symlinks in build/..."
+	@echo "==> [2/5] Cleaning stale symlinks in build/..."
 	@if [ -d "$(ZOTERO_DIR)/build" ]; then \
 		find -L "$(ZOTERO_DIR)/build" -type l -delete; \
 	fi
-	@echo "==> [3/4] Assembling fast local $(APP_NAME) (uncompressed omni.ja, offline)..."
+	@echo "==> [3/5] Assembling fast local $(APP_NAME) (uncompressed omni.ja, offline)..."
 	@set -euo pipefail; \
 	HASH=$$(git rev-parse --short HEAD 2>/dev/null || echo "7371c34"); \
 	BUILD_DIR=$$(mktemp -d); \
@@ -71,7 +77,9 @@ build-fast: setup check
 	ROOT_ABS=$$(cd "$(ZOTERO_DIR)" && pwd); \
 	"$$ROOT_ABS/app/scripts/prepare_build" -s "$$ROOT_ABS/build" -o "$$BUILD_DIR" -c "$(CHANNEL)" -m "$$HASH"; \
 	"$$ROOT_ABS/app/build.sh" -d "$$BUILD_DIR" -p m -c "$(CHANNEL)" -s -q; \
-	echo "==> [4/4] Ad-hoc signing $(APP_NAME) for macOS..."; \
+	echo "==> [4/5] Building & staging local plugins into $(APP_NAME)..."; \
+	node scripts/build-plugins.mjs --stage "$(STAGE_APP)"; \
+	echo "==> [5/5] Ad-hoc signing $(APP_NAME) for macOS..."; \
 	"$$ROOT_ABS/app/scripts/codesign_local" "$$ROOT_ABS/app/staging/$(APP_NAME)"
 	@echo "==> Fast build ready: $(STAGE_APP)"
 
@@ -106,6 +114,8 @@ install: build stop
 		ditto "$(STAGE_APP)" "$(INSTALL_APP)"; \
 	fi
 	@touch "$(INSTALL_APP)"
+	@echo "==> Syncing built plugins to local Zotero profile..."
+	@node scripts/build-plugins.mjs --install
 	@echo "==> Launching $(INSTALL_APP)..."
 	open -a "$(INSTALL_APP)"
 	@echo "==> Done! Installed and launched $(INSTALL_APP)"
@@ -118,6 +128,8 @@ install-fast: build-fast stop
 		ditto "$(STAGE_APP)" "$(INSTALL_APP)"; \
 	fi
 	@touch "$(INSTALL_APP)"
+	@echo "==> Syncing built plugins to local Zotero profile..."
+	@node scripts/build-plugins.mjs --install
 	@echo "==> Launching $(INSTALL_APP)..."
 	open -a "$(INSTALL_APP)"
 	@echo "==> Done! Fast-installed and launched $(INSTALL_APP)"
@@ -130,4 +142,4 @@ watch:
 
 clean:
 	cd "$(ZOTERO_DIR)" && npm run clean
-	rm -rf "$(ZOTERO_DIR)/app/staging" "$(ZOTERO_DIR)/app/tmp"
+	rm -rf "$(ZOTERO_DIR)/app/staging" "$(ZOTERO_DIR)/app/tmp" plugins/*/build plugins/.signatures.json
