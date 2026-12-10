@@ -43,7 +43,7 @@
 - **构建方式**：`npm run build`（`tsc --noEmit && zotero-plugin build`，底层 esbuild）
 - **本地定制记录**：
   - `addon/manifest.json`：将 `strict_max_version` 从 `10.9.9` 放宽至 `11.*`，原生适配本地 `11.0.SOURCE` 构建。
-  - `src/modules/tts.ts` & `src/modules/popup.ts`：在划词弹窗中新增英文朗读控制栏（`Read / Stop` + `US/US♀/UK/UK♀` 神经语音切换 + `1.0x/0.85x/1.15x` 倍速切换），默认调用 Microsoft Edge Neural TTS（带本地 MP3 缓存与 PDF 断词修复），断网自动兜底 macOS 原生 `say`。
+  - `src/modules/tts.ts` & `src/modules/popup.ts`：在划词弹窗中新增英文朗读控制栏（`Read / Stop` + `US/US♀/UK/UK♀` 神经语音切换 + `1.0x/0.85x/1.15x` 倍速切换），默认调用 Microsoft Edge Neural TTS（`~/Library/Caches/zotero-mind-tts/` 本地 1000 条 LRU MP3 缓存与 PDF 断词修复），断网自动兜底 macOS 原生 `say`。
 
 ### Zotero Mind Bridge（`plugins/zotero-mind-bridge/`）
 

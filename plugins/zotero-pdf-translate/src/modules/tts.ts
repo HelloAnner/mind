@@ -42,6 +42,7 @@ type StatusListener = (status: TTSStatus, activeKey: string | null) => void;
 
 const MAX_TEXT_LENGTH = 4000;
 const SYNTH_TIMEOUT_MS = 12000;
+const MAX_CACHE_ENTRIES = 1000;
 
 let activeAudio: HTMLAudioElement | null = null;
 let activeBlobUrl: string | null = null;
@@ -52,6 +53,7 @@ let runGeneration = 0;
 let cachedEdgeBin: { command: string; prefixArgs: string[] } | null | undefined =
   undefined;
 let cachedSayVoices: Set<string> | null = null;
+let pruningInProgress = false;
 const listeners = new Set<StatusListener>();
 
 function emitStatus(status: TTSStatus, activeKey: string | null) {
@@ -143,10 +145,78 @@ function fnv1aHex(input: string): string {
 }
 
 async function getCacheDir(): Promise<string> {
-  const tmpDir = Services.dirsvc.get("TmpD", Ci.nsIFile).path;
-  const dir = PathUtils.join(tmpDir, "zotero-mind-tts");
+  const dir = Zotero.isMac
+    ? PathUtils.join(
+        Services.dirsvc.get("Home", Ci.nsIFile).path,
+        "Library",
+        "Caches",
+        "zotero-mind-tts",
+      )
+    : PathUtils.join(
+        Services.dirsvc.get("TmpD", Ci.nsIFile).path,
+        "zotero-mind-tts",
+      );
   await IOUtils.makeDirectory(dir, { ignoreExisting: true, createAncestors: true });
   return dir;
+}
+
+async function touchCacheEntry(cachePath: string): Promise<void> {
+  try {
+    await IOUtils.setModificationTime(cachePath);
+  } catch (_) {}
+}
+
+async function pruneCacheLRU(cacheDir: string): Promise<void> {
+  if (pruningInProgress) {
+    return;
+  }
+  pruningInProgress = true;
+  try {
+    const children = await IOUtils.getChildren(cacheDir);
+    const mp3Paths: string[] = [];
+    const now = Date.now();
+
+    for (const filePath of children) {
+      if (filePath.endsWith(".mp3")) {
+        mp3Paths.push(filePath);
+      } else if (filePath.includes(".tmp.")) {
+        try {
+          const st = await IOUtils.stat(filePath);
+          if (now - (st.lastModified ?? 0) > 10 * 60 * 1000) {
+            await IOUtils.remove(filePath, { ignoreAbsent: true });
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (mp3Paths.length <= MAX_CACHE_ENTRIES) {
+      return;
+    }
+
+    const entries: Array<{ path: string; lastModified: number }> = [];
+    for (const filePath of mp3Paths) {
+      try {
+        const st = await IOUtils.stat(filePath);
+        entries.push({ path: filePath, lastModified: st.lastModified ?? 0 });
+      } catch (_) {}
+    }
+
+    if (entries.length <= MAX_CACHE_ENTRIES) {
+      return;
+    }
+
+    // Evict least-recently-used entries (oldest modification time first)
+    entries.sort((a, b) => a.lastModified - b.lastModified);
+    const evictCount = entries.length - MAX_CACHE_ENTRIES;
+    for (let i = 0; i < evictCount; i++) {
+      await IOUtils.remove(entries[i].path, { ignoreAbsent: true });
+    }
+    Zotero.debug(`Translate TTS: evicted ${evictCount} oldest cached audio file(s) (LRU cap=${MAX_CACHE_ENTRIES})`);
+  } catch (e) {
+    Zotero.debug(`Translate TTS: LRU prune error: ${String(e)}`);
+  } finally {
+    pruningInProgress = false;
+  }
 }
 
 async function resolveEdgeTtsBinary(): Promise<{
@@ -440,8 +510,14 @@ export async function toggleSpeakEnglish(rawText: string, forceRestart = false) 
     const cachePath = PathUtils.join(cacheDir, `${fnv1aHex(activeKey)}.mp3`);
 
     let ready = await IOUtils.exists(cachePath);
-    if (!ready) {
+    if (ready) {
+      // Refresh mtime so frequently replayed clips stay hot in LRU
+      void touchCacheEntry(cachePath);
+    } else {
       ready = await synthesizeWithEdgeTts(cleaned, voice, cachePath, generation);
+      if (ready) {
+        void pruneCacheLRU(cacheDir);
+      }
     }
     if (generation !== runGeneration) {
       return;
