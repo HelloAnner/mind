@@ -1,0 +1,14 @@
+{
+  "name": "zotero-mind-bridge",
+  "version": "1.0.0",
+  "description": "Local authenticated HTTP bridge exposing Zotero items, annotations, notes, fulltext, and live Reader control to the zmind CLI.",
+  "config": {
+    "addonName": "Zotero Mind Bridge",
+    "addonID": "zotero-mind-bridge@anner.local"
+  },
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "author": "Anner",
+  "license": "MIT"
+}

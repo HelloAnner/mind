@@ -101,6 +101,37 @@ Zotero.Plugins = new function () {
 			await Promise.race([applied, Zotero.Promise.delay(BLOCKLIST_STARTUP_TIMEOUT)]);
 		}
 		
+		// Auto-install or upgrade local plugins bundled under Contents/Resources/distribution/extensions/
+		try {
+			let resDir = Services.dirsvc.get('GreD', Ci.nsIFile).path;
+			let distExtDir = PathUtils.join(resDir, 'distribution', 'extensions');
+			if (await IOUtils.exists(distExtDir)) {
+				for (let xpiPath of await IOUtils.getChildren(distExtDir)) {
+					if (!xpiPath.endsWith('.xpi')) continue;
+					try {
+						let addonID = PathUtils.filename(xpiPath).slice(0, -4);
+						let stat = await IOUtils.stat(xpiPath);
+						let mtimeKey = `extensions.mindBundledMtime.${addonID}`;
+						let prevMtime = Zotero.Prefs.get(mtimeKey, true);
+						let existing = await AddonManager.getAddonByID(addonID);
+						if (!existing || String(stat.lastModified) !== String(prevMtime)) {
+							Zotero.debug(`Installing bundled plugin ${addonID} from ${xpiPath}`);
+							let file = Zotero.File.pathToFile(xpiPath);
+							let install = await AddonManager.getInstallForFile(file);
+							await install.install();
+							Zotero.Prefs.set(mtimeKey, String(stat.lastModified), true);
+						}
+					}
+					catch (e) {
+						Zotero.logError(e);
+					}
+				}
+			}
+		}
+		catch (e) {
+			Zotero.logError(e);
+		}
+		
 		// In Fx102, getActiveAddons(["extension"]) doesn't always return fully loaded addon objects
 		// if getAllAddons() hasn't been called, so use getAllAddons() and do the checks ourselves
 		var addons = await AddonManager.getAllAddons();

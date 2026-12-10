@@ -1,4 +1,4 @@
-.PHONY: help setup check check-all build build-fast build-plugins install install-fast open stop dev watch clean
+.PHONY: help setup check check-all build build-fast build-plugins install-cli install install-fast open stop dev watch clean
 
 ZOTERO_DIR  := zotero
 APP_NAME    := Zotero.app
@@ -16,6 +16,7 @@ help:
 	@echo "  make build        - Run static check and production build Zotero.app + local plugins into $(STAGE_APP)"
 	@echo "  make build-fast   - Run static check and fast local build Zotero.app + local plugins into $(STAGE_APP)"
 	@echo "  make build-plugins - Incrementally build all local plugins under plugins/"
+	@echo "  make install-cli  - Symlink cli/zmind.mjs to ~/bin/zmind"
 	@echo "  make open     - Launch $(INSTALL_APP)"
 	@echo "  make stop     - Gracefully stop running Zotero instances"
 	@echo "  make dev      - Fast incremental dev build & run from staging"
@@ -40,6 +41,12 @@ check-all: setup
 
 build-plugins:
 	@node scripts/build-plugins.mjs
+
+install-cli:
+	@mkdir -p "$(HOME)/bin"
+	@chmod +x "$(CURDIR)/cli/zmind.mjs"
+	@ln -sf "$(CURDIR)/cli/zmind.mjs" "$(HOME)/bin/zmind"
+	@echo "==> Installed CLI: $(HOME)/bin/zmind -> $(CURDIR)/cli/zmind.mjs"
 
 build: setup check
 	@echo "==> [1/5] Building JS/SCSS/submodules (production)..."
@@ -114,8 +121,7 @@ install: build stop
 		ditto "$(STAGE_APP)" "$(INSTALL_APP)"; \
 	fi
 	@touch "$(INSTALL_APP)"
-	@echo "==> Syncing built plugins to local Zotero profile..."
-	@node scripts/build-plugins.mjs --install
+	@$(MAKE) --no-print-directory install-cli
 	@echo "==> Launching $(INSTALL_APP)..."
 	open -a "$(INSTALL_APP)"
 	@echo "==> Done! Installed and launched $(INSTALL_APP)"
@@ -128,8 +134,7 @@ install-fast: build-fast stop
 		ditto "$(STAGE_APP)" "$(INSTALL_APP)"; \
 	fi
 	@touch "$(INSTALL_APP)"
-	@echo "==> Syncing built plugins to local Zotero profile..."
-	@node scripts/build-plugins.mjs --install
+	@$(MAKE) --no-print-directory install-cli
 	@echo "==> Launching $(INSTALL_APP)..."
 	open -a "$(INSTALL_APP)"
 	@echo "==> Done! Fast-installed and launched $(INSTALL_APP)"

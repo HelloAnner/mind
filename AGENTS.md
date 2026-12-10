@@ -5,7 +5,9 @@ This repository (`/Volumes/d/Users/anner/mind`, symlinked at `~/mind`) is a pers
 ## Repository Structure
 
 - `zotero/` — Zotero desktop application source code (including inlined submodules `reader/`, `note-editor/`, `document-worker/`, `translators/`, `styles/`, etc.).
-- `plugins/` — Inlined local Zotero plugin sources (e.g., `plugins/zotero-pdf-translate/`), incrementally built and automatically staged/synced into `/Applications/Zotero.app` and the local Zotero profile during `make build` / `make install`.
+- `plugins/` — Inlined local Zotero plugin sources (e.g., `plugins/zotero-pdf-translate/`, `plugins/zotero-mind-bridge/`), incrementally built and automatically staged/synced into `/Applications/Zotero.app` and the local Zotero profile during `make build` / `make install`.
+- `cli/` — Local `zmind` CLI (`cli/zmind.mjs`, symlinked to `~/bin/zmind`) communicating with `plugins/zotero-mind-bridge` over localhost HTTP + `X-Zmind-Token`.
+- `UPSTREAM.md` — Upstream GitHub URLs, baseline commits/tags, and merge instructions for Zotero and inlined plugins.
 - `Makefile` — Unified entry point for static checks, production/fast macOS builds, local plugin builds, installation to `/Applications/Zotero.app`, and dev commands.
 - `scripts/check.mjs` — Fast ESLint static check for syntax errors, `no-undef`, `no-dupe-keys`, `no-const-assign`, and `no-unreachable` on modified JS/JSX/MJS files.
 - `scripts/build-plugins.mjs` — Incremental builder and profile sync script for all plugins under `plugins/`.

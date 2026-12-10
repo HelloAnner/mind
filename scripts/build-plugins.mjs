@@ -40,6 +40,7 @@ function computePluginSourceHash(pluginDir) {
 	const watchTargets = [
 		'src',
 		'addon',
+		'build.mjs',
 		'package.json',
 		'package-lock.json',
 		'tsconfig.json',
@@ -150,8 +151,10 @@ function buildAllPlugins({ force = false } = {}) {
 			continue;
 		}
 
-		// Install dependencies if missing
-		if (!fs.existsSync(path.join(pluginDir, 'node_modules'))) {
+		// Install dependencies if missing and the plugin declares any
+		const hasDeps = (pkg.dependencies && Object.keys(pkg.dependencies).length > 0)
+			|| (pkg.devDependencies && Object.keys(pkg.devDependencies).length > 0);
+		if (hasDeps && !fs.existsSync(path.join(pluginDir, 'node_modules'))) {
 			console.log(`==> [plugins] Installing dependencies for ${name}...`);
 			const hasLockfile = fs.existsSync(path.join(pluginDir, 'package-lock.json'));
 			const npmArgs = hasLockfile ? ['ci', '--include=dev'] : ['install', '--include=dev'];
@@ -266,33 +269,31 @@ function syncPluginsToProfiles(plugins) {
 
 	for (const profileDir of profileDirs) {
 		const extDir = path.join(profileDir, 'extensions');
+		fs.mkdirSync(extDir, { recursive: true });
 		let profileChanged = false;
 
 		for (const plugin of plugins) {
 			const targetXpi = path.join(extDir, `${plugin.addonID}.xpi`);
-			if (!fs.existsSync(targetXpi)) {
-				// Not yet installed in this profile; distribution/extensions/ inside Zotero.app
-				// will auto-install and enable it on next launch.
-				console.log(`==> [plugins] ${plugin.addonID} not yet in ${path.basename(profileDir)}; will auto-install from app bundle.`);
-				continue;
-			}
+			const existed = fs.existsSync(targetXpi);
 
-			const srcHash = sha1File(plugin.xpiPath);
-			const dstHash = sha1File(targetXpi);
-			if (srcHash === dstHash) {
-				console.log(`==> [plugins] ${plugin.addonID}.xpi in ${path.basename(profileDir)} is already up-to-date.`);
-				continue;
+			if (existed) {
+				const srcHash = sha1File(plugin.xpiPath);
+				const dstHash = sha1File(targetXpi);
+				if (srcHash === dstHash) {
+					console.log(`==> [plugins] ${plugin.addonID}.xpi in ${path.basename(profileDir)} is already up-to-date.`);
+					continue;
+				}
 			}
 
 			const tmpXpi = `${targetXpi}.tmp.${process.pid}`;
 			fs.copyFileSync(plugin.xpiPath, tmpXpi);
 			fs.renameSync(tmpXpi, targetXpi);
 			profileChanged = true;
-			console.log(`==> [plugins] Updated ${plugin.addonID}.xpi in profile ${path.basename(profileDir)} (v${plugin.version})`);
+			console.log(`==> [plugins] ${existed ? 'Updated' : 'Installed'} ${plugin.addonID}.xpi in profile ${path.basename(profileDir)} (v${plugin.version})`);
 		}
 
 		if (profileChanged) {
-			// Clear Gecko's addon startup cache so the updated XPI is loaded cleanly on next launch
+			// Clear Gecko's addon startup cache so new/updated XPIs are loaded cleanly on next launch
 			const startupCache = path.join(profileDir, 'addonStartup.json.lz4');
 			if (fs.existsSync(startupCache)) {
 				fs.unlinkSync(startupCache);

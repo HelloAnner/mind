@@ -44,6 +44,12 @@
 - **本地定制记录**：
   - `addon/manifest.json`：将 `strict_max_version` 从 `10.9.9` 放宽至 `11.*`，原生适配本地 `11.0.SOURCE` 构建。
 
+### Zotero Mind Bridge（`plugins/zotero-mind-bridge/`）
+
+- **来源**：本仓库原创自研插件（无外部上游）
+- **Addon ID**：`zotero-mind-bridge@anner.local`
+- **作用**：向本机 `127.0.0.1:23119/mind/*` 暴露带 `X-Zmind-Token` 鉴权的 HTTP 接口，供 `cli/zmind.mjs`（`zmind` 命令）与本地 AI 安全读写文献、高亮、笔记、全文及实时接管 Reader。
+
 ---
 
 ## 3. 合并上游改动的推荐操作流程

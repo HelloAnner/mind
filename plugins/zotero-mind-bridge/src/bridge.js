@@ -1,0 +1,1436 @@
+/* global Zotero, Services, Cc, Ci, IOUtils, PathUtils, crypto */
+'use strict';
+
+(function () {
+	const BRIDGE_VERSION = '1.0.0';
+	const REGISTERED_PATHS = [];
+
+	const COLOR_NAME_TO_HEX = {
+		yellow: '#ffd400',
+		red: '#ff6666',
+		green: '#5fb236',
+		blue: '#2ea8e5',
+		purple: '#a28ae5',
+		magenta: '#e56eee',
+		orange: '#f19837',
+		gray: '#aaaaaa',
+		grey: '#aaaaaa',
+	};
+
+	const COLOR_HEX_TO_NAME = Object.fromEntries(
+		Object.entries(COLOR_NAME_TO_HEX)
+			.filter(([name]) => name !== 'grey')
+			.map(([name, hex]) => [hex.toLowerCase(), name])
+	);
+
+	let _token = null;
+
+	function jsonResponse(status, payload) {
+		return [status, 'application/json; charset=utf-8', JSON.stringify(payload)];
+	}
+
+	function resolveColor(input) {
+		if (!input) return '#ffd400';
+		let s = String(input).trim().toLowerCase();
+		if (COLOR_NAME_TO_HEX[s]) return COLOR_NAME_TO_HEX[s];
+		if (/^#[0-9a-f]{6}$/i.test(s)) return s;
+		throw new Error(`Invalid color "${input}". Use yellow/red/green/blue/purple/magenta/orange/gray or #rrggbb.`);
+	}
+
+	function colorName(hex) {
+		if (!hex) return null;
+		return COLOR_HEX_TO_NAME[String(hex).toLowerCase()] || hex;
+	}
+
+	function getUserLibraryID() {
+		return Zotero.Libraries.userLibraryID;
+	}
+
+	async function ensureToken() {
+		let homeDir = Services.dirsvc.get('Home', Ci.nsIFile).path;
+		let configDir = PathUtils.join(homeDir, '.config', 'zmind');
+		let tokenPath = PathUtils.join(configDir, 'token');
+
+		try {
+			if (await IOUtils.exists(tokenPath)) {
+				let existing = (await IOUtils.readUTF8(tokenPath)).trim();
+				if (existing.length >= 16) {
+					_token = existing;
+					return _token;
+				}
+			}
+		}
+		catch (e) {
+			Zotero.debug('MindBridge: failed reading existing token: ' + e.message);
+		}
+
+		let bytes = new Uint8Array(32);
+		crypto.getRandomValues(bytes);
+		let token = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+
+		await IOUtils.makeDirectory(configDir, { ignoreExisting: true, createAncestors: true });
+		await IOUtils.writeUTF8(tokenPath, token + '\n', { tmpPath: tokenPath + '.tmp' });
+		try {
+			await IOUtils.setPermissions(configDir, 0o700);
+			await IOUtils.setPermissions(tokenPath, 0o600);
+		}
+		catch (e) {
+			Zotero.debug('MindBridge: setPermissions skipped: ' + e.message);
+		}
+		_token = token;
+		return _token;
+	}
+
+	function checkAuth(request) {
+		if (!_token) return false;
+		let provided = request.headers['x-zmind-token'];
+		return typeof provided === 'string' && provided.trim() === _token;
+	}
+
+	function escapeHtml(str) {
+		return String(str)
+			.replace(/&/g, '&amp;')
+			.replace(/</g, '&lt;')
+			.replace(/>/g, '&gt;')
+			.replace(/"/g, '&quot;');
+	}
+
+	function formatInlineMarkdown(text) {
+		let out = escapeHtml(text);
+		out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
+		out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+		out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+		out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|zotero:\/\/[^\s)]+)\)/g, '<a href="$2">$1</a>');
+		return out;
+	}
+
+	function markdownToHtml(md) {
+		if (!md) return '';
+		let lines = String(md).replace(/\r\n/g, '\n').split('\n');
+		let html = [];
+		let inCode = false;
+		let codeLines = [];
+		let listType = null;
+
+		const closeList = () => {
+			if (listType) {
+				html.push(`</${listType}>`);
+				listType = null;
+			}
+		};
+
+		for (let line of lines) {
+			if (line.trim().startsWith('```')) {
+				closeList();
+				if (inCode) {
+					html.push(`<pre><code>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+					codeLines = [];
+					inCode = false;
+				}
+				else {
+					inCode = true;
+				}
+				continue;
+			}
+			if (inCode) {
+				codeLines.push(line);
+				continue;
+			}
+
+			let headingMatch = line.match(/^(#{1,6})\s+(.*)$/);
+			if (headingMatch) {
+				closeList();
+				let level = headingMatch[1].length;
+				html.push(`<h${level}>${formatInlineMarkdown(headingMatch[2].trim())}</h${level}>`);
+				continue;
+			}
+
+			let ulMatch = line.match(/^\s*[-*+]\s+(.*)$/);
+			if (ulMatch) {
+				if (listType !== 'ul') {
+					closeList();
+					listType = 'ul';
+					html.push('<ul>');
+				}
+				html.push(`<li>${formatInlineMarkdown(ulMatch[1])}</li>`);
+				continue;
+			}
+
+			let olMatch = line.match(/^\s*\d+\.\s+(.*)$/);
+			if (olMatch) {
+				if (listType !== 'ol') {
+					closeList();
+					listType = 'ol';
+					html.push('<ol>');
+				}
+				html.push(`<li>${formatInlineMarkdown(olMatch[1])}</li>`);
+				continue;
+			}
+
+			let bqMatch = line.match(/^>\s?(.*)$/);
+			if (bqMatch) {
+				closeList();
+				html.push(`<blockquote><p>${formatInlineMarkdown(bqMatch[1])}</p></blockquote>`);
+				continue;
+			}
+
+			if (!line.trim()) {
+				closeList();
+				continue;
+			}
+
+			closeList();
+			html.push(`<p>${formatInlineMarkdown(line)}</p>`);
+		}
+
+		if (inCode) {
+			html.push(`<pre><code>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+		}
+		closeList();
+		return html.join('\n');
+	}
+
+	function htmlToText(html) {
+		if (!html) return '';
+		let s = String(html);
+		s = s.replace(/<br\s*\/?>/gi, '\n');
+		s = s.replace(/<\/(p|div|h[1-6]|li|blockquote|pre|tr)>/gi, '\n');
+		s = s.replace(/<li[^>]*>/gi, '- ');
+		s = s.replace(/<h1[^>]*>/gi, '# ');
+		s = s.replace(/<h2[^>]*>/gi, '## ');
+		s = s.replace(/<h3[^>]*>/gi, '### ');
+		s = s.replace(/<[^>]+>/g, '');
+		s = s
+			.replace(/&nbsp;/g, ' ')
+			.replace(/&amp;/g, '&')
+			.replace(/&lt;/g, '<')
+			.replace(/&gt;/g, '>')
+			.replace(/&quot;/g, '"')
+			.replace(/&#39;/g, "'");
+		return s.replace(/\n{3,}/g, '\n\n').trim();
+	}
+
+	function buildCollectionList(libraryID = getUserLibraryID()) {
+		let cols = Zotero.Collections.getByLibrary(libraryID, true) || [];
+		let byID = new Map(cols.map(c => [c.id, c]));
+
+		function getPath(col) {
+			let parts = [col.name];
+			let cur = col;
+			let guard = 0;
+			while (cur.parentID && byID.has(cur.parentID) && guard++ < 20) {
+				cur = byID.get(cur.parentID);
+				parts.unshift(cur.name);
+			}
+			return parts.join('/');
+		}
+
+		return cols.map(c => ({
+			id: c.id,
+			key: c.key,
+			name: c.name,
+			parentKey: c.parentID && byID.has(c.parentID) ? byID.get(c.parentID).key : null,
+			path: getPath(c),
+			itemCount: c.getChildItems(true).length,
+		})).sort((a, b) => a.path.localeCompare(b.path));
+	}
+
+	function resolveCollection(keyOrPath, libraryID = getUserLibraryID()) {
+		if (!keyOrPath) return null;
+		let query = String(keyOrPath).trim();
+		let cols = buildCollectionList(libraryID);
+		let byKey = cols.find(c => c.key === query);
+		if (byKey) return Zotero.Collections.get(byKey.id);
+
+		let lower = query.toLowerCase();
+		let byPath = cols.find(c => c.path.toLowerCase() === lower);
+		if (byPath) return Zotero.Collections.get(byPath.id);
+
+		let byName = cols.filter(c => c.name.toLowerCase() === lower);
+		if (byName.length === 1) return Zotero.Collections.get(byName[0].id);
+		if (byName.length > 1) {
+			throw new Error(`Ambiguous collection name "${query}". Matches: ${byName.map(c => c.path).join(', ')}`);
+		}
+		throw new Error(`Collection not found: "${query}"`);
+	}
+
+	function formatCreators(item) {
+		try {
+			return item.getCreators().map(c => {
+				if (c.fieldMode === 1 || !c.firstName) return c.lastName || '';
+				return `${c.firstName} ${c.lastName}`.trim();
+			}).filter(Boolean);
+		}
+		catch (_) {
+			return [];
+		}
+	}
+
+	async function serializeItemSummary(item, collectionPathByID = null) {
+		let isAttachment = item.isAttachment();
+		let isNote = item.isNote();
+		let isAnnotation = item.isAnnotation();
+
+		let attachments = [];
+		let notes = [];
+		let annotationCount = 0;
+
+		if (!isAttachment && !isNote && !isAnnotation) {
+			let attIDs = item.getAttachments();
+			for (let id of attIDs) {
+				let att = Zotero.Items.get(id);
+				if (!att || att.deleted) continue;
+				let filePath = null;
+				try {
+					filePath = await att.getFilePathAsync();
+				}
+				catch (_) {}
+				let annCount = att.getAnnotations().length;
+				annotationCount += annCount;
+				attachments.push({
+					key: att.key,
+					title: att.getField('title') || '',
+					contentType: att.attachmentContentType || '',
+					filePath,
+					annotationCount: annCount,
+				});
+			}
+			let noteIDs = item.getNotes();
+			for (let id of noteIDs) {
+				let n = Zotero.Items.get(id);
+				if (!n || n.deleted) continue;
+				notes.push({
+					key: n.key,
+					title: n.getNoteTitle() || '',
+				});
+			}
+		}
+		else if (isAttachment) {
+			annotationCount = item.getAnnotations().length;
+		}
+
+		let primaryAtt = attachments.find(a => a.contentType === 'application/pdf')
+			|| attachments.find(a => a.contentType === 'application/epub+zip')
+			|| attachments[0]
+			|| null;
+
+		let filePath = primaryAtt?.filePath || null;
+		if (isAttachment) {
+			try {
+				filePath = await item.getFilePathAsync();
+			}
+			catch (_) {}
+		}
+
+		let collections = [];
+		try {
+			let colIDs = item.getCollections();
+			collections = colIDs.map(id => {
+				if (collectionPathByID && collectionPathByID.has(id)) {
+					return collectionPathByID.get(id);
+				}
+				let c = Zotero.Collections.get(id);
+				return c ? c.name : String(id);
+			});
+		}
+		catch (_) {}
+
+		return {
+			key: item.key,
+			itemType: item.itemType,
+			title: isNote ? (item.getNoteTitle() || '') : (item.getField('title') || ''),
+			creators: formatCreators(item),
+			date: !isNote && !isAnnotation ? (item.getField('date') || '') : '',
+			parentKey: item.parentItem ? item.parentItem.key : null,
+			tags: item.getTags().map(t => t.tag),
+			collections,
+			primaryAttachmentKey: primaryAtt?.key || (isAttachment ? item.key : null),
+			filePath,
+			attachmentCount: attachments.length,
+			annotationCount,
+			noteCount: notes.length,
+			dateModified: item.dateModified,
+		};
+	}
+
+	function serializeAnnotation(item) {
+		let position = null;
+		try {
+			position = item.annotationPosition ? JSON.parse(item.annotationPosition) : null;
+		}
+		catch (_) {}
+		let pageIndex = typeof position?.pageIndex === 'number' ? position.pageIndex : null;
+		return {
+			key: item.key,
+			parentKey: item.parentItem ? item.parentItem.key : null,
+			type: item.annotationType,
+			color: item.annotationColor || '',
+			colorName: colorName(item.annotationColor),
+			pageLabel: item.annotationPageLabel || (pageIndex !== null ? String(pageIndex + 1) : ''),
+			pageIndex,
+			sortIndex: item.annotationSortIndex || '',
+			text: item.annotationText || '',
+			comment: item.annotationComment || '',
+			authorName: item.annotationAuthorName || '',
+			tags: item.getTags().map(t => t.tag),
+			position,
+			dateModified: item.dateModified,
+		};
+	}
+
+	function getOpenReaders() {
+		let mainWin = Zotero.getMainWindow();
+		let selectedTabID = mainWin?.Zotero_Tabs?.selectedID || null;
+		let readers = (Zotero.Reader?._readers || []).filter(r => !r._isTabClosed && !r._isUninitialized);
+		return readers.map(r => {
+			let att = r._item || Zotero.Items.get(r.itemID);
+			let parent = att?.parentItem || null;
+			let state = r._internalReader?._state || null;
+			let stats = state ? (state.primary ? state.primaryViewStats : state.secondaryViewStats) : null;
+			let currentPage = null;
+			try {
+				currentPage = r.getCurrentPage?.() || null;
+			}
+			catch (_) {}
+
+			let selectionText = null;
+			try {
+				let iframeWin = r._iframeWindow;
+				let primaryIframe = iframeWin?.document?.querySelector('#primary-view iframe');
+				let sel = primaryIframe?.contentWindow?.getSelection?.()?.toString?.()
+					|| iframeWin?.getSelection?.()?.toString?.()
+					|| '';
+				if (sel && sel.trim()) {
+					selectionText = sel.trim();
+				}
+			}
+			catch (_) {}
+
+			let filePath = null;
+			try {
+				filePath = att?.getFilePath?.() || null;
+			}
+			catch (_) {}
+
+			return {
+				tabID: r.tabID || null,
+				active: !!(selectedTabID && r.tabID === selectedTabID),
+				type: r.type || att?.attachmentReaderType || null,
+				itemKey: att?.key || null,
+				parentItemKey: parent?.key || null,
+				title: r._title || parent?.getField('title') || att?.getField('title') || '',
+				currentPage,
+				pageIndex: typeof stats?.pageIndex === 'number' ? stats.pageIndex : null,
+				pagesCount: typeof stats?.pagesCount === 'number' ? stats.pagesCount : null,
+				selectedAnnotationIDs: Array.isArray(state?.selectedAnnotationIDs) ? [...state.selectedAnnotationIDs] : [],
+				annotationCount: att ? att.getAnnotations().length : 0,
+				selectionText,
+				filePath,
+				_reader: r,
+				_attachment: att,
+			};
+		});
+	}
+
+	function getActiveReaderInfo() {
+		let list = getOpenReaders();
+		return list.find(r => r.active) || list[list.length - 1] || null;
+	}
+
+	async function resolveTargetAttachment(keyOrNull, libraryID = getUserLibraryID()) {
+		if (!keyOrNull) {
+			let active = getActiveReaderInfo();
+			if (!active || !active._attachment) {
+				throw new Error('No item key provided and no active Reader tab is open.');
+			}
+			return active._attachment;
+		}
+		let item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, keyOrNull);
+		if (!item) {
+			throw new Error(`Item not found: ${keyOrNull}`);
+		}
+		if (item.isAttachment()) {
+			return item;
+		}
+		if (item.isAnnotation()) {
+			if (!item.parentItem) {
+				throw new Error(`Annotation ${keyOrNull} has no parent attachment.`);
+			}
+			return item.parentItem;
+		}
+		let best = await item.getBestAttachment();
+		if (best && !best.deleted) {
+			return best;
+		}
+		let attIDs = item.getAttachments();
+		for (let id of attIDs) {
+			let att = Zotero.Items.get(id);
+			if (att && !att.deleted && att.isFileAttachment()) {
+				return att;
+			}
+		}
+		throw new Error(`Item ${keyOrNull} has no file attachment.`);
+	}
+
+	async function resolveTargetAttachmentsForList(keyOrNull, libraryID = getUserLibraryID()) {
+		if (!keyOrNull) {
+			let att = await resolveTargetAttachment(null, libraryID);
+			return [att];
+		}
+		let item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, keyOrNull);
+		if (!item) {
+			throw new Error(`Item not found: ${keyOrNull}`);
+		}
+		if (item.isAttachment()) {
+			return [item];
+		}
+		let atts = [];
+		for (let id of item.getAttachments()) {
+			let att = Zotero.Items.get(id);
+			if (att && !att.deleted && (att.isPDFAttachment() || att.isEPUBAttachment() || att.isSnapshotAttachment() || att.getAnnotations().length > 0)) {
+				atts.push(att);
+			}
+		}
+		return atts;
+	}
+
+	function stripInternalReaderFields(info) {
+		if (!info) return null;
+		let copy = { ...info };
+		delete copy._reader;
+		delete copy._attachment;
+		return copy;
+	}
+
+	// ---- Endpoint Handlers ----
+
+	const HANDLERS = {
+		'GET /mind/ping': async () => ({
+			ok: true,
+			bridgeVersion: BRIDGE_VERSION,
+			zoteroVersion: Zotero.version,
+			libraryID: getUserLibraryID(),
+		}),
+
+		'GET /mind/context': async () => {
+			let mainWin = Zotero.getMainWindow();
+			let pane = mainWin?.ZoteroPane || null;
+			let selectedCollection = null;
+			let selectedItems = [];
+
+			if (pane) {
+				try {
+					let col = pane.getSelectedCollection();
+					if (col) {
+						let cols = buildCollectionList(col.libraryID);
+						let found = cols.find(c => c.id === col.id);
+						selectedCollection = found || { key: col.key, name: col.name, path: col.name };
+					}
+				}
+				catch (_) {}
+
+				try {
+					let items = pane.getSelectedItems() || [];
+					selectedItems = items.slice(0, 20).map(item => ({
+						key: item.key,
+						itemType: item.itemType,
+						title: item.isNote() ? (item.getNoteTitle() || '') : (item.getField('title') || ''),
+						creators: formatCreators(item),
+						date: !item.isNote() && !item.isAnnotation() ? (item.getField('date') || '') : '',
+					}));
+				}
+				catch (_) {}
+			}
+
+			let openReaders = getOpenReaders().map(stripInternalReaderFields);
+			let activeReader = openReaders.find(r => r.active) || null;
+			let selectedTabID = mainWin?.Zotero_Tabs?.selectedID || null;
+
+			return {
+				ok: true,
+				selectedTabID,
+				activeReader,
+				openReaders,
+				selectedCollection,
+				selectedItems,
+			};
+		},
+
+		'GET /mind/collections': async () => {
+			return {
+				ok: true,
+				collections: buildCollectionList(getUserLibraryID()),
+			};
+		},
+
+		'GET /mind/reader/list': async () => {
+			return {
+				ok: true,
+				readers: getOpenReaders().map(stripInternalReaderFields),
+			};
+		},
+
+		'GET /mind/reader/current': async () => {
+			let active = getActiveReaderInfo();
+			if (!active) {
+				return { ok: true, reader: null };
+			}
+			return {
+				ok: true,
+				reader: stripInternalReaderFields(active),
+			};
+		},
+
+		'POST /mind/reader/open': async (req) => {
+			let { key, page, pageIndex, annotationKey } = req.data || {};
+			let libraryID = getUserLibraryID();
+
+			if (annotationKey) {
+				let ann = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, annotationKey);
+				if (!ann || !ann.isAnnotation() || !ann.parentItem) {
+					throw new Error(`Annotation not found: ${annotationKey}`);
+				}
+				let reader = await Zotero.Reader.open(ann.parentItem.id, { annotationID: ann.key });
+				await reader?._waitForReader?.();
+				return {
+					ok: true,
+					opened: {
+						attachmentKey: ann.parentItem.key,
+						annotationKey: ann.key,
+						tabID: reader?.tabID || null,
+					},
+				};
+			}
+
+			let att = await resolveTargetAttachment(key, libraryID);
+			let location = undefined;
+			if (typeof pageIndex === 'number' && Number.isFinite(pageIndex)) {
+				location = { pageIndex: Math.max(0, Math.floor(pageIndex)) };
+			}
+			else if (page !== undefined && page !== null && page !== '') {
+				let parsed = parseInt(page, 10);
+				if (!Number.isNaN(parsed) && parsed >= 1) {
+					location = { pageIndex: parsed - 1 };
+				}
+			}
+			let reader = await Zotero.Reader.open(att.id, location);
+			if (reader && location) {
+				await reader._initPromise;
+				reader.navigate(location);
+			}
+			return {
+				ok: true,
+				opened: {
+					attachmentKey: att.key,
+					parentKey: att.parentItem ? att.parentItem.key : null,
+					title: att.parentItem?.getField('title') || att.getField('title') || '',
+					tabID: reader?.tabID || null,
+					location: location || null,
+				},
+			};
+		},
+
+		'POST /mind/reader/jump': async (req) => {
+			let { annotationKey } = req.data || {};
+			if (!annotationKey) {
+				throw new Error('annotationKey is required.');
+			}
+			let libraryID = getUserLibraryID();
+			let ann = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, annotationKey);
+			if (!ann || !ann.isAnnotation() || !ann.parentItem) {
+				throw new Error(`Annotation not found: ${annotationKey}`);
+			}
+			let reader = await Zotero.Reader.open(ann.parentItem.id, { annotationID: ann.key });
+			if (reader) {
+				await reader._initPromise;
+				reader.navigate({ annotationID: ann.key });
+			}
+			return {
+				ok: true,
+				jumped: {
+					attachmentKey: ann.parentItem.key,
+					annotationKey: ann.key,
+					pageLabel: ann.annotationPageLabel || '',
+				},
+			};
+		},
+
+		'POST /mind/reader/page': async (req) => {
+			let { page, pageIndex, key } = req.data || {};
+			let targetPageIndex = typeof pageIndex === 'number'
+				? Math.max(0, Math.floor(pageIndex))
+				: (parseInt(page, 10) - 1);
+			if (Number.isNaN(targetPageIndex) || targetPageIndex < 0) {
+				throw new Error('Valid page (>= 1) or pageIndex (>= 0) is required.');
+			}
+
+			let readerInfo = null;
+			if (key) {
+				let att = await resolveTargetAttachment(key);
+				readerInfo = getOpenReaders().find(r => r.itemKey === att.key);
+				if (!readerInfo) {
+					let reader = await Zotero.Reader.open(att.id, { pageIndex: targetPageIndex });
+					return { ok: true, attachmentKey: att.key, pageIndex: targetPageIndex, tabID: reader?.tabID || null };
+				}
+			}
+			else {
+				readerInfo = getActiveReaderInfo();
+				if (!readerInfo) {
+					throw new Error('No open Reader tab found.');
+				}
+			}
+
+			readerInfo._reader.navigate({ pageIndex: targetPageIndex });
+			return {
+				ok: true,
+				attachmentKey: readerInfo.itemKey,
+				pageIndex: targetPageIndex,
+				page: targetPageIndex + 1,
+				tabID: readerInfo.tabID,
+			};
+		},
+
+		'POST /mind/items/search': async (req) => {
+			let {
+				query = '',
+				collection = null,
+				tag = null,
+				itemType = null,
+				fulltext = false,
+				includeAttachments = false,
+				limit = 30,
+			} = req.data || {};
+
+			let libraryID = getUserLibraryID();
+			let s = new Zotero.Search({ libraryID });
+			s.addCondition('deleted', 'false');
+
+			if (query && String(query).trim()) {
+				s.addCondition(fulltext ? 'quicksearch-everything' : 'quicksearch-titleCreatorYear', 'contains', String(query).trim());
+			}
+			if (collection) {
+				let col = resolveCollection(collection, libraryID);
+				s.addCondition('collectionID', 'is', col.id);
+				s.addCondition('recursive', 'true');
+			}
+			if (tag) {
+				s.addCondition('tag', 'is', String(tag));
+			}
+			if (itemType) {
+				s.addCondition('itemType', 'is', String(itemType));
+			}
+
+			let ids = await s.search();
+			let items = await Zotero.Items.getAsync(ids);
+
+			let cols = buildCollectionList(libraryID);
+			let colPathByID = new Map(cols.map(c => [c.id, c.path]));
+
+			let filtered = items.filter(item => {
+				if (item.deleted) return false;
+				if (item.isAnnotation()) return false;
+				if (!includeAttachments && !itemType && (item.isAttachment() && item.parentItemID)) return false;
+				if (!itemType && item.isNote() && item.parentItemID) return false;
+				return true;
+			});
+
+			// Sort by dateModified descending for relevance/recency
+			filtered.sort((a, b) => (b.dateModified || '').localeCompare(a.dateModified || ''));
+
+			let total = filtered.length;
+			let max = Math.max(1, Math.min(200, parseInt(limit, 10) || 30));
+			let sliced = filtered.slice(0, max);
+
+			let results = [];
+			for (let item of sliced) {
+				results.push(await serializeItemSummary(item, colPathByID));
+			}
+
+			return {
+				ok: true,
+				total,
+				count: results.length,
+				items: results,
+			};
+		},
+
+		'GET /mind/items/get': async (req) => {
+			let key = req.searchParams.get('key');
+			let libraryID = getUserLibraryID();
+			let item;
+			if (!key) {
+				let active = getActiveReaderInfo();
+				if (!active) throw new Error('key query param is required when no Reader tab is open.');
+				item = active._attachment?.parentItem || active._attachment;
+			}
+			else {
+				item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, key);
+			}
+			if (!item) {
+				throw new Error(`Item not found: ${key}`);
+			}
+
+			let cols = buildCollectionList(libraryID);
+			let colPathByID = new Map(cols.map(c => [c.id, c.path]));
+			let summary = await serializeItemSummary(item, colPathByID);
+
+			let fields = {};
+			if (!item.isNote() && !item.isAnnotation()) {
+				let json = item.toJSON();
+				for (let [k, v] of Object.entries(json)) {
+					if (v !== '' && v !== null && v !== undefined && !['key', 'version', 'relations', 'tags', 'collections', 'creators'].includes(k)) {
+						fields[k] = v;
+					}
+				}
+			}
+
+			let attachments = [];
+			let notes = [];
+			if (!item.isAttachment() && !item.isNote() && !item.isAnnotation()) {
+				for (let id of item.getAttachments()) {
+					let att = Zotero.Items.get(id);
+					if (!att || att.deleted) continue;
+					let filePath = null;
+					try { filePath = await att.getFilePathAsync(); } catch (_) {}
+					attachments.push({
+						key: att.key,
+						title: att.getField('title') || '',
+						contentType: att.attachmentContentType || '',
+						filePath,
+						annotationCount: att.getAnnotations().length,
+					});
+				}
+				for (let id of item.getNotes()) {
+					let n = Zotero.Items.get(id);
+					if (!n || n.deleted) continue;
+					let text = htmlToText(n.getNote());
+					notes.push({
+						key: n.key,
+						title: n.getNoteTitle() || '',
+						snippet: text.slice(0, 200),
+						dateModified: n.dateModified,
+					});
+				}
+			}
+
+			return {
+				ok: true,
+				item: {
+					...summary,
+					fields,
+					attachments,
+					notes,
+					noteHtml: item.isNote() ? item.getNote() : undefined,
+					noteText: item.isNote() ? htmlToText(item.getNote()) : undefined,
+				},
+			};
+		},
+
+		'GET /mind/items/text': async (req) => {
+			let key = req.searchParams.get('key');
+			let maxChars = Math.max(1000, Math.min(500000, parseInt(req.searchParams.get('maxChars') || '60000', 10) || 60000));
+			let reindex = req.searchParams.get('reindex') === 'true';
+
+			let att = await resolveTargetAttachment(key);
+			let filePath = null;
+			try {
+				filePath = await att.getFilePathAsync();
+			}
+			catch (_) {}
+
+			if (reindex) {
+				try {
+					await Zotero.Fulltext.indexItems([att.id], { force: true });
+				}
+				catch (e) {
+					Zotero.debug('MindBridge: reindex failed: ' + e.message);
+				}
+			}
+
+			let cacheFile = Zotero.Fulltext.getItemCacheFile(att);
+			let text = '';
+			let indexed = false;
+
+			if (cacheFile && (await IOUtils.exists(cacheFile.path))) {
+				text = await IOUtils.readUTF8(cacheFile.path);
+				indexed = true;
+			}
+			else {
+				// Try indexing on demand once
+				try {
+					await Zotero.Fulltext.indexItems([att.id]);
+					if (cacheFile && (await IOUtils.exists(cacheFile.path))) {
+						text = await IOUtils.readUTF8(cacheFile.path);
+						indexed = true;
+					}
+				}
+				catch (_) {}
+			}
+
+			let totalChars = text.length;
+			let truncated = totalChars > maxChars;
+			if (truncated) {
+				text = text.slice(0, maxChars);
+			}
+
+			return {
+				ok: true,
+				attachmentKey: att.key,
+				parentKey: att.parentItem ? att.parentItem.key : null,
+				title: att.parentItem?.getField('title') || att.getField('title') || '',
+				filePath,
+				indexed,
+				totalChars,
+				truncated,
+				text,
+			};
+		},
+
+		'POST /mind/items/tag': async (req) => {
+			let { key, add = [], remove = [] } = req.data || {};
+			if (!key) throw new Error('key is required.');
+			let item = await Zotero.Items.getByLibraryAndKeyAsync(getUserLibraryID(), key);
+			if (!item) throw new Error(`Item not found: ${key}`);
+
+			for (let t of add) {
+				if (t && String(t).trim()) item.addTag(String(t).trim());
+			}
+			for (let t of remove) {
+				if (t && String(t).trim()) item.removeTag(String(t).trim());
+			}
+			await item.saveTx();
+
+			return {
+				ok: true,
+				key: item.key,
+				tags: item.getTags().map(t => t.tag),
+			};
+		},
+
+		'POST /mind/items/move': async (req) => {
+			let { key, addCollections = [], removeCollections = [] } = req.data || {};
+			if (!key) throw new Error('key is required.');
+			let libraryID = getUserLibraryID();
+			let item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, key);
+			if (!item) throw new Error(`Item not found: ${key}`);
+
+			for (let colRef of addCollections) {
+				let col = resolveCollection(colRef, libraryID);
+				item.addToCollection(col.id);
+			}
+			for (let colRef of removeCollections) {
+				let col = resolveCollection(colRef, libraryID);
+				item.removeFromCollection(col.id);
+			}
+			await item.saveTx();
+
+			let cols = buildCollectionList(libraryID);
+			let colPathByID = new Map(cols.map(c => [c.id, c.path]));
+			return {
+				ok: true,
+				key: item.key,
+				collections: item.getCollections().map(id => colPathByID.get(id) || String(id)),
+			};
+		},
+
+		'POST /mind/items/import': async (req) => {
+			let { filePath, collection = null, title = null, tags = [], parentKey = null } = req.data || {};
+			if (!filePath) throw new Error('filePath is required.');
+			if (!(await IOUtils.exists(filePath))) {
+				throw new Error(`File does not exist: ${filePath}`);
+			}
+
+			let libraryID = getUserLibraryID();
+			let collections = [];
+			if (collection) {
+				let col = resolveCollection(collection, libraryID);
+				collections.push(col.id);
+			}
+
+			let parentItemID = undefined;
+			if (parentKey) {
+				let parent = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, parentKey);
+				if (!parent) throw new Error(`Parent item not found: ${parentKey}`);
+				parentItemID = parent.id;
+			}
+
+			let att = await Zotero.Attachments.importFromFile({
+				file: filePath,
+				libraryID,
+				parentItemID,
+				collections: parentItemID ? undefined : collections,
+				title: title || undefined,
+			});
+
+			if (Array.isArray(tags) && tags.length) {
+				for (let t of tags) {
+					if (t && String(t).trim()) att.addTag(String(t).trim());
+				}
+				await att.saveTx();
+			}
+
+			return {
+				ok: true,
+				item: await serializeItemSummary(att),
+			};
+		},
+
+		'GET /mind/annotations/list': async (req) => {
+			let key = req.searchParams.get('key');
+			let colorFilter = req.searchParams.get('color');
+			let pageFilter = req.searchParams.get('page');
+			let tagFilter = req.searchParams.get('tag');
+			let typeFilter = req.searchParams.get('type');
+
+			let attachments = await resolveTargetAttachmentsForList(key);
+			let annotations = [];
+			for (let att of attachments) {
+				for (let ann of att.getAnnotations()) {
+					if (ann.deleted) continue;
+					annotations.push(serializeAnnotation(ann));
+				}
+			}
+
+			if (colorFilter) {
+				let targetHex = resolveColor(colorFilter).toLowerCase();
+				annotations = annotations.filter(a => a.color.toLowerCase() === targetHex);
+			}
+			if (pageFilter) {
+				let pStr = String(pageFilter).trim();
+				let pNum = parseInt(pStr, 10);
+				annotations = annotations.filter(a => a.pageLabel === pStr || (!Number.isNaN(pNum) && a.pageIndex === pNum - 1));
+			}
+			if (tagFilter) {
+				let tLower = String(tagFilter).toLowerCase();
+				annotations = annotations.filter(a => a.tags.some(t => t.toLowerCase() === tLower));
+			}
+			if (typeFilter) {
+				annotations = annotations.filter(a => a.type === typeFilter);
+			}
+
+			annotations.sort((a, b) => (a.sortIndex || '').localeCompare(b.sortIndex || ''));
+
+			return {
+				ok: true,
+				attachmentKeys: attachments.map(a => a.key),
+				count: annotations.length,
+				annotations,
+			};
+		},
+
+		'GET /mind/annotations/get': async (req) => {
+			let key = req.searchParams.get('key');
+			if (!key) throw new Error('key is required.');
+			let item = await Zotero.Items.getByLibraryAndKeyAsync(getUserLibraryID(), key);
+			if (!item || !item.isAnnotation()) {
+				throw new Error(`Annotation not found: ${key}`);
+			}
+			return {
+				ok: true,
+				annotation: serializeAnnotation(item),
+			};
+		},
+
+		'POST /mind/annotations/add': async (req) => {
+			let {
+				key = null,
+				type = 'note',
+				page = 1,
+				pageIndex = null,
+				pageLabel = null,
+				text = '',
+				comment = '',
+				color = 'yellow',
+				tags = [],
+				position = null,
+			} = req.data || {};
+
+			let att = await resolveTargetAttachment(key);
+			let resolvedPageIndex = typeof pageIndex === 'number'
+				? Math.max(0, Math.floor(pageIndex))
+				: Math.max(0, (parseInt(page, 10) || 1) - 1);
+			let resolvedPageLabel = pageLabel ? String(pageLabel) : String(resolvedPageIndex + 1);
+			let resolvedColor = resolveColor(color);
+			let resolvedType = ['highlight', 'underline', 'note', 'text'].includes(type) ? type : 'note';
+
+			let resolvedPosition = position;
+			if (!resolvedPosition) {
+				// Default anchor near upper-right margin for note annotations, or top reading band for highlight
+				resolvedPosition = {
+					pageIndex: resolvedPageIndex,
+					rects: resolvedType === 'note'
+						? [[540, 740, 562, 762]]
+						: [[72, 720, 540, 740]],
+				};
+			}
+
+			let sortIndex = `${String(resolvedPageIndex).padStart(5, '0')}|000000|00000`;
+			let newKey = Zotero.Utilities.generateObjectKey();
+			let saved = await Zotero.Annotations.saveFromJSON(att, {
+				key: newKey,
+				type: resolvedType,
+				text: ['highlight', 'underline'].includes(resolvedType) ? String(text || '') : '',
+				comment: String(comment || ''),
+				color: resolvedColor,
+				pageLabel: resolvedPageLabel,
+				sortIndex,
+				position: resolvedPosition,
+				tags: (Array.isArray(tags) ? tags : []).filter(Boolean).map(t => ({ name: String(t).trim() })),
+			});
+
+			return {
+				ok: true,
+				annotation: serializeAnnotation(saved),
+			};
+		},
+
+		'POST /mind/annotations/update': async (req) => {
+			let {
+				key,
+				comment,
+				appendComment,
+				text,
+				color,
+				pageLabel,
+				addTags = [],
+				removeTags = [],
+			} = req.data || {};
+			if (!key) throw new Error('key is required.');
+
+			let item = await Zotero.Items.getByLibraryAndKeyAsync(getUserLibraryID(), key);
+			if (!item || !item.isAnnotation()) {
+				throw new Error(`Annotation not found: ${key}`);
+			}
+
+			if (comment !== undefined) {
+				item.annotationComment = String(comment);
+			}
+			if (appendComment !== undefined && String(appendComment).length > 0) {
+				let existing = item.annotationComment || '';
+				item.annotationComment = existing
+					? `${existing}\n\n${appendComment}`
+					: String(appendComment);
+			}
+			if (text !== undefined) {
+				item.annotationText = String(text);
+			}
+			if (color !== undefined) {
+				item.annotationColor = resolveColor(color);
+			}
+			if (pageLabel !== undefined) {
+				item.annotationPageLabel = String(pageLabel);
+			}
+			for (let t of addTags) {
+				if (t && String(t).trim()) item.addTag(String(t).trim());
+			}
+			for (let t of removeTags) {
+				if (t && String(t).trim()) item.removeTag(String(t).trim());
+			}
+
+			await item.saveTx();
+			return {
+				ok: true,
+				annotation: serializeAnnotation(item),
+			};
+		},
+
+		'POST /mind/annotations/delete': async (req) => {
+			let { key, permanent = false } = req.data || {};
+			if (!key) throw new Error('key is required.');
+			let item = await Zotero.Items.getByLibraryAndKeyAsync(getUserLibraryID(), key);
+			if (!item || !item.isAnnotation()) {
+				throw new Error(`Annotation not found: ${key}`);
+			}
+
+			if (permanent) {
+				await item.eraseTx();
+			}
+			else {
+				item.deleted = true;
+				await item.saveTx();
+			}
+
+			return {
+				ok: true,
+				deletedKey: key,
+				permanent: !!permanent,
+			};
+		},
+
+		'GET /mind/notes/list': async (req) => {
+			let key = req.searchParams.get('key');
+			let standalone = req.searchParams.get('standalone') === 'true';
+			let libraryID = getUserLibraryID();
+
+			let noteItems = [];
+			if (standalone) {
+				let s = new Zotero.Search({ libraryID });
+				s.addCondition('deleted', 'false');
+				s.addCondition('itemType', 'is', 'note');
+				let ids = await s.search();
+				let allNotes = await Zotero.Items.getAsync(ids);
+				noteItems = allNotes.filter(n => !n.deleted && !n.parentItemID);
+			}
+			else {
+				let targetItem = null;
+				if (!key) {
+					let active = getActiveReaderInfo();
+					if (!active) throw new Error('key is required when no Reader tab is open (or pass standalone=true).');
+					targetItem = active._attachment?.parentItem || active._attachment;
+				}
+				else {
+					targetItem = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, key);
+					if (!targetItem) throw new Error(`Item not found: ${key}`);
+					if (targetItem.isAttachment() && targetItem.parentItem) {
+						targetItem = targetItem.parentItem;
+					}
+				}
+				let noteIDs = targetItem.getNotes ? targetItem.getNotes() : [];
+				noteItems = noteIDs.map(id => Zotero.Items.get(id)).filter(n => n && !n.deleted);
+			}
+
+			noteItems.sort((a, b) => (b.dateModified || '').localeCompare(a.dateModified || ''));
+
+			return {
+				ok: true,
+				count: noteItems.length,
+				notes: noteItems.map(n => ({
+					key: n.key,
+					parentKey: n.parentItem ? n.parentItem.key : null,
+					title: n.getNoteTitle() || '',
+					tags: n.getTags().map(t => t.tag),
+					snippet: htmlToText(n.getNote()).slice(0, 240),
+					dateModified: n.dateModified,
+				})),
+			};
+		},
+
+		'GET /mind/notes/get': async (req) => {
+			let key = req.searchParams.get('key');
+			if (!key) throw new Error('key is required.');
+			let item = await Zotero.Items.getByLibraryAndKeyAsync(getUserLibraryID(), key);
+			if (!item || !item.isNote()) {
+				throw new Error(`Note not found: ${key}`);
+			}
+			let html = item.getNote() || '';
+			return {
+				ok: true,
+				note: {
+					key: item.key,
+					parentKey: item.parentItem ? item.parentItem.key : null,
+					title: item.getNoteTitle() || '',
+					tags: item.getTags().map(t => t.tag),
+					html,
+					text: htmlToText(html),
+					dateModified: item.dateModified,
+				},
+			};
+		},
+
+		'POST /mind/notes/create': async (req) => {
+			let {
+				parentKey = null,
+				title = '',
+				content = '',
+				isHtml = false,
+				tags = [],
+				collection = null,
+				standalone = false,
+			} = req.data || {};
+
+			let libraryID = getUserLibraryID();
+			let note = new Zotero.Item('note');
+			note.libraryID = libraryID;
+
+			if (!standalone && !collection) {
+				let parent = null;
+				if (parentKey) {
+					parent = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, parentKey);
+					if (!parent) throw new Error(`Parent item not found: ${parentKey}`);
+					if (parent.isAttachment() && parent.parentItem) {
+						parent = parent.parentItem;
+					}
+				}
+				else {
+					let active = getActiveReaderInfo();
+					if (active?._attachment?.parentItem) {
+						parent = active._attachment.parentItem;
+					}
+				}
+				if (parent && parent.isRegularItem()) {
+					note.parentID = parent.id;
+				}
+			}
+
+			if (collection && !note.parentID) {
+				let col = resolveCollection(collection, libraryID);
+				note.addToCollection(col.id);
+			}
+
+			let bodyHtml = isHtml ? String(content || '') : markdownToHtml(content || '');
+			if (title && !isHtml && !/^<h[1-6]/i.test(bodyHtml.trim())) {
+				bodyHtml = `<h1>${escapeHtml(title)}</h1>\n${bodyHtml}`;
+			}
+			note.setNote(`<div data-schema-version="9">${bodyHtml}</div>`);
+
+			for (let t of tags) {
+				if (t && String(t).trim()) note.addTag(String(t).trim());
+			}
+
+			await note.saveTx();
+
+			return {
+				ok: true,
+				note: {
+					key: note.key,
+					parentKey: note.parentItem ? note.parentItem.key : null,
+					title: note.getNoteTitle() || '',
+					tags: note.getTags().map(t => t.tag),
+					dateModified: note.dateModified,
+				},
+			};
+		},
+
+		'POST /mind/notes/update': async (req) => {
+			let { key, title = '', content = '', isHtml = false, addTags = [], removeTags = [] } = req.data || {};
+			if (!key) throw new Error('key is required.');
+			let note = await Zotero.Items.getByLibraryAndKeyAsync(getUserLibraryID(), key);
+			if (!note || !note.isNote()) throw new Error(`Note not found: ${key}`);
+
+			let bodyHtml = isHtml ? String(content || '') : markdownToHtml(content || '');
+			if (title && !isHtml && !/^<h[1-6]/i.test(bodyHtml.trim())) {
+				bodyHtml = `<h1>${escapeHtml(title)}</h1>\n${bodyHtml}`;
+			}
+			note.setNote(`<div data-schema-version="9">${bodyHtml}</div>`);
+
+			for (let t of addTags) {
+				if (t && String(t).trim()) note.addTag(String(t).trim());
+			}
+			for (let t of removeTags) {
+				if (t && String(t).trim()) note.removeTag(String(t).trim());
+			}
+			await note.saveTx();
+
+			return {
+				ok: true,
+				note: {
+					key: note.key,
+					title: note.getNoteTitle() || '',
+					tags: note.getTags().map(t => t.tag),
+					dateModified: note.dateModified,
+				},
+			};
+		},
+
+		'POST /mind/notes/append': async (req) => {
+			let { key, content = '', isHtml = false } = req.data || {};
+			if (!key) throw new Error('key is required.');
+			let note = await Zotero.Items.getByLibraryAndKeyAsync(getUserLibraryID(), key);
+			if (!note || !note.isNote()) throw new Error(`Note not found: ${key}`);
+
+			let chunk = isHtml ? String(content || '') : markdownToHtml(content || '');
+			let existing = note.getNote() || '';
+			if (/<\/div>\s*$/i.test(existing)) {
+				existing = existing.replace(/<\/div>\s*$/i, `\n${chunk}\n</div>`);
+			}
+			else {
+				existing = `<div data-schema-version="9">${existing}\n${chunk}</div>`;
+			}
+			note.setNote(existing);
+			await note.saveTx();
+
+			return {
+				ok: true,
+				note: {
+					key: note.key,
+					title: note.getNoteTitle() || '',
+					dateModified: note.dateModified,
+				},
+			};
+		},
+
+		'POST /mind/notes/delete': async (req) => {
+			let { key, permanent = false } = req.data || {};
+			if (!key) throw new Error('key is required.');
+			let note = await Zotero.Items.getByLibraryAndKeyAsync(getUserLibraryID(), key);
+			if (!note || !note.isNote()) throw new Error(`Note not found: ${key}`);
+
+			if (permanent) {
+				await note.eraseTx();
+			}
+			else {
+				note.deleted = true;
+				await note.saveTx();
+			}
+
+			return {
+				ok: true,
+				deletedKey: key,
+				permanent: !!permanent,
+			};
+		},
+	};
+
+	function registerEndpoints() {
+		// Group routes by path
+		let byPath = new Map();
+		for (let [routeKey, fn] of Object.entries(HANDLERS)) {
+			let [method, routePath] = routeKey.split(' ');
+			if (!byPath.has(routePath)) {
+				byPath.set(routePath, {});
+			}
+			byPath.get(routePath)[method] = fn;
+		}
+
+		for (let [routePath, methodsMap] of byPath.entries()) {
+			let methods = Object.keys(methodsMap);
+			let isPublic = routePath === '/mind/ping';
+
+			let Endpoint = function () {};
+			Endpoint.prototype = {
+				supportedMethods: methods,
+				supportedDataTypes: ['application/json'],
+				permitBookmarklet: false,
+				async init(request) {
+					try {
+						if (!isPublic && !checkAuth(request)) {
+							return jsonResponse(401, { ok: false, error: 'Unauthorized: invalid or missing X-Zmind-Token header.' });
+						}
+						let handler = methodsMap[request.method];
+						if (!handler) {
+							return jsonResponse(405, { ok: false, error: `Method ${request.method} not allowed.` });
+						}
+						let result = await handler(request);
+						return jsonResponse(200, result);
+					}
+					catch (e) {
+						Zotero.logError(e);
+						return jsonResponse(400, { ok: false, error: e?.message || String(e) });
+					}
+				},
+			};
+
+			Zotero.Server.Endpoints[routePath] = Endpoint;
+			REGISTERED_PATHS.push(routePath);
+		}
+	}
+
+	function unregisterEndpoints() {
+		while (REGISTERED_PATHS.length) {
+			let p = REGISTERED_PATHS.pop();
+			delete Zotero.Server.Endpoints[p];
+		}
+	}
+
+	Zotero.MindBridge = {
+		async startup() {
+			await ensureToken();
+			registerEndpoints();
+			Zotero.debug(`Zotero MindBridge v${BRIDGE_VERSION} initialized (${REGISTERED_PATHS.length} endpoints)`);
+		},
+		shutdown() {
+			unregisterEndpoints();
+			Zotero.debug('Zotero MindBridge shut down');
+		},
+	};
+})();
