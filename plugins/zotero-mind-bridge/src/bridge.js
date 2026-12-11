@@ -2,7 +2,7 @@
 'use strict';
 
 (function () {
-	const BRIDGE_VERSION = '1.0.0';
+	const BRIDGE_VERSION = '1.1.0';
 	const REGISTERED_PATHS = [];
 
 	const COLOR_NAME_TO_HEX = {
@@ -252,6 +252,159 @@
 			throw new Error(`Ambiguous collection name "${query}". Matches: ${byName.map(c => c.path).join(', ')}`);
 		}
 		throw new Error(`Collection not found: "${query}"`);
+	}
+
+	function serializeCollectionByID(colID, libraryID = getUserLibraryID()) {
+		let cols = buildCollectionList(libraryID);
+		let found = cols.find(c => c.id === colID);
+		if (found) return found;
+		let col = Zotero.Collections.get(colID);
+		if (!col) return null;
+		return {
+			id: col.id,
+			key: col.key,
+			name: col.name,
+			parentKey: col.parentKey || null,
+			path: col.name,
+			itemCount: col.getChildItems(true).length,
+		};
+	}
+
+	function findChildCollectionByName(name, parentID, libraryID = getUserLibraryID()) {
+		let cols = Zotero.Collections.getByLibrary(libraryID, true) || [];
+		let targetLower = String(name).trim().toLowerCase();
+		let normalizedParent = parentID || null;
+		return cols.find(c => !c.deleted && (c.parentID || null) === normalizedParent && c.name.trim().toLowerCase() === targetLower) || null;
+	}
+
+	function parseCreatorsInput(creatorsInput, itemTypeID) {
+		if (!creatorsInput) return [];
+		let list = Array.isArray(creatorsInput)
+			? creatorsInput
+			: String(creatorsInput).split(';').map(s => s.trim()).filter(Boolean);
+
+		let primaryCreatorTypeID = Zotero.CreatorTypes.getPrimaryIDForType(itemTypeID);
+		let defaultCreatorType = primaryCreatorTypeID ? Zotero.CreatorTypes.getName(primaryCreatorTypeID) : 'author';
+
+		return list.map(entry => {
+			if (entry && typeof entry === 'object') {
+				let creatorType = entry.creatorType || defaultCreatorType;
+				if (entry.name) {
+					return { name: String(entry.name).trim(), fieldMode: 1, creatorType };
+				}
+				return {
+					firstName: String(entry.firstName || '').trim(),
+					lastName: String(entry.lastName || '').trim(),
+					creatorType,
+				};
+			}
+			let s = String(entry || '').trim();
+			if (!s) return null;
+			if (s.includes(',')) {
+				let [lastName, ...rest] = s.split(',');
+				return {
+					lastName: lastName.trim(),
+					firstName: rest.join(',').trim(),
+					creatorType: defaultCreatorType,
+				};
+			}
+			// For Latin "First Last" names, split last token as lastName; otherwise store as single-field name
+			let parts = s.split(/\s+/);
+			if (parts.length >= 2 && /^[\x20-\x7E\u00C0-\u024F.-]+$/.test(s)) {
+				return {
+					firstName: parts.slice(0, -1).join(' '),
+					lastName: parts[parts.length - 1],
+					creatorType: defaultCreatorType,
+				};
+			}
+			return {
+				name: s,
+				fieldMode: 1,
+				creatorType: defaultCreatorType,
+			};
+		}).filter(Boolean);
+	}
+
+	async function listLibraryTags(libraryID = getUserLibraryID(), { query = '', coloredOnly = false, includeOrphans = false } = {}) {
+		let sql = `SELECT t.tagID AS tagID, t.name AS name,
+				COUNT(DISTINCT CASE
+					WHEN i.itemID IS NOT NULL AND di.itemID IS NULL THEN it.itemID
+					ELSE NULL
+				END) AS itemCount
+			FROM tags t
+			LEFT JOIN itemTags it ON it.tagID = t.tagID
+			LEFT JOIN items i ON i.itemID = it.itemID AND i.libraryID = ?
+			LEFT JOIN deletedItems di ON di.itemID = i.itemID
+			GROUP BY t.tagID`;
+		let rows = await Zotero.DB.queryAsync(sql, [libraryID]) || [];
+		let colorsMap = Zotero.Tags.getColors(libraryID);
+		let byName = new Map();
+
+		for (let row of rows) {
+			let name = String(row.name || '').normalize();
+			if (!name) continue;
+			let count = parseInt(row.itemCount, 10) || 0;
+			let colorInfo = colorsMap.get(name) || null;
+			if (!includeOrphans && count === 0 && !colorInfo) continue;
+			byName.set(name, {
+				id: row.tagID,
+				name,
+				itemCount: count,
+				color: colorInfo ? colorInfo.color : null,
+				colorName: colorInfo ? colorName(colorInfo.color) : null,
+				position: colorInfo ? colorInfo.position + 1 : null,
+			});
+		}
+
+		// Ensure colored tags with 0 items (not in tags table yet) are also included
+		for (let [name, colorInfo] of colorsMap.entries()) {
+			if (!byName.has(name)) {
+				byName.set(name, {
+					id: Zotero.Tags.getID(name) || null,
+					name,
+					itemCount: 0,
+					color: colorInfo.color,
+					colorName: colorName(colorInfo.color),
+					position: colorInfo.position + 1,
+				});
+			}
+		}
+
+		let result = Array.from(byName.values());
+		if (coloredOnly) {
+			result = result.filter(t => !!t.color);
+		}
+		if (query && String(query).trim()) {
+			let q = String(query).trim().toLowerCase();
+			result = result.filter(t => t.name.toLowerCase().includes(q));
+		}
+
+		result.sort((a, b) => {
+			if (a.position !== null && b.position !== null) return a.position - b.position;
+			if (a.position !== null) return -1;
+			if (b.position !== null) return 1;
+			return a.name.localeCompare(b.name);
+		});
+		return result;
+	}
+
+	function serializeSavedSearch(s) {
+		let conditions = [];
+		try {
+			let raw = s.getConditions ? s.getConditions() : {};
+			conditions = Object.values(raw).map(c => ({
+				condition: c.condition,
+				operator: c.operator,
+				value: c.value,
+			}));
+		}
+		catch (_) {}
+		return {
+			id: s.id,
+			key: s.key,
+			name: s.name,
+			conditions,
+		};
 	}
 
 	function formatCreators(item) {
@@ -560,6 +713,477 @@
 			return {
 				ok: true,
 				collections: buildCollectionList(getUserLibraryID()),
+			};
+		},
+
+		'GET /mind/collections/get': async (req) => {
+			let ref = req.searchParams.get('ref');
+			if (!ref) throw new Error('ref query param (collection key or path) is required.');
+			let limit = Math.max(1, Math.min(200, parseInt(req.searchParams.get('limit') || '50', 10) || 50));
+			let libraryID = getUserLibraryID();
+			let col = resolveCollection(ref, libraryID);
+			let allCols = buildCollectionList(libraryID);
+			let colPathByID = new Map(allCols.map(c => [c.id, c.path]));
+			let meta = allCols.find(c => c.id === col.id) || serializeCollectionByID(col.id, libraryID);
+			let subcollections = allCols.filter(c => c.parentKey === col.key);
+
+			let childItems = col.getChildItems(false).filter(it => it && !it.deleted && !it.isAnnotation());
+			childItems.sort((a, b) => (b.dateModified || '').localeCompare(a.dateModified || ''));
+			let items = [];
+			for (let it of childItems.slice(0, limit)) {
+				items.push(await serializeItemSummary(it, colPathByID));
+			}
+
+			return {
+				ok: true,
+				collection: {
+					...meta,
+					subcollections,
+					items,
+				},
+			};
+		},
+
+		'POST /mind/collections/create': async (req) => {
+			let {
+				name = '',
+				path: colPath = '',
+				parent = null,
+				parents = false,
+				ifNotExists = false,
+				allowDuplicate = false,
+			} = req.data || {};
+
+			let rawTarget = String(colPath || name || '').trim();
+			if (!rawTarget) {
+				throw new Error('Collection name or path is required.');
+			}
+
+			let libraryID = getUserLibraryID();
+			let currentParent = parent ? resolveCollection(parent, libraryID) : null;
+
+			let segments = rawTarget.split('/').map(s => s.trim()).filter(Boolean);
+			if (!segments.length) {
+				throw new Error('Collection name cannot be empty.');
+			}
+
+			let createdCollections = [];
+			let finalCol = null;
+			let createdFinal = false;
+
+			for (let i = 0; i < segments.length; i++) {
+				let seg = segments[i];
+				let isLast = i === segments.length - 1;
+				let existing = findChildCollectionByName(seg, currentParent ? currentParent.id : null, libraryID);
+
+				if (!isLast) {
+					if (existing) {
+						currentParent = existing;
+						continue;
+					}
+					if (!parents) {
+						let prefix = segments.slice(0, i + 1).join('/');
+						throw new Error(`Parent collection "${prefix}" not found. Pass --parents (-p) to create intermediate folders automatically.`);
+					}
+					let intermediate = new Zotero.Collection({
+						libraryID,
+						name: seg,
+						parentKey: currentParent ? currentParent.key : false,
+					});
+					await intermediate.saveTx();
+					createdCollections.push(serializeCollectionByID(intermediate.id, libraryID));
+					currentParent = intermediate;
+					continue;
+				}
+
+				// Final segment
+				if (existing && !allowDuplicate) {
+					if (ifNotExists || parents) {
+						finalCol = existing;
+						createdFinal = false;
+						break;
+					}
+					let existingMeta = serializeCollectionByID(existing.id, libraryID);
+					throw new Error(`Collection already exists: "${existingMeta.path}" [${existing.key}]. Pass --if-not-exists to reuse it or --allow-duplicate to create another.`);
+				}
+
+				let created = new Zotero.Collection({
+					libraryID,
+					name: seg,
+					parentKey: currentParent ? currentParent.key : false,
+				});
+				await created.saveTx();
+				finalCol = created;
+				createdFinal = true;
+				createdCollections.push(serializeCollectionByID(created.id, libraryID));
+			}
+
+			return {
+				ok: true,
+				created: createdFinal,
+				collection: serializeCollectionByID(finalCol.id, libraryID),
+				createdCollections,
+			};
+		},
+
+		'POST /mind/collections/rename': async (req) => {
+			let { ref, name } = req.data || {};
+			if (!ref) throw new Error('ref (collection key or path) is required.');
+			let newName = String(name || '').trim();
+			if (!newName) throw new Error('New collection name is required.');
+
+			let libraryID = getUserLibraryID();
+			let col = resolveCollection(ref, libraryID);
+			col.name = newName;
+			await col.saveTx();
+
+			return {
+				ok: true,
+				collection: serializeCollectionByID(col.id, libraryID),
+			};
+		},
+
+		'POST /mind/collections/move': async (req) => {
+			let { ref, parent = null, root = false } = req.data || {};
+			if (!ref) throw new Error('ref (collection key or path) is required.');
+			if (!root && !parent) {
+				throw new Error('Either parent (--parent <key|path>) or root (--root) is required.');
+			}
+
+			let libraryID = getUserLibraryID();
+			let col = resolveCollection(ref, libraryID);
+			if (root) {
+				col.parentKey = false;
+			}
+			else {
+				let parentCol = resolveCollection(parent, libraryID);
+				col.parentKey = parentCol.key;
+			}
+			await col.saveTx();
+
+			return {
+				ok: true,
+				collection: serializeCollectionByID(col.id, libraryID),
+			};
+		},
+
+		'POST /mind/collections/delete': async (req) => {
+			let { ref, deleteItems = false, permanent = false } = req.data || {};
+			if (!ref) throw new Error('ref (collection key or path) is required.');
+
+			let libraryID = getUserLibraryID();
+			let col = resolveCollection(ref, libraryID);
+			let meta = serializeCollectionByID(col.id, libraryID);
+
+			if (permanent) {
+				await col.eraseTx({ deleteItems: !!deleteItems });
+			}
+			else {
+				col.deleted = true;
+				await col.saveTx({ deleteItems: !!deleteItems });
+			}
+
+			return {
+				ok: true,
+				deletedKey: col.key,
+				deletedPath: meta?.path || col.name,
+				deleteItems: !!deleteItems,
+				permanent: !!permanent,
+			};
+		},
+
+		'GET /mind/tags/list': async (req) => {
+			let query = req.searchParams.get('query') || '';
+			let coloredOnly = req.searchParams.get('colored') === 'true';
+			let includeOrphans = req.searchParams.get('includeOrphans') === 'true';
+			let tags = await listLibraryTags(getUserLibraryID(), { query, coloredOnly, includeOrphans });
+			return {
+				ok: true,
+				count: tags.length,
+				tags,
+			};
+		},
+
+		'POST /mind/tags/create': async (req) => {
+			let { name, color = null, position = null, items = [] } = req.data || {};
+			let cleanName = String(name || '').trim().normalize();
+			if (!cleanName) throw new Error('Tag name is required.');
+
+			let libraryID = getUserLibraryID();
+			let tagID;
+			await Zotero.DB.executeTransaction(async () => {
+				tagID = await Zotero.Tags.create(cleanName);
+			});
+
+			let resolvedColor = null;
+			let resolvedPos = undefined;
+			if (color) {
+				resolvedColor = resolveColor(color);
+				let colorsMap = Zotero.Tags.getColors(libraryID);
+				if (!colorsMap.has(cleanName) && colorsMap.size >= Zotero.Tags.MAX_COLORED_TAGS) {
+					throw new Error(`Maximum colored tags (${Zotero.Tags.MAX_COLORED_TAGS}) reached. Clear a colored tag first.`);
+				}
+				if (position !== null && position !== undefined && position !== '') {
+					let p = parseInt(position, 10);
+					if (Number.isNaN(p) || p < 1 || p > Zotero.Tags.MAX_COLORED_TAGS) {
+						throw new Error(`Position must be between 1 and ${Zotero.Tags.MAX_COLORED_TAGS}.`);
+					}
+					resolvedPos = p - 1;
+				}
+				await Zotero.Tags.setColor(libraryID, cleanName, resolvedColor, resolvedPos);
+			}
+
+			let attachedItems = [];
+			if (Array.isArray(items) && items.length) {
+				for (let key of items) {
+					let item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, key);
+					if (!item) throw new Error(`Item not found: ${key}`);
+					item.addTag(cleanName);
+					await item.saveTx();
+					attachedItems.push(item.key);
+				}
+			}
+
+			let colorInfo = Zotero.Tags.getColor(libraryID, cleanName);
+			let itemIDs = await Zotero.Tags.getTagItems(libraryID, tagID);
+			return {
+				ok: true,
+				tag: {
+					id: tagID,
+					name: cleanName,
+					color: colorInfo ? colorInfo.color : null,
+					colorName: colorInfo ? colorName(colorInfo.color) : null,
+					position: colorInfo ? colorInfo.position + 1 : null,
+					itemCount: itemIDs.length,
+					attachedItems,
+				},
+			};
+		},
+
+		'POST /mind/tags/color': async (req) => {
+			let { name, color = null, position = null } = req.data || {};
+			let cleanName = String(name || '').trim().normalize();
+			if (!cleanName) throw new Error('Tag name is required.');
+
+			let libraryID = getUserLibraryID();
+			let clear = !color || ['none', 'clear', 'false', 'off'].includes(String(color).trim().toLowerCase());
+
+			if (clear) {
+				await Zotero.Tags.setColor(libraryID, cleanName, false);
+				return {
+					ok: true,
+					tag: { name: cleanName, color: null, colorName: null, position: null },
+				};
+			}
+
+			let resolvedColor = resolveColor(color);
+			let colorsMap = Zotero.Tags.getColors(libraryID);
+			if (!colorsMap.has(cleanName) && colorsMap.size >= Zotero.Tags.MAX_COLORED_TAGS) {
+				throw new Error(`Maximum colored tags (${Zotero.Tags.MAX_COLORED_TAGS}) reached. Clear a colored tag first.`);
+			}
+
+			let resolvedPos = undefined;
+			if (position !== null && position !== undefined && position !== '') {
+				let p = parseInt(position, 10);
+				if (Number.isNaN(p) || p < 1 || p > Zotero.Tags.MAX_COLORED_TAGS) {
+					throw new Error(`Position must be between 1 and ${Zotero.Tags.MAX_COLORED_TAGS}.`);
+				}
+				resolvedPos = p - 1;
+			}
+
+			await Zotero.Tags.setColor(libraryID, cleanName, resolvedColor, resolvedPos);
+			let colorInfo = Zotero.Tags.getColor(libraryID, cleanName);
+			return {
+				ok: true,
+				tag: {
+					name: cleanName,
+					color: colorInfo ? colorInfo.color : resolvedColor,
+					colorName: colorName(colorInfo ? colorInfo.color : resolvedColor),
+					position: colorInfo ? colorInfo.position + 1 : null,
+				},
+			};
+		},
+
+		'POST /mind/tags/rename': async (req) => {
+			let { oldName, newName } = req.data || {};
+			let oldClean = String(oldName || '').trim().normalize();
+			let newClean = String(newName || '').trim().normalize();
+			if (!oldClean || !newClean) throw new Error('Both oldName and newName are required.');
+
+			let libraryID = getUserLibraryID();
+			let oldTagID = Zotero.Tags.getID(oldClean);
+			let oldColor = Zotero.Tags.getColor(libraryID, oldClean);
+			if (!oldTagID && !oldColor) {
+				throw new Error(`Tag not found: "${oldClean}"`);
+			}
+
+			if (oldTagID) {
+				await Zotero.Tags.rename(libraryID, oldClean, newClean);
+			}
+			else if (oldColor) {
+				await Zotero.Tags.setColor(libraryID, oldClean, false);
+				await Zotero.Tags.setColor(libraryID, newClean, oldColor.color, oldColor.position);
+			}
+
+			let colorInfo = Zotero.Tags.getColor(libraryID, newClean);
+			return {
+				ok: true,
+				oldName: oldClean,
+				newName: newClean,
+				color: colorInfo ? colorInfo.color : null,
+				position: colorInfo ? colorInfo.position + 1 : null,
+			};
+		},
+
+		'POST /mind/tags/delete': async (req) => {
+			let { name } = req.data || {};
+			let cleanName = String(name || '').trim().normalize();
+			if (!cleanName) throw new Error('Tag name is required.');
+
+			let libraryID = getUserLibraryID();
+			let tagID = Zotero.Tags.getID(cleanName);
+			let colorInfo = Zotero.Tags.getColor(libraryID, cleanName);
+			if (!tagID && !colorInfo) {
+				throw new Error(`Tag not found: "${cleanName}"`);
+			}
+
+			if (tagID) {
+				await Zotero.Tags.removeFromLibrary(libraryID, [tagID]);
+				// Ensure orphaned tag row is also purged if it had 0 items
+				let remainingID = Zotero.Tags.getID(cleanName);
+				if (remainingID) {
+					await Zotero.DB.executeTransaction(async () => {
+						await Zotero.Tags.purge([remainingID]);
+					});
+				}
+			}
+			if (Zotero.Tags.getColor(libraryID, cleanName)) {
+				await Zotero.Tags.setColor(libraryID, cleanName, false);
+			}
+
+			return {
+				ok: true,
+				deletedTag: cleanName,
+			};
+		},
+
+		'POST /mind/tags/attach': async (req) => {
+			let { name, items = [] } = req.data || {};
+			let cleanName = String(name || '').trim().normalize();
+			if (!cleanName) throw new Error('Tag name is required.');
+			if (!Array.isArray(items) || !items.length) throw new Error('items array is required.');
+
+			let libraryID = getUserLibraryID();
+			let resolved = [];
+			for (let key of items) {
+				let item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, key);
+				if (!item) throw new Error(`Item not found: ${key}`);
+				resolved.push(item);
+			}
+			for (let item of resolved) {
+				item.addTag(cleanName);
+				await item.saveTx();
+			}
+
+			return {
+				ok: true,
+				tag: cleanName,
+				items: resolved.map(it => it.key),
+			};
+		},
+
+		'POST /mind/tags/detach': async (req) => {
+			let { name, items = [] } = req.data || {};
+			let cleanName = String(name || '').trim().normalize();
+			if (!cleanName) throw new Error('Tag name is required.');
+			if (!Array.isArray(items) || !items.length) throw new Error('items array is required.');
+
+			let libraryID = getUserLibraryID();
+			let resolved = [];
+			for (let key of items) {
+				let item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, key);
+				if (!item) throw new Error(`Item not found: ${key}`);
+				resolved.push(item);
+			}
+			for (let item of resolved) {
+				item.removeTag(cleanName);
+				await item.saveTx();
+			}
+
+			return {
+				ok: true,
+				tag: cleanName,
+				items: resolved.map(it => it.key),
+			};
+		},
+
+		'GET /mind/searches/list': async () => {
+			let libraryID = getUserLibraryID();
+			let searches = (Zotero.Searches.getByLibrary(libraryID) || []).filter(s => !s.deleted);
+			return {
+				ok: true,
+				count: searches.length,
+				searches: searches.map(serializeSavedSearch),
+			};
+		},
+
+		'POST /mind/searches/create': async (req) => {
+			let { name, joinMode = 'all', conditions = [] } = req.data || {};
+			let cleanName = String(name || '').trim();
+			if (!cleanName) throw new Error('Saved search name is required.');
+			if (!Array.isArray(conditions) || !conditions.length) {
+				throw new Error('At least one search condition is required.');
+			}
+
+			let libraryID = getUserLibraryID();
+			let s = new Zotero.Search({ libraryID });
+			s.name = cleanName;
+			s.addCondition('joinMode', joinMode === 'any' ? 'any' : 'all');
+
+			for (let c of conditions) {
+				let cond = String(c.condition || '').trim();
+				let op = String(c.operator || 'is').trim();
+				let val = c.value !== undefined && c.value !== null ? String(c.value) : '';
+				if (!cond) continue;
+				if (cond === 'collection') {
+					let col = resolveCollection(val, libraryID);
+					s.addCondition('collection', op, col.key);
+				}
+				else {
+					s.addCondition(cond, op, val);
+				}
+			}
+
+			await s.saveTx();
+			return {
+				ok: true,
+				search: serializeSavedSearch(s),
+			};
+		},
+
+		'POST /mind/searches/delete': async (req) => {
+			let { ref, permanent = false } = req.data || {};
+			if (!ref) throw new Error('ref (saved search key or name) is required.');
+			let libraryID = getUserLibraryID();
+			let searches = (Zotero.Searches.getByLibrary(libraryID) || []).filter(s => !s.deleted);
+			let query = String(ref).trim();
+			let found = searches.find(s => s.key === query)
+				|| searches.find(s => s.name.toLowerCase() === query.toLowerCase());
+			if (!found) throw new Error(`Saved search not found: "${query}"`);
+
+			if (permanent) {
+				await found.eraseTx();
+			}
+			else {
+				found.deleted = true;
+				await found.saveTx();
+			}
+
+			return {
+				ok: true,
+				deletedKey: found.key,
+				deletedName: found.name,
+				permanent: !!permanent,
 			};
 		},
 
@@ -930,6 +1554,158 @@
 				ok: true,
 				key: item.key,
 				collections: item.getCollections().map(id => colPathByID.get(id) || String(id)),
+			};
+		},
+
+		'GET /mind/items/types': async () => {
+			let types = Zotero.ItemTypes.getTypes()
+				.filter(t => !['attachment', 'note', 'annotation'].includes(t.name))
+				.map(t => ({
+					id: t.id,
+					name: t.name,
+				}))
+				.sort((a, b) => a.name.localeCompare(b.name));
+			return {
+				ok: true,
+				count: types.length,
+				itemTypes: types,
+			};
+		},
+
+		'POST /mind/items/create': async (req) => {
+			let {
+				itemType = 'document',
+				title = '',
+				creators = [],
+				url = '',
+				date = '',
+				abstractNote = '',
+				fields = {},
+				collections = [],
+				tags = [],
+			} = req.data || {};
+
+			let cleanType = String(itemType || 'document').trim();
+			if (['attachment', 'note', 'annotation'].includes(cleanType)) {
+				throw new Error(`Use dedicated endpoints for ${cleanType} items.`);
+			}
+			let itemTypeID = Zotero.ItemTypes.getID(cleanType);
+			if (!itemTypeID) {
+				throw new Error(`Invalid itemType: "${cleanType}". Run "zmind item types" to list valid types.`);
+			}
+
+			let libraryID = getUserLibraryID();
+			let item = new Zotero.Item(itemTypeID);
+			item.libraryID = libraryID;
+
+			let allFields = { ...(fields || {}) };
+			if (title) allFields.title = String(title);
+			if (url) allFields.url = String(url);
+			if (date) allFields.date = String(date);
+			if (abstractNote) allFields.abstractNote = String(abstractNote);
+
+			for (let [fieldName, fieldVal] of Object.entries(allFields)) {
+				if (fieldVal === undefined || fieldVal === null) continue;
+				let fieldID = Zotero.ItemFields.getID(fieldName);
+				if (!fieldID || !Zotero.ItemFields.isValidForType(fieldID, itemTypeID)) {
+					throw new Error(`Field "${fieldName}" is not valid for itemType "${cleanType}".`);
+				}
+				item.setField(fieldName, String(fieldVal));
+			}
+
+			let parsedCreators = parseCreatorsInput(creators, itemTypeID);
+			if (parsedCreators.length) {
+				item.setCreators(parsedCreators);
+			}
+
+			for (let colRef of (Array.isArray(collections) ? collections : [collections]).filter(Boolean)) {
+				let col = resolveCollection(colRef, libraryID);
+				item.addToCollection(col.id);
+			}
+			for (let t of (Array.isArray(tags) ? tags : []).filter(Boolean)) {
+				if (String(t).trim()) item.addTag(String(t).trim());
+			}
+
+			await item.saveTx();
+			let cols = buildCollectionList(libraryID);
+			let colPathByID = new Map(cols.map(c => [c.id, c.path]));
+			return {
+				ok: true,
+				item: await serializeItemSummary(item, colPathByID),
+			};
+		},
+
+		'POST /mind/items/update': async (req) => {
+			let {
+				key,
+				title,
+				url,
+				date,
+				abstractNote,
+				creators,
+				fields = {},
+				addTags = [],
+				removeTags = [],
+			} = req.data || {};
+			if (!key) throw new Error('key is required.');
+
+			let libraryID = getUserLibraryID();
+			let item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, key);
+			if (!item) throw new Error(`Item not found: ${key}`);
+
+			let allFields = { ...(fields || {}) };
+			if (title !== undefined) allFields.title = String(title);
+			if (url !== undefined) allFields.url = String(url);
+			if (date !== undefined) allFields.date = String(date);
+			if (abstractNote !== undefined) allFields.abstractNote = String(abstractNote);
+
+			for (let [fieldName, fieldVal] of Object.entries(allFields)) {
+				if (fieldVal === undefined || fieldVal === null) continue;
+				let fieldID = Zotero.ItemFields.getID(fieldName);
+				if (!fieldID || !Zotero.ItemFields.isValidForType(fieldID, item.itemTypeID)) {
+					throw new Error(`Field "${fieldName}" is not valid for itemType "${item.itemType}".`);
+				}
+				item.setField(fieldName, String(fieldVal));
+			}
+
+			if (creators !== undefined) {
+				item.setCreators(parseCreatorsInput(creators, item.itemTypeID));
+			}
+
+			for (let t of addTags) {
+				if (t && String(t).trim()) item.addTag(String(t).trim());
+			}
+			for (let t of removeTags) {
+				if (t && String(t).trim()) item.removeTag(String(t).trim());
+			}
+
+			await item.saveTx();
+			let cols = buildCollectionList(libraryID);
+			let colPathByID = new Map(cols.map(c => [c.id, c.path]));
+			return {
+				ok: true,
+				item: await serializeItemSummary(item, colPathByID),
+			};
+		},
+
+		'POST /mind/items/delete': async (req) => {
+			let { key, permanent = false } = req.data || {};
+			if (!key) throw new Error('key is required.');
+			let item = await Zotero.Items.getByLibraryAndKeyAsync(getUserLibraryID(), key);
+			if (!item) throw new Error(`Item not found: ${key}`);
+
+			if (permanent) {
+				await item.eraseTx();
+			}
+			else {
+				item.deleted = true;
+				await item.saveTx();
+			}
+
+			return {
+				ok: true,
+				deletedKey: key,
+				permanent: !!permanent,
 			};
 		},
 

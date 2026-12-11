@@ -17,11 +17,39 @@ zmind ping
 zmind context --json
 zmind reader current
 
-# 检索文献与读取全文缓存
-zmind collections
+# 分类 / 文件夹管理（支持 collection / col / folder 别名）
+zmind collections --tree
+zmind collection get "02-技术架构与工程"
+zmind collection create "新分类"
+zmind collection create "02-技术架构与工程/分布式系统" --parents
+zmind collection create "子目录" --parent "02-技术架构与工程"
+zmind collection rename "新分类" "已重命名分类"
+zmind collection move "已重命名分类" --parent "02-技术架构与工程"
+zmind collection move "已重命名分类" --root
+zmind collection delete "已重命名分类"
+
+# 标签管理（支持标签创建、颜色/快捷键 1-9、重命名、批量挂载、删除）
+zmind tags
+zmind tag create "精读" --color red --position 1
+zmind tag color "精读" blue
+zmind tag rename "精读" "深度精读"
+zmind tag attach "深度精读" <itemKey1>,<itemKey2>
+zmind tag detach "深度精读" <itemKey1>
+zmind tag delete "深度精读"
+
+# 智能分类（已保存搜索）
+zmind smart list
+zmind smart create "AI 重点" --tag "AI" --title "Agent"
+zmind smart delete "AI 重点"
+
+# 检索与文献管理
 zmind search "agent" --fulltext --json
+zmind item types
+zmind item create --type webpage --title "文章标题" --url "https://example.com" --collection "02-技术架构与工程" --tags ai,tech
+zmind item update <itemKey> --date "2026-12-11" --add-tag important
 zmind item get <itemKey>
 zmind item text <itemKey> --max-chars 30000
+zmind item delete <itemKey>
 
 # 阅读器控制
 zmind reader open <itemKey> --page 5

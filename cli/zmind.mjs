@@ -20,7 +20,33 @@ Global Options:
 Commands:
   ping                   Check Zotero & zotero-mind-bridge health
   context                Show active Reader tab, open readers, selected collection & items
-  collections            List all collections with hierarchy paths
+
+  collections [--tree]   List all collections/folders (alias: collection list, col, folder)
+  collection get <ref>   Show collection details, subcollections & items
+  collection create <name|path>
+                         Create folder/collection [--parent <key|path>] [-p|--parents]
+                                                  [--if-not-exists] [--allow-duplicate]
+  collection rename <ref> <newName>
+                         Rename collection/folder
+  collection move <ref>  Move collection [--parent <key|path> | --root]
+  collection delete <ref>
+                         Delete collection [--delete-items] [--permanent]
+
+  tags [--query q]       List all tags with counts & colors (alias: tag list) [--colored] [--include-orphans]
+  tag create <name>      Create tag [--color <c|#hex>] [--position <1-9>] [--items k1,k2]
+  tag color <name> <c|none>
+                         Set or clear tag color & shortcut slot [--position <1-9>]
+  tag rename <old> <new> Rename tag across entire library
+  tag delete <name>      Delete tag from library & clear color
+  tag attach <name> <k1,k2>
+                         Attach tag to one or more items
+  tag detach <name> <k1,k2>
+                         Detach tag from one or more items
+
+  smart list             List saved searches / smart collections (alias: saved-search)
+  smart create <name>    Create saved search [--tag <t>] [--collection <ref>] [--title <q>]
+                                             [--type <type>] [--cond field:op:value] [--any]
+  smart delete <ref>     Delete saved search [--permanent]
 
   reader list            List all open Reader tabs
   reader current         Show active Reader tab, current page, selection & annotations count
@@ -30,8 +56,15 @@ Commands:
 
   search [query]         Search items [--collection <key|path>] [--tag <t>] [--type <type>]
                                       [--fulltext] [--include-attachments] [--limit 30]
+  item types             List valid Zotero item types
   item get [key]         Show item details, attachments, file paths & notes (default: active reader)
   item text [key]        Read cached fulltext of PDF/EPUB [--max-chars 60000] [--reindex]
+  item create            Create item --title "..." [--type document] [--creators "A; B"]
+                                     [--url "..."] [--date "..."] [--abstract "..."]
+                                     [--collection <ref>] [--tags a,b] [--field k=v]
+  item update <key>      Update item [--title "..."] [--creators "..."] [--url "..."] [--date "..."]
+                                     [--abstract "..."] [--field k=v] [--add-tag a,b] [--remove-tag c]
+  item delete <key>      Move item to trash [--permanent]
   item tag <key>         Manage tags [--add t1,t2] [--remove t3]
   item move <key>        Manage collections [--add <key|path>] [--remove <key|path>]
   item import <file>     Import local PDF/EPUB [--collection <key|path>] [--title "..."]
@@ -61,6 +94,24 @@ Commands:
 function parseArgs(argv) {
 	const positionals = [];
 	const flags = {};
+	const repeatableFlags = new Set(['field', 'cond']);
+	const booleanFlags = new Set([
+		'json', 'help', 'fulltext', 'include-attachments', 'reindex',
+		'permanent', 'standalone', 'html', 'stdin', 'tree',
+		'parents', 'if-not-exists', 'allow-duplicate', 'root',
+		'delete-items', 'colored', 'include-orphans', 'any',
+	]);
+
+	function setFlag(k, v) {
+		if (repeatableFlags.has(k)) {
+			if (!Array.isArray(flags[k])) flags[k] = [];
+			flags[k].push(v);
+		}
+		else {
+			flags[k] = v;
+		}
+	}
+
 	for (let i = 0; i < argv.length; i++) {
 		const arg = argv[i];
 		if (arg === '--') {
@@ -72,20 +123,16 @@ function parseArgs(argv) {
 			if (eqIdx !== -1) {
 				const k = arg.slice(2, eqIdx);
 				const v = arg.slice(eqIdx + 1);
-				flags[k] = v;
+				setFlag(k, v);
 			}
 			else {
 				const k = arg.slice(2);
 				const next = argv[i + 1];
-				const booleanFlags = new Set([
-					'json', 'help', 'fulltext', 'include-attachments', 'reindex',
-					'permanent', 'standalone', 'html', 'stdin', 'tree',
-				]);
 				if (booleanFlags.has(k) || next === undefined || next.startsWith('-')) {
-					flags[k] = true;
+					setFlag(k, true);
 				}
 				else {
-					flags[k] = next;
+					setFlag(k, next);
 					i++;
 				}
 			}
@@ -93,11 +140,66 @@ function parseArgs(argv) {
 		else if (arg === '-h') {
 			flags.help = true;
 		}
+		else if (arg === '-p') {
+			flags.parents = true;
+		}
 		else {
 			positionals.push(arg);
 		}
 	}
 	return { positionals, flags };
+}
+
+function parseKeyValueFlags(entries) {
+	const out = {};
+	for (const raw of (entries || [])) {
+		if (!raw || raw === true) continue;
+		const idx = String(raw).indexOf('=');
+		if (idx <= 0) {
+			throw new Error(`Invalid --field "${raw}". Expected key=value format.`);
+		}
+		const k = String(raw).slice(0, idx).trim();
+		const v = String(raw).slice(idx + 1);
+		out[k] = v;
+	}
+	return out;
+}
+
+function parseCondFlags(entries) {
+	const out = [];
+	for (const raw of (entries || [])) {
+		if (!raw || raw === true) continue;
+		const parts = String(raw).split(':');
+		if (parts.length < 3) {
+			throw new Error(`Invalid --cond "${raw}". Expected condition:operator:value (e.g. tag:is:AI or title:contains:Agent).`);
+		}
+		const condition = parts[0].trim();
+		const operator = parts[1].trim();
+		const value = parts.slice(2).join(':');
+		out.push({ condition, operator, value });
+	}
+	return out;
+}
+
+function formatCollectionsTree(collections) {
+	const byParent = new Map();
+	for (const c of collections) {
+		const p = c.parentKey || '__root__';
+		if (!byParent.has(p)) byParent.set(p, []);
+		byParent.get(p).push(c);
+	}
+	for (const list of byParent.values()) {
+		list.sort((a, b) => a.name.localeCompare(b.name));
+	}
+	function walk(parentKey, depth) {
+		const children = byParent.get(parentKey) || [];
+		for (const c of children) {
+			const indent = '  '.repeat(depth);
+			console.log(`${indent}[${c.key}] ${c.name} (${c.itemCount})`);
+			walk(c.key, depth + 1);
+		}
+	}
+	walk('__root__', 0);
 }
 
 function splitCsv(val) {
@@ -256,14 +358,306 @@ async function main() {
 		return;
 	}
 
-	if (cmd === 'collections') {
-		const data = await apiRequest('GET', '/mind/collections', { port });
-		outputResult(data, asJson, (d) => {
-			for (const c of d.collections) {
-				console.log(`[${c.key}] ${c.path} (${c.itemCount})`);
+	if (cmd === 'collections' || cmd === 'collection' || cmd === 'col' || cmd === 'folder') {
+		if (!sub || sub === 'list') {
+			const data = await apiRequest('GET', '/mind/collections', { port });
+			outputResult(data, asJson, (d) => {
+				if (flags.tree) {
+					formatCollectionsTree(d.collections);
+				}
+				else {
+					for (const c of d.collections) {
+						console.log(`[${c.key}] ${c.path} (${c.itemCount})`);
+					}
+				}
+			});
+			return;
+		}
+		if (sub === 'get') {
+			const ref = rest[0];
+			if (!ref) throw new Error('Usage: zmind collection get <key|path> [--limit 50]');
+			const data = await apiRequest('GET', '/mind/collections/get', {
+				port,
+				query: { ref, limit: flags.limit || 50 },
+			});
+			outputResult(data, asJson, (d) => {
+				const c = d.collection;
+				console.log(`[${c.key}] ${c.path} (${c.itemCount} items)`);
+				if (c.parentKey) console.log(`  Parent: ${c.parentKey}`);
+				if (c.subcollections?.length) {
+					console.log(`  Subcollections (${c.subcollections.length}):`);
+					for (const sc of c.subcollections) {
+						console.log(`    - [${sc.key}] ${sc.name} (${sc.itemCount})`);
+					}
+				}
+				if (c.items?.length) {
+					console.log(`  Items (showing ${c.items.length}/${c.itemCount}):`);
+					for (const it of c.items) {
+						console.log(`    - [${it.key}] (${it.itemType}) ${truncate(it.title, 75)}`);
+					}
+				}
+			});
+			return;
+		}
+		if (sub === 'create' || sub === 'new' || sub === 'add' || sub === 'mkdir') {
+			const nameOrPath = rest[0] || flags.name || flags.path;
+			if (!nameOrPath || nameOrPath === true) {
+				throw new Error('Usage: zmind collection create <name|path> [--parent <key|path>] [-p|--parents] [--if-not-exists]');
 			}
-		});
-		return;
+			const data = await apiRequest('POST', '/mind/collections/create', {
+				port,
+				body: {
+					name: String(nameOrPath),
+					parent: flags.parent && flags.parent !== true ? String(flags.parent) : null,
+					parents: Boolean(flags.parents),
+					ifNotExists: Boolean(flags['if-not-exists']),
+					allowDuplicate: Boolean(flags['allow-duplicate']),
+				},
+			});
+			outputResult(data, asJson, (d) => {
+				const verb = d.created ? 'Created' : 'Exists';
+				console.log(`${verb} collection [${d.collection.key}] ${d.collection.path}`);
+			});
+			return;
+		}
+		if (sub === 'rename') {
+			const ref = rest[0];
+			const newName = rest[1] || (flags.name && flags.name !== true ? flags.name : null);
+			if (!ref || !newName) {
+				throw new Error('Usage: zmind collection rename <key|path> <newName>');
+			}
+			const data = await apiRequest('POST', '/mind/collections/rename', {
+				port,
+				body: { ref, name: String(newName) },
+			});
+			outputResult(data, asJson, (d) => {
+				console.log(`Renamed collection [${d.collection.key}] -> ${d.collection.path}`);
+			});
+			return;
+		}
+		if (sub === 'move') {
+			const ref = rest[0];
+			if (!ref) throw new Error('Usage: zmind collection move <key|path> (--parent <key|path> | --root)');
+			const data = await apiRequest('POST', '/mind/collections/move', {
+				port,
+				body: {
+					ref,
+					parent: flags.parent && flags.parent !== true ? String(flags.parent) : null,
+					root: Boolean(flags.root),
+				},
+			});
+			outputResult(data, asJson, (d) => {
+				console.log(`Moved collection [${d.collection.key}] -> ${d.collection.path}`);
+			});
+			return;
+		}
+		if (sub === 'delete' || sub === 'rm') {
+			const ref = rest[0];
+			if (!ref) throw new Error('Usage: zmind collection delete <key|path> [--delete-items] [--permanent]');
+			const data = await apiRequest('POST', '/mind/collections/delete', {
+				port,
+				body: {
+					ref,
+					deleteItems: Boolean(flags['delete-items']),
+					permanent: Boolean(flags.permanent),
+				},
+			});
+			outputResult(data, asJson, (d) => {
+				console.log(`Deleted collection [${d.deletedKey}] ${d.deletedPath} (${d.permanent ? 'permanent' : 'moved to trash'}${d.deleteItems ? ', items deleted' : ''})`);
+			});
+			return;
+		}
+		throw new Error(`Unknown collection subcommand: ${sub}`);
+	}
+
+	if (cmd === 'tag' || cmd === 'tags') {
+		if (!sub || sub === 'list') {
+			const data = await apiRequest('GET', '/mind/tags/list', {
+				port,
+				query: {
+					query: flags.query && flags.query !== true ? String(flags.query) : '',
+					colored: flags.colored ? 'true' : 'false',
+					includeOrphans: flags['include-orphans'] ? 'true' : 'false',
+				},
+			});
+			outputResult(data, asJson, (d) => {
+				if (!d.tags.length) {
+					console.log('No tags found.');
+					return;
+				}
+				console.log(`Tags (${d.count}):`);
+				for (const t of d.tags) {
+					const colorMeta = t.color ? ` [${t.colorName || t.color}${t.position ? ` #${t.position}` : ''}]` : '';
+					console.log(`  ${t.name}${colorMeta} (${t.itemCount})`);
+				}
+			});
+			return;
+		}
+		if (sub === 'create' || sub === 'new' || sub === 'add') {
+			const name = rest[0] || (flags.name && flags.name !== true ? flags.name : null);
+			if (!name) throw new Error('Usage: zmind tag create <name> [--color <color|#hex>] [--position <1-9>] [--items k1,k2]');
+			const data = await apiRequest('POST', '/mind/tags/create', {
+				port,
+				body: {
+					name: String(name),
+					color: flags.color && flags.color !== true ? String(flags.color) : null,
+					position: flags.position && flags.position !== true ? parseInt(flags.position, 10) : null,
+					items: splitCsv(flags.items),
+				},
+			});
+			outputResult(data, asJson, (d) => {
+				const t = d.tag;
+				const colorMeta = t.color ? ` color=${t.colorName || t.color}${t.position ? ` (#${t.position})` : ''}` : '';
+				const itemsMeta = t.attachedItems?.length ? ` attached=[${t.attachedItems.join(', ')}]` : '';
+				console.log(`Created tag "${t.name}" (id=${t.id}${colorMeta}${itemsMeta})`);
+			});
+			return;
+		}
+		if (sub === 'color') {
+			const name = rest[0];
+			const color = rest[1] || (flags.color && flags.color !== true ? flags.color : null);
+			if (!name || !color) throw new Error('Usage: zmind tag color <name> <color|#hex|none> [--position <1-9>]');
+			const data = await apiRequest('POST', '/mind/tags/color', {
+				port,
+				body: {
+					name: String(name),
+					color: String(color),
+					position: flags.position && flags.position !== true ? parseInt(flags.position, 10) : null,
+				},
+			});
+			outputResult(data, asJson, (d) => {
+				const t = d.tag;
+				if (t.color) {
+					console.log(`Set tag "${t.name}" color to ${t.colorName || t.color}${t.position ? ` (slot #${t.position})` : ''}`);
+				}
+				else {
+					console.log(`Cleared color for tag "${t.name}"`);
+				}
+			});
+			return;
+		}
+		if (sub === 'rename') {
+			const oldName = rest[0];
+			const newName = rest[1];
+			if (!oldName || !newName) throw new Error('Usage: zmind tag rename <oldName> <newName>');
+			const data = await apiRequest('POST', '/mind/tags/rename', {
+				port,
+				body: { oldName: String(oldName), newName: String(newName) },
+			});
+			outputResult(data, asJson, (d) => {
+				console.log(`Renamed tag "${d.oldName}" -> "${d.newName}"`);
+			});
+			return;
+		}
+		if (sub === 'delete' || sub === 'rm') {
+			const name = rest[0];
+			if (!name) throw new Error('Usage: zmind tag delete <name>');
+			const data = await apiRequest('POST', '/mind/tags/delete', {
+				port,
+				body: { name: String(name) },
+			});
+			outputResult(data, asJson, (d) => {
+				console.log(`Deleted tag "${d.deletedTag}"`);
+			});
+			return;
+		}
+		if (sub === 'attach') {
+			const name = rest[0];
+			const items = splitCsv(rest.slice(1).join(',') || flags.items);
+			if (!name || !items.length) throw new Error('Usage: zmind tag attach <name> <itemKey1,itemKey2,...>');
+			const data = await apiRequest('POST', '/mind/tags/attach', {
+				port,
+				body: { name: String(name), items },
+			});
+			outputResult(data, asJson, (d) => {
+				console.log(`Attached tag "${d.tag}" to [${d.items.join(', ')}]`);
+			});
+			return;
+		}
+		if (sub === 'detach') {
+			const name = rest[0];
+			const items = splitCsv(rest.slice(1).join(',') || flags.items);
+			if (!name || !items.length) throw new Error('Usage: zmind tag detach <name> <itemKey1,itemKey2,...>');
+			const data = await apiRequest('POST', '/mind/tags/detach', {
+				port,
+				body: { name: String(name), items },
+			});
+			outputResult(data, asJson, (d) => {
+				console.log(`Detached tag "${d.tag}" from [${d.items.join(', ')}]`);
+			});
+			return;
+		}
+		throw new Error(`Unknown tag subcommand: ${sub}`);
+	}
+
+	if (cmd === 'smart' || cmd === 'saved-search') {
+		if (!sub || sub === 'list') {
+			const data = await apiRequest('GET', '/mind/searches/list', { port });
+			outputResult(data, asJson, (d) => {
+				if (!d.searches.length) {
+					console.log('No saved searches found.');
+					return;
+				}
+				console.log(`Saved Searches (${d.count}):`);
+				for (const s of d.searches) {
+					const conds = s.conditions
+						.filter(c => c.condition !== 'joinMode')
+						.map(c => `${c.condition} ${c.operator} "${c.value}"`)
+						.join(', ');
+					console.log(`  [${s.key}] ${s.name}${conds ? `  (${conds})` : ''}`);
+				}
+			});
+			return;
+		}
+		if (sub === 'create' || sub === 'new' || sub === 'add') {
+			const name = rest[0] || (flags.name && flags.name !== true ? flags.name : null);
+			if (!name) {
+				throw new Error('Usage: zmind smart create <name> [--tag <t>] [--collection <ref>] [--title <q>] [--type <type>] [--cond field:op:value] [--any]');
+			}
+			const conditions = parseCondFlags(flags.cond);
+			if (flags.tag && flags.tag !== true) {
+				for (const t of splitCsv(flags.tag)) {
+					conditions.push({ condition: 'tag', operator: 'is', value: t });
+				}
+			}
+			if (flags.collection && flags.collection !== true) {
+				conditions.push({ condition: 'collection', operator: 'is', value: String(flags.collection) });
+			}
+			if (flags.title && flags.title !== true) {
+				conditions.push({ condition: 'title', operator: 'contains', value: String(flags.title) });
+			}
+			if (flags.type && flags.type !== true) {
+				conditions.push({ condition: 'itemType', operator: 'is', value: String(flags.type) });
+			}
+			if (!conditions.length) {
+				throw new Error('At least one condition (--tag, --collection, --title, --type, or --cond) is required.');
+			}
+			const data = await apiRequest('POST', '/mind/searches/create', {
+				port,
+				body: {
+					name: String(name),
+					joinMode: flags.any ? 'any' : 'all',
+					conditions,
+				},
+			});
+			outputResult(data, asJson, (d) => {
+				console.log(`Created saved search [${d.search.key}] "${d.search.name}"`);
+			});
+			return;
+		}
+		if (sub === 'delete' || sub === 'rm') {
+			const ref = rest[0];
+			if (!ref) throw new Error('Usage: zmind smart delete <key|name> [--permanent]');
+			const data = await apiRequest('POST', '/mind/searches/delete', {
+				port,
+				body: { ref: String(ref), permanent: Boolean(flags.permanent) },
+			});
+			outputResult(data, asJson, (d) => {
+				console.log(`Deleted saved search [${d.deletedKey}] "${d.deletedName}" (${d.permanent ? 'permanent' : 'moved to trash'})`);
+			});
+			return;
+		}
+		throw new Error(`Unknown smart subcommand: ${sub}`);
 	}
 
 	if (cmd === 'reader') {
@@ -374,6 +768,77 @@ async function main() {
 	}
 
 	if (cmd === 'item') {
+		if (sub === 'types') {
+			const data = await apiRequest('GET', '/mind/items/types', { port });
+			outputResult(data, asJson, (d) => {
+				console.log(`Item Types (${d.count}):`);
+				for (const t of d.itemTypes) {
+					console.log(`  ${t.name}`);
+				}
+			});
+			return;
+		}
+		if (sub === 'create' || sub === 'new' || sub === 'add') {
+			const title = flags.title && flags.title !== true ? String(flags.title) : (rest[0] || '');
+			const fields = parseKeyValueFlags(flags.field);
+			if (!title && !fields.title) {
+				throw new Error('Usage: zmind item create --title "..." [--type document] [--creators "A; B"] [--url "..."] [--date "..."] [--collection <ref>] [--tags a,b] [--field k=v]');
+			}
+			const data = await apiRequest('POST', '/mind/items/create', {
+				port,
+				body: {
+					itemType: flags.type && flags.type !== true ? String(flags.type) : 'document',
+					title,
+					creators: flags.creators && flags.creators !== true ? String(flags.creators) : [],
+					url: flags.url && flags.url !== true ? String(flags.url) : '',
+					date: flags.date && flags.date !== true ? String(flags.date) : '',
+					abstractNote: flags.abstract && flags.abstract !== true ? String(flags.abstract) : '',
+					fields,
+					collections: splitCsv(flags.collection),
+					tags: splitCsv(flags.tags),
+				},
+			});
+			outputResult(data, asJson, (d) => {
+				const it = d.item;
+				console.log(`Created item [${it.key}] (${it.itemType}) ${it.title}${it.collections.length ? ` -> ${it.collections.join(', ')}` : ''}`);
+			});
+			return;
+		}
+		if (sub === 'update') {
+			const key = rest[0];
+			if (!key) {
+				throw new Error('Usage: zmind item update <key> [--title "..."] [--creators "..."] [--url "..."] [--date "..."] [--abstract "..."] [--field k=v] [--add-tag a,b] [--remove-tag c]');
+			}
+			const body = {
+				key,
+				fields: parseKeyValueFlags(flags.field),
+				addTags: splitCsv(flags['add-tag']),
+				removeTags: splitCsv(flags['remove-tag']),
+			};
+			if (flags.title !== undefined && flags.title !== true) body.title = String(flags.title);
+			if (flags.url !== undefined && flags.url !== true) body.url = String(flags.url);
+			if (flags.date !== undefined && flags.date !== true) body.date = String(flags.date);
+			if (flags.abstract !== undefined && flags.abstract !== true) body.abstractNote = String(flags.abstract);
+			if (flags.creators !== undefined && flags.creators !== true) body.creators = String(flags.creators);
+			const data = await apiRequest('POST', '/mind/items/update', { port, body });
+			outputResult(data, asJson, (d) => {
+				const it = d.item;
+				console.log(`Updated item [${it.key}] (${it.itemType}) ${it.title}`);
+			});
+			return;
+		}
+		if (sub === 'delete' || sub === 'rm') {
+			const key = rest[0];
+			if (!key) throw new Error('Usage: zmind item delete <key> [--permanent]');
+			const data = await apiRequest('POST', '/mind/items/delete', {
+				port,
+				body: { key, permanent: Boolean(flags.permanent) },
+			});
+			outputResult(data, asJson, (d) => {
+				console.log(`Deleted item [${d.deletedKey}] (${d.permanent ? 'permanent' : 'moved to trash'})`);
+			});
+			return;
+		}
 		if (sub === 'get') {
 			const key = rest[0] || '';
 			const data = await apiRequest('GET', '/mind/items/get', { port, query: { key } });
