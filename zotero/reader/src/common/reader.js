@@ -26,6 +26,7 @@ import {
 	getCurrentColorScheme,
 	getImageDataURL,
 	isMac,
+	setCaretToEnd,
 	setMultiDragPreview,
 } from './lib/utilities';
 import { debounce } from './lib/debounce';
@@ -263,9 +264,9 @@ class Reader {
 			customThemes: options.customThemes || [],
 			lightTheme,
 			darkTheme,
-			autoDisableNoteTool: options.autoDisableNoteTool !== undefined ? options.autoDisableNoteTool : true,
-			autoDisableTextTool: options.autoDisableTextTool !== undefined ? options.autoDisableTextTool : true,
-			autoDisableImageTool: options.autoDisableImageTool !== undefined ? options.autoDisableImageTool : true,
+			autoDisableNoteTool: options.autoDisableNoteTool !== undefined ? options.autoDisableNoteTool : false,
+			autoDisableTextTool: options.autoDisableTextTool !== undefined ? options.autoDisableTextTool : false,
+			autoDisableImageTool: options.autoDisableImageTool !== undefined ? options.autoDisableImageTool : false,
 			textSelectionAnnotationMode: options.textSelectionAnnotationMode || 'highlight',
 			colorScheme: options.colorScheme,
 			tool: this._tools['pointer'], // Must always be a reference to one of this._tools objects
@@ -2111,8 +2112,8 @@ class Reader {
 			}
 		};
 
-		let onSelectAnnotations = (ids, triggeringEvent) => {
-			this.setSelectedAnnotations(ids, true, triggeringEvent);
+		let onSelectAnnotations = (ids, triggeringEvent, options) => {
+			this.setSelectedAnnotations(ids, true, triggeringEvent, options);
 		};
 
 		let onTabOut = (reverse) => {
@@ -2508,7 +2509,7 @@ class Reader {
 	}
 
 	// Note: It's a bit weird, but this function is also used to deselect text in views, if an empty ids array is provided
-	setSelectedAnnotations(ids, triggeredFromView, triggeringEvent) {
+	setSelectedAnnotations(ids, triggeredFromView, triggeringEvent, options) {
 		// Temporary workaround for deselecting annotations
 		if (!ids.length && this._state.selectedAnnotationIDs.some(id => !this._state.annotations.find(x => x.id === id))) {
 			this._updateState({ selectedAnnotationIDs: [] });
@@ -2604,11 +2605,13 @@ class Reader {
 					// unless it is a note (so that one can type after creating it via shortcut, same as with text annotation)
 					if (!triggeringEvent || triggeringEvent.button !== 2) {
 						if (triggeredFromView) {
+							let focusComment = !!(options?.focusComment || triggeringEvent?.detail === 2);
 							if (['note', 'highlight', 'underline', 'image'].includes(annotation.type)
-								&& !annotation.comment
+								&& !(this._state.readOnly || annotation.readOnly)
+								&& (!annotation.comment || focusComment)
 								&& (!triggeringEvent || !('key' in triggeringEvent) || annotation.type === 'note')
 							) {
-								this._enableAnnotationDeletionFromComment = true;
+								this._enableAnnotationDeletionFromComment = !annotation.comment;
 								setTimeout(() => {
 									let content;
 									if (this._state.annotationsSidebarOpen) {
@@ -2617,7 +2620,12 @@ class Reader {
 									else {
 										content = document.querySelector(`.annotation-popup .comment .content`);
 									}
-									content?.focus();
+									if (content) {
+										content.focus();
+										if (focusComment && annotation.comment) {
+											setCaretToEnd(content);
+										}
+									}
 								}, 50);
 							}
 						}

@@ -3243,7 +3243,7 @@ class PDFView {
 			else if (action.type === 'rotate') {
 				cursor = 'move';
 			}
-			else if (action.type === 'ink') {
+			else if (['ink', 'image'].includes(action.type)) {
 				cursor = 'crosshair';
 			}
 			else if (action.type === 'erase') {
@@ -3346,6 +3346,7 @@ class PDFView {
 			x: event.clientX,
 			y: event.clientY,
 			button: event.button,
+			detail: event.detail || 0,
 			pointerId: event.pointerId,
 			pointerType: event.pointerType,
 			inViewerContainer: !!event.target.closest('#viewerContainer'),
@@ -4216,11 +4217,15 @@ class PDFView {
 							event.stopPropagation();
 						}
 					}
+					let isDoubleClick = this._pointerDownTap?.detail === 2;
 					let nextID;
 
 					let indexOfCurrentID = selectableAnnotations.indexOf(annotation);
 					if (indexOfCurrentID !== -1) {
-						if (indexOfCurrentID < selectableAnnotations.length - 1) {
+						if (isDoubleClick) {
+							nextID = annotation.id;
+						}
+						else if (indexOfCurrentID < selectableAnnotations.length - 1) {
 							nextID = selectableAnnotations[indexOfCurrentID + 1].id;
 						}
 						else if (selectableAnnotations.length) {
@@ -4232,7 +4237,7 @@ class PDFView {
 					}
 
 					if (nextID) {
-						this._onSelectAnnotations([nextID], event);
+						this._onSelectAnnotations([nextID], event, isDoubleClick ? { focusComment: true } : undefined);
 						this._openAnnotationPopup();
 					}
 				}
