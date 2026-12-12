@@ -55,16 +55,27 @@ body.annotations-sidebar-open {
 	inset-inline-end: 0;
 	width: var(--annotations-sidebar-width);
 	z-index: $z-index-sidebar;
-	border-inline-start: var(--material-panedivider);
-	background-color: var(--material-sidepane);
+	border-inline-start: 1px solid rgba(15, 23, 42, 0.08);
+	background-color: #f8f9fb;
+
+	@media (prefers-color-scheme: dark) {
+		border-inline-start-color: rgba(255, 255, 255, 0.08);
+		background-color: #16171a;
+	}
 
 	.sidebar-toolbar {
 		display: flex;
 		justify-content: space-between;
-		height: 40px;
+		height: 44px;
 		align-items: center;
-		padding: 0 8px;
+		padding: 0 14px;
 		gap: 8px;
+		border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+		flex-shrink: 0;
+
+		@media (prefers-color-scheme: dark) {
+			border-bottom-color: rgba(255, 255, 255, 0.06);
+		}
 
 		.start {
 			display: flex;
@@ -82,14 +93,59 @@ body.annotations-sidebar-open {
 		.annotations-sidebar-title {
 			display: flex;
 			align-items: center;
-			gap: 6px;
+			gap: 7px;
 			color: var(--fill-primary);
-			font-weight: 500;
+			font-size: 13px;
+			font-weight: 600;
+			letter-spacing: -0.01em;
 			white-space: nowrap;
 
 			svg {
+				width: 16px;
+				height: 16px;
 				color: var(--fill-secondary);
+				opacity: 0.78;
 				flex-shrink: 0;
+			}
+		}
+
+		.annotations-count-badge {
+			font-family: ui-monospace, "SF Mono", Menlo, monospace;
+			font-size: 11px;
+			font-weight: 550;
+			line-height: 1;
+			padding: 3px 7px;
+			border-radius: 99px;
+			background: rgba(15, 23, 42, 0.06);
+			color: var(--fill-secondary);
+
+			@media (prefers-color-scheme: dark) {
+				background: rgba(255, 255, 255, 0.09);
+			}
+		}
+
+		.annotations-reset-filter {
+			border: none;
+			background: rgba(37, 99, 235, 0.1);
+			color: #2563eb;
+			font-size: 11.5px;
+			font-weight: 500;
+			padding: 4px 9px;
+			border-radius: 7px;
+			cursor: pointer;
+			transition: background 120ms ease, color 120ms ease;
+
+			&:hover {
+				background: rgba(37, 99, 235, 0.16);
+			}
+
+			@media (prefers-color-scheme: dark) {
+				background: rgba(96, 165, 250, 0.16);
+				color: #60a5fa;
+
+				&:hover {
+					background: rgba(96, 165, 250, 0.24);
+				}
 			}
 		}
 
@@ -113,7 +169,7 @@ body.annotations-sidebar-open {
 	display: flex;
 	flex-direction: column;
 	overflow: hidden;
-	background-color: var(--material-sidepane);
+	background-color: transparent;
 
 	.viewWrapper {
 		flex: 1 1 0;

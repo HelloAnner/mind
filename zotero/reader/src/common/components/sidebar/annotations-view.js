@@ -2,7 +2,7 @@ import React, { memo, useCallback, useContext, useEffect, useImperativeHandle, u
 import { useLocalization } from '@fluent/react';
 import cx from 'classnames';
 import { SidebarPreview } from '../common/preview';
-import { IconColor16, IconTagCircle, IconUser } from "../common/icons";
+import { IconTagCircle, IconUser } from "../common/icons";
 import { ANNOTATION_COLORS } from "../../defines";
 import { pressedNextKey, pressedPreviousKey, setCaretToEnd } from '../../lib/utilities';
 import { ReaderContext } from '../../reader';
@@ -10,7 +10,7 @@ import { ReaderContext } from '../../reader';
 const collator = new Intl.Collator();
 const VIRTUALIZE_THRESHOLD = 40;
 const ESTIMATED_CARD_HEIGHT = 110;
-const CARD_GAP = 7;
+const CARD_GAP = 8;
 const OVERSCAN = 10;
 
 function findIndexAtOffset(offsets, target) {
@@ -59,6 +59,7 @@ const Selector = memo(function Selector({ tags, colors, authors, onContextMenu, 
 						key={index}
 						tabIndex={-1}
 						className={cx('color', { selected: color.selected, inactive: color.inactive })}
+						style={{ '--swatch-color': color.color }}
 						title={color.name ? l10n.getString(color.name) : null}
 						onClick={() => onClickColor(color.color)}
 						onDragOver={handleDragOver}
@@ -67,7 +68,7 @@ const Selector = memo(function Selector({ tags, colors, authors, onContextMenu, 
 						role="checkbox"
 						aria-checked={color.selected}
 						aria-description={l10n.getString('reader-tag-selector-message')}
-					><IconColor16 color={color.color}/></button>
+					><span className="color-dot" style={{ backgroundColor: color.color }}/></button>
 				))}
 			</div>}
 			{!!tags.length && <div className="tags">
@@ -721,7 +722,12 @@ const AnnotationsView = memo(React.forwardRef((props, ref) => {
 							)}
 						</React.Fragment>
 					)
-					: !props.filter.query.length && !props.readOnly && !window.isWeb && <div>{l10n.getString('reader-no-annotations')}</div>}
+					: !props.filter.query.length && !props.readOnly && !window.isWeb && (
+						<div className="annotations-empty-state">
+							<div className="annotations-empty-title">{l10n.getString('reader-no-annotations')}</div>
+							<div className="annotations-empty-hint">划词高亮或框选区域即可在此查看与批注</div>
+						</div>
+					)}
 			</div>
 			{(!!tags.length || colors.length > 1 || authors.length > 1) && (
 				<Selector

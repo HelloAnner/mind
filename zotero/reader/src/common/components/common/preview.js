@@ -292,12 +292,19 @@ export function SidebarPreview(props) {
 		}
 	}
 
+	let resolvedPageLabel = annotation.pageLabel
+		|| (typeof annotation.position?.pageIndex === 'number' ? String(annotation.position.pageIndex + 1) : '');
+
 	return (
 		<div
 			onContextMenu={handleContextMenu}
-			className={cx('preview', {
-				'read-only': props.readOnly, ...expandedState
+			className={cx('preview', 'sidebar-preview', 'type-' + annotation.type, {
+				'read-only': props.readOnly,
+				'has-comment': !!annotation.comment,
+				'has-text': ['highlight', 'underline'].includes(annotation.type) && !!annotation.text,
+				...expandedState
 			})}
+			style={{ '--ann-accent': annotation.color || '#ffd400' }}
 		>
 			<header
 				title={
@@ -310,6 +317,10 @@ export function SidebarPreview(props) {
 				onDragStart={handleDragStart}
 			>
 				<div className="start">
+					<span
+						className={cx('color-indicator', 'indicator-' + annotation.type)}
+						style={{ backgroundColor: annotation.color }}
+					/>
 					<div
 						className={cx('icon', 'icon-' + annotation.type)}
 						style={{ color: annotation.color }}
@@ -323,15 +334,15 @@ export function SidebarPreview(props) {
 							|| annotation.type === 'text' && <IconText/>
 						}
 					</div>
-					{(annotation.pageLabel || props.type === 'pdf') && (
+					{(resolvedPageLabel || props.type === 'pdf') && (
 						<div
 							className="page"
 							onClick={handlePageLabelClick}
 							onDoubleClick={handlePageLabelDoubleClick}
 							id={`page_${annotation.id}`}
 						>
-							<div>{l10n.getString('reader-page')}</div>
-							<div className="label">{annotation.pageLabel || '-'}</div>
+							<div className="page-prefix">P.</div>
+							<div className="label">{resolvedPageLabel || '1'}</div>
 						</div>
 					)}
 				</div>

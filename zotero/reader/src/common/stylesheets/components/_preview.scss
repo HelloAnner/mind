@@ -149,3 +149,274 @@
 		}
 	}
 }
+
+// ============================================================================
+// Modern Minimalist Right Annotations Sidebar Card Styling
+// ============================================================================
+#annotationsView .preview.sidebar-preview {
+	padding: 9px 11px 10px;
+
+	header {
+		padding: 0 0 6px;
+		border-bottom: none;
+		min-height: 20px;
+
+		.start {
+			gap: 6px;
+		}
+
+		// Clean minimal dot replaces the heavy square type icon on highlight/underline cards
+		.color-indicator {
+			width: 7px;
+			height: 7px;
+			border-radius: 99px;
+			flex-shrink: 0;
+			box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.08);
+		}
+
+		.icon {
+			display: none;
+			margin-inline-end: 0;
+		}
+
+		// Keep compact icon for area/note/ink/text so non-highlight types are immediately distinguishable
+		&.type-icon-visible,
+		.icon-image,
+		.icon-note,
+		.icon-ink,
+		.icon-text {
+			display: inline-flex;
+			align-items: center;
+
+			svg {
+				width: 13px;
+				height: 13px;
+			}
+		}
+
+		.page {
+			display: inline-flex;
+			align-items: baseline;
+			padding: 0;
+			font-family: ui-monospace, "SF Mono", Menlo, monospace;
+			font-size: 10.5px;
+			font-weight: 550;
+			letter-spacing: 0.02em;
+			color: rgba(15, 23, 42, 0.42);
+			transition: color 120ms ease;
+
+			@media (prefers-color-scheme: dark) {
+				color: rgba(255, 255, 255, 0.42);
+			}
+
+			> div:first-child {
+				margin-right: 1px;
+			}
+
+			&:hover {
+				color: rgba(15, 23, 42, 0.75);
+
+				@media (prefers-color-scheme: dark) {
+					color: rgba(255, 255, 255, 0.78);
+				}
+			}
+		}
+
+		// Whisper-quiet actions: hidden at rest, gracefully revealed on card hover / focus / selection
+		.end {
+			gap: 2px;
+			opacity: 0;
+			transition: opacity 140ms ease;
+
+			.author {
+				font-size: 10.5px;
+				margin-inline-end: 4px;
+			}
+
+			.custom-sections {
+				padding: 0;
+				gap: 2px;
+				align-items: center;
+			}
+
+			.more {
+				width: 22px;
+				height: 22px;
+				border-radius: 6px;
+				display: inline-flex;
+				align-items: center;
+				justify-content: center;
+				color: var(--fill-secondary);
+
+				&:hover {
+					background: rgba(15, 23, 42, 0.06);
+					color: var(--fill-primary);
+
+					@media (prefers-color-scheme: dark) {
+						background: rgba(255, 255, 255, 0.09);
+					}
+				}
+			}
+		}
+	}
+
+	// Hide duplicate colored dot when non-highlight icon is already shown
+	&.type-image,
+	&.type-note,
+	&.type-ink,
+	&.type-text {
+		header .color-indicator {
+			display: none;
+		}
+	}
+
+	.image {
+		margin-top: 2px;
+		border-radius: 7px;
+		overflow: hidden;
+		border: 1px solid rgba(15, 23, 42, 0.07);
+
+		@media (prefers-color-scheme: dark) {
+			border-color: rgba(255, 255, 255, 0.08);
+		}
+	}
+
+	// Primary quote text — crisp, readable, content-first
+	.text {
+		color: #1e293b;
+		position: relative;
+
+		@media (prefers-color-scheme: dark) {
+			color: #e2e8f0;
+		}
+
+		.blockquote-border {
+			left: 0;
+			top: 3px;
+			bottom: 3px;
+			width: 3px;
+			border-radius: 99px;
+			opacity: 0.9;
+		}
+
+		.editor {
+			font-size: 12.5px;
+			line-height: 1.55;
+
+			.content {
+				padding: 1px 0 1px 11px;
+				letter-spacing: -0.005em;
+			}
+		}
+	}
+
+	// Comment / Translation block — subtle editorial margin-note separation
+	.comment {
+		border-bottom: none;
+		margin-top: 2px;
+
+		.editor {
+			font-size: 12px;
+			line-height: 1.58;
+			color: #475569;
+
+			@media (prefers-color-scheme: dark) {
+				color: #94a3b8;
+			}
+
+			.content {
+				padding: 4px 2px;
+				border-radius: 6px;
+
+				&:empty::before {
+					color: rgba(15, 23, 42, 0.34);
+					font-style: normal;
+
+					@media (prefers-color-scheme: dark) {
+						color: rgba(255, 255, 255, 0.32);
+					}
+				}
+
+				&:focus {
+					padding: 6px 8px;
+					background: #ffffff;
+					box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.35);
+
+					@media (prefers-color-scheme: dark) {
+						background: #16181d;
+						box-shadow: inset 0 0 0 1px rgba(96, 165, 250, 0.45);
+					}
+				}
+			}
+		}
+	}
+
+	// When both quote text and comment exist, frame comment cleanly like an editorial note
+	&.has-text.has-comment .comment {
+		margin-top: 7px;
+		padding: 6px 8px;
+		border-radius: 7px;
+		background: rgba(15, 23, 42, 0.032);
+		border: 1px solid rgba(15, 23, 42, 0.04);
+
+		@media (prefers-color-scheme: dark) {
+			background: rgba(255, 255, 255, 0.04);
+			border-color: rgba(255, 255, 255, 0.05);
+		}
+
+		.editor .content {
+			padding: 0;
+
+			&:focus {
+				padding: 3px 5px;
+				margin: -3px -5px;
+			}
+		}
+	}
+
+	// Modern pill tags instead of comma-separated plain text
+	.tags {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px;
+		margin-top: 7px;
+		padding: 0;
+		font-size: 11px;
+		color: rgba(15, 23, 42, 0.45);
+
+		@media (prefers-color-scheme: dark) {
+			color: rgba(255, 255, 255, 0.45);
+		}
+
+		.tag {
+			display: inline-flex;
+			align-items: center;
+			padding: 2px 7px;
+			border-radius: 6px;
+			background: rgba(15, 23, 42, 0.05);
+			color: var(--fill-secondary);
+			font-weight: 500;
+			line-height: 1.3;
+
+			@media (prefers-color-scheme: dark) {
+				background: rgba(255, 255, 255, 0.08);
+			}
+
+			&::before {
+				content: "#";
+				opacity: 0.55;
+				margin-right: 2px;
+			}
+
+			&::after {
+				content: none;
+			}
+		}
+	}
+}
+
+#annotationsView .annotation:hover .preview.sidebar-preview header .end,
+#annotationsView .annotation:focus-within .preview.sidebar-preview header .end,
+#annotationsView .annotation.selected .preview.sidebar-preview header .end {
+	opacity: 1;
+}

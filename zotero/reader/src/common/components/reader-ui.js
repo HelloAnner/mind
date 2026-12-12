@@ -216,6 +216,8 @@ const ReaderUI = React.forwardRef((props, ref) => {
 						<SidebarResizer side="right" onResize={props.onResizeAnnotationsSidebar}/>
 						<AnnotationsSidebar
 							filter={state.filter}
+							annotationsCount={state.annotations.length}
+							visibleCount={state.annotations.filter(x => !x._hidden).length}
 							onChangeFilter={props.onChangeFilter}
 							annotationsView={
 								<AnnotationsView
