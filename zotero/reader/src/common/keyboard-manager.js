@@ -256,6 +256,22 @@ export class KeyboardManager {
 			event.stopPropagation();
 			window.dispatchEvent(new CustomEvent('zotero-global-search-toggle'));
 		}
+		else if (code === `${pm}-Backslash` || key === `${pm}-\\`) {
+			event.preventDefault();
+			event.stopPropagation();
+			window.dispatchEvent(new CustomEvent('zotero-workspace-shortcut', { detail: { action: 'toggle-sidebar' } }));
+		}
+		else if (code === `${pm}-Digit0`) {
+			event.preventDefault();
+			event.stopPropagation();
+			window.dispatchEvent(new CustomEvent('zotero-workspace-shortcut', { detail: { action: 'library' } }));
+		}
+		else if (/^(Cmd|Ctrl)-Digit([1-9])$/.test(code) && !event.altKey && !event.shiftKey && code.startsWith(`${pm}-`)) {
+			event.preventDefault();
+			event.stopPropagation();
+			let idx = parseInt(code.slice(-1), 10);
+			window.dispatchEvent(new CustomEvent('zotero-workspace-shortcut', { detail: { action: 'select-index', index: idx } }));
+		}
 		else if (key === `${pm}-f`) {
 			event.preventDefault();
 			this._reader.toggleFindPopup({ open: true });

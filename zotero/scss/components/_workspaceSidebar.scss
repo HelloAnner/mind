@@ -1,0 +1,733 @@
+// ============================================================================
+// Arc-Style Vertical Workspace Sidebar & Removal of Top Browser Tab Bar
+// ============================================================================
+
+// Remove the cluttered horizontal browser-style tab bar completely (kept inert in DOM for Zotero JS)
+#zotero-title-bar {
+	height: 0 !important;
+	min-height: 0 !important;
+	max-height: 0 !important;
+	overflow: hidden !important;
+	border: none !important;
+	padding: 0 !important;
+	margin: 0 !important;
+	pointer-events: none !important;
+}
+
+// Keep macOS traffic lights cleanly positioned at top-left without pushing content down
+:root[tabsintitlebar] > #titlebar {
+	min-height: 38px !important;
+	height: 38px !important;
+	margin-bottom: -38px !important;
+	pointer-events: none;
+	z-index: 50;
+
+	.titlebar-buttonbox-container,
+	.titlebar-buttonbox {
+		pointer-events: auto;
+	}
+}
+
+// Floating expand button when Workspace Sidebar is collapsed
+#zotero-workspace-expand-btn {
+	-moz-appearance: none;
+	appearance: none;
+	position: fixed;
+	top: 6px;
+	left: 80px;
+	z-index: 80;
+	width: 26px;
+	height: 26px;
+	padding: 0;
+	border: 1px solid rgba(15, 23, 42, 0.1);
+	border-radius: 7px;
+	background: rgba(255, 255, 255, 0.85);
+	backdrop-filter: blur(12px);
+	color: #475569;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	cursor: pointer;
+	-moz-window-dragging: no-drag;
+	transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+
+	&[hidden] {
+		display: none !important;
+	}
+
+	svg {
+		width: 15px;
+		height: 15px;
+	}
+
+	&:hover {
+		background: #ffffff;
+		border-color: rgba(15, 23, 42, 0.2);
+		color: #0f172a;
+	}
+
+	@media (prefers-color-scheme: dark) {
+		background: rgba(30, 32, 38, 0.85);
+		border-color: rgba(255, 255, 255, 0.12);
+		color: #94a3b8;
+
+		&:hover {
+			background: #272a32;
+			border-color: rgba(255, 255, 255, 0.22);
+			color: #f8fafc;
+		}
+	}
+}
+
+:root[sizemode="fullscreen"] #zotero-workspace-expand-btn {
+	left: 10px;
+}
+
+// When sidebar is collapsed, keep top-left toolbar clear of traffic lights + expand button
+:root[zws-collapsed]:not([sizemode="fullscreen"]) {
+	#zotero-collections-toolbar {
+		padding-left: 110px !important;
+	}
+}
+
+:root[zws-collapsed][sizemode="fullscreen"] {
+	#zotero-collections-toolbar {
+		padding-left: 42px !important;
+	}
+}
+
+// Drag resizer between Workspace Sidebar and main app content
+#zotero-workspace-resizer {
+	width: 4px;
+	margin-left: -2px;
+	margin-right: -2px;
+	z-index: 40;
+	cursor: col-resize;
+	background: transparent;
+	flex-shrink: 0;
+	transition: background-color 140ms ease;
+
+	&[hidden] {
+		display: none !important;
+	}
+
+	&:hover,
+	&.is-dragging {
+		background: rgba(37, 99, 235, 0.35);
+	}
+}
+
+// Main Left Vertical Workspace Sidebar
+#zotero-workspace-sidebar {
+	--zws-bg: #f4f5f7;
+	--zws-border: rgba(15, 23, 42, 0.08);
+	--zws-card-bg: #ffffff;
+	--zws-card-hover: rgba(15, 23, 42, 0.045);
+	--zws-card-active: #ffffff;
+	--zws-text: #0f172a;
+	--zws-text-secondary: #475569;
+	--zws-text-muted: #94a3b8;
+	--zws-accent: #2563eb;
+	--zws-accent-soft: rgba(37, 99, 235, 0.1);
+
+	width: var(--zws-sidebar-width, 248px);
+	min-width: 196px;
+	max-width: 380px;
+	flex-shrink: 0;
+	display: flex;
+	flex-direction: column;
+	background: var(--zws-bg);
+	border-right: 1px solid var(--zws-border);
+	color: var(--zws-text);
+	font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
+	user-select: none;
+	overflow: hidden;
+
+	&[hidden] {
+		display: none !important;
+	}
+
+	@media (prefers-color-scheme: dark) {
+		--zws-bg: #141518;
+		--zws-border: rgba(255, 255, 255, 0.08);
+		--zws-card-bg: #1c1e24;
+		--zws-card-hover: rgba(255, 255, 255, 0.055);
+		--zws-card-active: #20232b;
+		--zws-text: #f1f5f9;
+		--zws-text-secondary: #94a3b8;
+		--zws-text-muted: #64748b;
+		--zws-accent: #60a5fa;
+		--zws-accent-soft: rgba(96, 165, 250, 0.16);
+	}
+}
+
+// Top drag strip with safe zone for macOS traffic lights
+.zws-topbar {
+	height: 38px;
+	padding: 0 8px 0 80px;
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	flex-shrink: 0;
+	-moz-window-dragging: drag;
+
+	:root[sizemode="fullscreen"] & {
+		padding-left: 10px;
+	}
+}
+
+.zws-topbar-spacer {
+	flex: 1;
+	height: 100%;
+}
+
+.zws-top-btn {
+	-moz-appearance: none;
+	appearance: none;
+	width: 26px;
+	height: 26px;
+	padding: 0;
+	border: none;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--zws-text-secondary);
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	cursor: pointer;
+	-moz-window-dragging: no-drag;
+	transition: background-color 110ms ease, color 110ms ease;
+
+	svg {
+		width: 15px;
+		height: 15px;
+	}
+
+	&:hover {
+		background: var(--zws-card-hover);
+		color: var(--zws-text);
+	}
+}
+
+// Primary nav (Library + Global Search)
+.zws-nav {
+	padding: 2px 8px 8px;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	border-bottom: 1px solid var(--zws-border);
+	flex-shrink: 0;
+}
+
+.zws-nav-item {
+	-moz-appearance: none;
+	appearance: none;
+	height: 31px;
+	padding: 0 9px;
+	border: none;
+	border-radius: 8px;
+	background: transparent;
+	color: var(--zws-text-secondary);
+	font-size: 12.5px;
+	font-weight: 500;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	cursor: pointer;
+	transition: background-color 110ms ease, color 110ms ease;
+
+	&:hover {
+		background: var(--zws-card-hover);
+		color: var(--zws-text);
+	}
+
+	&.is-active {
+		background: var(--zws-card-active);
+		color: var(--zws-text);
+		font-weight: 600;
+		box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), inset 0 0 0 1px var(--zws-border);
+	}
+}
+
+.zws-nav-icon {
+	width: 15px;
+	height: 15px;
+	display: inline-flex;
+	flex-shrink: 0;
+	opacity: 0.78;
+
+	svg {
+		width: 100%;
+		height: 100%;
+	}
+}
+
+.zws-nav-label {
+	flex: 1;
+	text-align: left;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.zws-kbd {
+	font-family: ui-monospace, "SF Mono", Menlo, monospace;
+	font-size: 10px;
+	line-height: 1;
+	padding: 2px 5px;
+	border-radius: 4px;
+	background: rgba(15, 23, 42, 0.05);
+	color: var(--zws-text-muted);
+
+	@media (prefers-color-scheme: dark) {
+		background: rgba(255, 255, 255, 0.07);
+	}
+}
+
+// Scrollable Reading Queue & Recent History
+.zws-scroll {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 8px 8px 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+}
+
+.zws-section {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.zws-section-header {
+	-moz-appearance: none;
+	appearance: none;
+	border: none;
+	background: transparent;
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	padding: 2px 6px 4px;
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.03em;
+	color: var(--zws-text-muted);
+	width: 100%;
+	text-align: left;
+
+	&.is-collapsible {
+		cursor: pointer;
+		border-radius: 6px;
+
+		&:hover {
+			background: var(--zws-card-hover);
+			color: var(--zws-text-secondary);
+		}
+	}
+}
+
+.zws-section-chevron {
+	width: 12px;
+	height: 12px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+
+	svg {
+		width: 100%;
+		height: 100%;
+	}
+}
+
+.zws-section-title-text {
+	flex: 1;
+}
+
+.zws-section-count {
+	font-family: ui-monospace, "SF Mono", Menlo, monospace;
+	font-size: 10.5px;
+	font-weight: 550;
+	padding: 1px 6px;
+	border-radius: 99px;
+	background: rgba(15, 23, 42, 0.055);
+	color: var(--zws-text-muted);
+
+	@media (prefers-color-scheme: dark) {
+		background: rgba(255, 255, 255, 0.08);
+	}
+}
+
+.zws-reading-list {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.zws-empty-reading {
+	padding: 18px 10px;
+	text-align: center;
+	border-radius: 9px;
+	border: 1px dashed var(--zws-border);
+
+	.zws-empty-title {
+		font-size: 12px;
+		font-weight: 550;
+		color: var(--zws-text-secondary);
+	}
+
+	.zws-empty-sub {
+		margin-top: 3px;
+		font-size: 11px;
+		color: var(--zws-text-muted);
+	}
+}
+
+// Document Card in "正在阅读"
+.zws-doc-card {
+	position: relative;
+	border-radius: 9px;
+	border: 1px solid transparent;
+	background: transparent;
+	transition: background-color 110ms ease, border-color 110ms ease, box-shadow 110ms ease, opacity 120ms ease;
+
+	&:hover {
+		background: var(--zws-card-hover);
+
+		.zws-doc-actions {
+			opacity: 1;
+		}
+	}
+
+	&.is-active {
+		background: var(--zws-card-active);
+		border-color: rgba(37, 99, 235, 0.22);
+		box-shadow: 0 2px 8px -2px rgba(15, 23, 42, 0.08);
+
+		@media (prefers-color-scheme: dark) {
+			border-color: rgba(96, 165, 250, 0.3);
+			box-shadow: 0 2px 10px -2px rgba(0, 0, 0, 0.35);
+		}
+
+		&::before {
+			content: "";
+			position: absolute;
+			left: 0;
+			top: 8px;
+			height: 22px;
+			width: 3px;
+			border-radius: 0 3px 3px 0;
+			background: var(--zws-accent);
+		}
+
+		.zws-doc-title {
+			color: var(--zws-text);
+			font-weight: 600;
+		}
+	}
+
+	&.is-dragging {
+		opacity: 0.4;
+	}
+
+	&.drop-before {
+		box-shadow: 0 -2px 0 0 var(--zws-accent);
+	}
+
+	&.drop-after {
+		box-shadow: 0 2px 0 0 var(--zws-accent);
+	}
+}
+
+.zws-doc-row {
+	display: flex;
+	align-items: flex-start;
+	gap: 7px;
+	padding: 7px 8px;
+	cursor: pointer;
+}
+
+.zws-doc-icon {
+	width: 16px;
+	height: 16px;
+	margin-top: 1px;
+	flex-shrink: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+
+	svg {
+		width: 14px;
+		height: 14px;
+	}
+
+	&.is-pdf {
+		color: #dc2626;
+	}
+	&.is-epub {
+		color: #059669;
+	}
+}
+
+.zws-doc-body {
+	flex: 1;
+	min-width: 0;
+}
+
+.zws-doc-title {
+	font-size: 12.2px;
+	font-weight: 500;
+	line-height: 1.38;
+	color: var(--zws-text-secondary);
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+	word-break: break-word;
+}
+
+.zws-doc-meta {
+	margin-top: 3px;
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	font-family: ui-monospace, "SF Mono", Menlo, monospace;
+	font-size: 10px;
+	color: var(--zws-text-muted);
+}
+
+.zws-pin-tag {
+	font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+	font-size: 9.5px;
+	font-weight: 600;
+	padding: 0 4px;
+	border-radius: 4px;
+	background: var(--zws-accent-soft);
+	color: var(--zws-accent);
+}
+
+.zws-doc-actions {
+	position: absolute;
+	top: 5px;
+	right: 5px;
+	display: flex;
+	align-items: center;
+	gap: 1px;
+	padding: 1px 2px;
+	border-radius: 6px;
+	background: var(--zws-card-active);
+	box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
+	opacity: 0;
+	transition: opacity 120ms ease;
+}
+
+.zws-micro-btn {
+	-moz-appearance: none;
+	appearance: none;
+	width: 20px;
+	height: 20px;
+	padding: 0;
+	border: none;
+	border-radius: 5px;
+	background: transparent;
+	color: var(--zws-text-secondary);
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	cursor: pointer;
+
+	svg {
+		width: 12px;
+		height: 12px;
+	}
+
+	&:hover {
+		background: var(--zws-card-hover);
+		color: var(--zws-text);
+	}
+
+	&.is-pinned,
+	&.is-on {
+		color: var(--zws-accent);
+	}
+
+	&.is-close:hover {
+		background: rgba(239, 68, 68, 0.12);
+		color: #dc2626;
+	}
+}
+
+// Accordion Embedded Outline inside Active Doc Card
+.zws-outline {
+	margin: 0 7px 7px 14px;
+	padding: 4px 0 2px 8px;
+	border-left: 1.5px solid var(--zws-border);
+	max-height: 260px;
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+}
+
+.zws-outline-item {
+	-moz-appearance: none;
+	appearance: none;
+	border: none;
+	background: transparent;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 3.5px 6px;
+	padding-left: calc(6px + var(--depth, 0) * 10px);
+	border-radius: 6px;
+	text-align: left;
+	font-size: 11.5px;
+	line-height: 1.35;
+	color: var(--zws-text-secondary);
+	cursor: pointer;
+	transition: background-color 100ms ease, color 100ms ease;
+
+	&:hover {
+		background: var(--zws-card-hover);
+		color: var(--zws-text);
+	}
+
+	&.is-active {
+		background: var(--zws-accent-soft);
+		color: var(--zws-accent);
+		font-weight: 600;
+
+		.zws-outline-dot {
+			background: var(--zws-accent);
+			opacity: 1;
+		}
+	}
+}
+
+.zws-outline-dot {
+	width: 4px;
+	height: 4px;
+	border-radius: 99px;
+	background: currentColor;
+	opacity: 0.32;
+	flex-shrink: 0;
+}
+
+.zws-outline-text {
+	flex: 1;
+	min-width: 0;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+// Recent Reading List
+.zws-recent-list {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+
+	&[hidden] {
+		display: none !important;
+	}
+}
+
+.zws-recent-empty {
+	padding: 8px;
+	font-size: 11px;
+	color: var(--zws-text-muted);
+}
+
+.zws-recent-item {
+	-moz-appearance: none;
+	appearance: none;
+	border: none;
+	background: transparent;
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	padding: 5px 8px;
+	border-radius: 7px;
+	text-align: left;
+	cursor: pointer;
+	color: var(--zws-text-secondary);
+	transition: background-color 110ms ease, color 110ms ease;
+
+	&:hover {
+		background: var(--zws-card-hover);
+		color: var(--zws-text);
+	}
+}
+
+.zws-recent-icon {
+	width: 13px;
+	height: 13px;
+	flex-shrink: 0;
+	opacity: 0.7;
+	display: inline-flex;
+
+	svg {
+		width: 100%;
+		height: 100%;
+	}
+
+	&.is-pdf {
+		color: #dc2626;
+	}
+	&.is-epub {
+		color: #059669;
+	}
+}
+
+.zws-recent-title {
+	flex: 1;
+	min-width: 0;
+	font-size: 11.8px;
+	line-height: 1.35;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+// Compact Footer
+.zws-footer {
+	height: 34px;
+	padding: 0 10px;
+	border-top: 1px solid var(--zws-border);
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-shrink: 0;
+}
+
+.zws-footer-btn {
+	-moz-appearance: none;
+	appearance: none;
+	border: none;
+	background: transparent;
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 4px 7px;
+	border-radius: 6px;
+	font-size: 11.5px;
+	color: var(--zws-text-secondary);
+	cursor: pointer;
+
+	svg {
+		width: 13px;
+		height: 13px;
+	}
+
+	&:hover {
+		background: var(--zws-card-hover);
+		color: var(--zws-text);
+	}
+}
+
+.zws-footer-hint {
+	font-family: ui-monospace, "SF Mono", Menlo, monospace;
+	font-size: 10px;
+	color: var(--zws-text-muted);
+}

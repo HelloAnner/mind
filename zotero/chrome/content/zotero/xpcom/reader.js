@@ -93,6 +93,7 @@ class ReaderInstance {
 		this._globalSearchToggleHandler = null;
 		this._ttsToggleHandler = null;
 		this._ttsUnsubscribe = null;
+		this._workspaceShortcutHandler = null;
 		this._pendingWriteStateTimeout = null;
 		this._pendingWriteStateFunction = null;
 		this._readAloudGuidancePanel = null;
@@ -319,6 +320,25 @@ class ReaderInstance {
 		};
 		this._iframeWindow.addEventListener('zotero-mind-tts-toggle', this._ttsToggleHandler);
 
+		if (this._workspaceShortcutHandler) {
+			this._iframeWindow.removeEventListener('zotero-workspace-shortcut', this._workspaceShortcutHandler);
+		}
+		this._workspaceShortcutHandler = (event) => {
+			let detail = event.detail?.wrappedJSObject || event.detail || {};
+			let ws = this._window?.ZoteroWorkspaceSidebar;
+			if (!ws) return;
+			if (detail.action === 'toggle-sidebar') {
+				ws.toggleSidebar();
+			}
+			else if (detail.action === 'library') {
+				ws.selectLibrary();
+			}
+			else if (detail.action === 'select-index' && typeof detail.index === 'number') {
+				ws.selectReadingIndex(detail.index);
+			}
+		};
+		this._iframeWindow.addEventListener('zotero-workspace-shortcut', this._workspaceShortcutHandler);
+
 		this._blockingObserver = new BlockingObserver({
 			shouldBlock(uri) {
 				return uri.scheme === 'http' || uri.scheme === 'https';
@@ -498,6 +518,10 @@ class ReaderInstance {
 						await this._handleDisplayedPageChange();
 					}
 				}
+				try {
+					this._window?.dispatchEvent(new this._window.CustomEvent('zotero-workspace-reader-update'));
+				}
+				catch {}
 			},
 			onChangeActiveView: async () => {
 				// Switching views can change the displayed page without changing either
@@ -916,6 +940,13 @@ class ReaderInstance {
 			}
 			catch {}
 			this._ttsUnsubscribe = null;
+		}
+		if (this._workspaceShortcutHandler && this._iframeWindow) {
+			try {
+				this._iframeWindow.removeEventListener('zotero-workspace-shortcut', this._workspaceShortcutHandler);
+			}
+			catch {}
+			this._workspaceShortcutHandler = null;
 		}
 		if (this._iframe) {
 			this._iframe.removeEventListener('contextmenu', this._handleReaderTextboxContextMenuOpen);
@@ -2940,7 +2971,8 @@ class Reader {
 		let win = Zotero.getMainWindow();
 		if (win) {
 			let state = win.Zotero_Tabs.getSidebarState('reader');
-			this._sidebarOpen = state.open;
+			// Default Reader's built-in left sidebar closed since active outline lives in WorkspaceSidebar
+			this._sidebarOpen = false;
 			if (state.width) {
 				this._sidebarWidth = parseInt(state.width);
 			}

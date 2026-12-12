@@ -621,6 +621,10 @@ var Zotero_Tabs = new function () {
 		if (panel.visible) {
 			panel.refreshList();
 		}
+		try {
+			window.dispatchEvent(new CustomEvent('zotero-tabs-updated'));
+		}
+		catch (_) {}
 	};
 
 	this.updateSidebarLayout = ({ width } = {}) => {

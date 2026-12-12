@@ -89,6 +89,7 @@
 		Services.scriptloader.loadSubScript("chrome://zotero/content/menuAccessKey.js", this);
 		Services.scriptloader.loadSubScript("chrome://zotero/content/containers/tagSelectorContainer.js", this);
 		Services.scriptloader.loadSubScript("chrome://zotero/content/globalSearch.js", this);
+		Services.scriptloader.loadSubScript("chrome://zotero/content/workspaceSidebar.js", this);
 	</script>
 	
 	<commandset id="mainCommandSet">
@@ -1094,6 +1095,8 @@
 	</popupset>
 	
 	<hbox flex="1" id="browser">
+		<html:aside id="zotero-workspace-sidebar" class="zws-sidebar"/>
+		<html:div id="zotero-workspace-resizer" class="zws-resizer"/>
 		<vbox id="appcontent" flex="1">
 			<vbox id="zotero-banners">
 				<vbox id="post-upgrade-container" class="banner-container" collapsed="true" role="status">
@@ -1261,5 +1264,6 @@
 			</stack>
 		</vbox>
 	</hbox>
+	<html:button id="zotero-workspace-expand-btn" type="button" title="展开工作区侧边栏 (⌘\)" hidden="hidden"/>
 	<html:div id="zotero-global-search-root" class="zgs-root" hidden="hidden"/>
 </window>
