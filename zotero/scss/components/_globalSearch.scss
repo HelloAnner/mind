@@ -139,6 +139,10 @@ notes-context search-textbox {
 		display: none !important;
 	}
 
+	&.is-open {
+		display: flex !important;
+	}
+
 	@media (prefers-color-scheme: dark) {
 		--zgs-surface: rgba(24, 25, 29, 0.96);
 		--zgs-surface-subtle: #1e2025;

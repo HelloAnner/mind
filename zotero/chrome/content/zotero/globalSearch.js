@@ -4,6 +4,8 @@
 /**
  * ZoteroGlobalSearch — Modern Cmd+K Command Palette for Mind (Zotero Custom Build)
  *
+ * Pure DOM (createElementNS) rendering — zero innerHTML (immune to Gecko chrome sanitizer).
+ *
  * Unified global search across:
  *   - Documents / Items (metadata + PDF/EPUB cached fulltext snippets)
  *   - Annotations (highlights, area boxes, sticky notes, underlines, comments, tags)
@@ -12,7 +14,10 @@
  *
  * Opens documents directly in Reader, jumps directly to annotations, or reveals in Library.
  */
-window.ZoteroGlobalSearch = (function () {
+var ZoteroGlobalSearch = window.ZoteroGlobalSearch = (function () {
+	const HTML_NS = 'http://www.w3.org/1999/xhtml';
+	const SVG_NS = 'http://www.w3.org/2000/svg';
+
 	const CATEGORIES = [
 		{ id: 'all', label: '全部' },
 		{ id: 'doc', label: '文档' },
@@ -48,19 +53,101 @@ window.ZoteroGlobalSearch = (function () {
 		manuscript: '手稿',
 	};
 
-	const SVG = {
-		search: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="9" r="6.2"/><path d="M13.6 13.6L17.5 17.5"/></svg>`,
-		clear: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>`,
-		pdf: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 2.5h6l4 4v11a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-14a1 1 0 0 1 1-1z"/><path d="M11.5 2.5v4h4"/><path d="M7.2 12.2h5.6M7.2 14.8h3.6"/></svg>`,
-		epub: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3.5A1.5 1.5 0 0 1 5.5 2H16v15H5.5A1.5 1.5 0 0 0 4 18.5v-15z"/><path d="M4 15.5A1.5 1.5 0 0 1 5.5 14H16"/></svg>`,
-		doc: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2.5" width="12" height="15" rx="1.6"/><path d="M7 7h6M7 10.2h6M7 13.4h4"/></svg>`,
-		ann: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14.5l9.5-9.5 2.8 2.8-9.5 9.5L3.5 18l.5-3.5z"/><path d="M11.8 6.7l2.8 2.8"/></svg>`,
-		area: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="13" height="11" rx="1.5" stroke-dasharray="2.5 2"/></svg>`,
-		note: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 3h11a1.5 1.5 0 0 1 1.5 1.5v8.2l-4.3 4.3H4.5A1.5 1.5 0 0 1 3 15.5v-11A1.5 1.5 0 0 1 4.5 3z"/><path d="M12.5 17v-4a.5.5 0 0 1 .5-.5h4"/></svg>`,
-		folder: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h4.2l1.6 1.8H16A1.5 1.5 0 0 1 17.5 7.3v7.2A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5v-9z"/></svg>`,
-		open: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5H3.5v9h9V10"/><path d="M8.5 7.5L13 3m0 0H9.5M13 3v3.5"/></svg>`,
-		locate: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="4.5"/><circle cx="8" cy="8" r="1.4" fill="currentColor"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2"/></svg>`,
-		spark: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v2.2M8 11.8V14M2 8h2.2M11.8 8H14M4 4l1.5 1.5M10.5 10.5L12 12M12 4l-1.5 1.5M5.5 10.5L4 12"/></svg>`,
+	const SVG_SPECS = {
+		search: {
+			viewBox: '0 0 20 20',
+			strokeWidth: '1.8',
+			shapes: [
+				['circle', { cx: '9', cy: '9', r: '6.2' }],
+				['path', { d: 'M13.6 13.6L17.5 17.5' }],
+			],
+		},
+		clear: {
+			viewBox: '0 0 16 16',
+			strokeWidth: '1.8',
+			shapes: [
+				['path', { d: 'M4.5 4.5l7 7M11.5 4.5l-7 7' }],
+			],
+		},
+		pdf: {
+			viewBox: '0 0 20 20',
+			strokeWidth: '1.6',
+			shapes: [
+				['path', { d: 'M5.5 2.5h6l4 4v11a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-14a1 1 0 0 1 1-1z' }],
+				['path', { d: 'M11.5 2.5v4h4' }],
+				['path', { d: 'M7.2 12.2h5.6M7.2 14.8h3.6' }],
+			],
+		},
+		epub: {
+			viewBox: '0 0 20 20',
+			strokeWidth: '1.6',
+			shapes: [
+				['path', { d: 'M4 3.5A1.5 1.5 0 0 1 5.5 2H16v15H5.5A1.5 1.5 0 0 0 4 18.5v-15z' }],
+				['path', { d: 'M4 15.5A1.5 1.5 0 0 1 5.5 14H16' }],
+			],
+		},
+		doc: {
+			viewBox: '0 0 20 20',
+			strokeWidth: '1.6',
+			shapes: [
+				['rect', { x: '4', y: '2.5', width: '12', height: '15', rx: '1.6' }],
+				['path', { d: 'M7 7h6M7 10.2h6M7 13.4h4' }],
+			],
+		},
+		ann: {
+			viewBox: '0 0 20 20',
+			strokeWidth: '1.6',
+			shapes: [
+				['path', { d: 'M4 14.5l9.5-9.5 2.8 2.8-9.5 9.5L3.5 18l.5-3.5z' }],
+				['path', { d: 'M11.8 6.7l2.8 2.8' }],
+			],
+		},
+		area: {
+			viewBox: '0 0 20 20',
+			strokeWidth: '1.6',
+			shapes: [
+				['rect', { x: '3.5', y: '4.5', width: '13', height: '11', rx: '1.5', 'stroke-dasharray': '2.5 2' }],
+			],
+		},
+		note: {
+			viewBox: '0 0 20 20',
+			strokeWidth: '1.6',
+			shapes: [
+				['path', { d: 'M4.5 3h11a1.5 1.5 0 0 1 1.5 1.5v8.2l-4.3 4.3H4.5A1.5 1.5 0 0 1 3 15.5v-11A1.5 1.5 0 0 1 4.5 3z' }],
+				['path', { d: 'M12.5 17v-4a.5.5 0 0 1 .5-.5h4' }],
+			],
+		},
+		folder: {
+			viewBox: '0 0 20 20',
+			strokeWidth: '1.6',
+			shapes: [
+				['path', { d: 'M2.5 5.5A1.5 1.5 0 0 1 4 4h4.2l1.6 1.8H16A1.5 1.5 0 0 1 17.5 7.3v7.2A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5v-9z' }],
+			],
+		},
+		open: {
+			viewBox: '0 0 16 16',
+			strokeWidth: '1.6',
+			shapes: [
+				['path', { d: 'M6 3.5H3.5v9h9V10' }],
+				['path', { d: 'M8.5 7.5L13 3m0 0H9.5M13 3v3.5' }],
+			],
+		},
+		locate: {
+			viewBox: '0 0 16 16',
+			strokeWidth: '1.6',
+			shapes: [
+				['circle', { cx: '8', cy: '8', r: '4.5' }],
+				['circle', { cx: '8', cy: '8', r: '1.4', fill: 'currentColor' }],
+				['path', { d: 'M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2' }],
+			],
+		},
+		spark: {
+			viewBox: '0 0 16 16',
+			strokeWidth: '1.5',
+			shapes: [
+				['path', { d: 'M8 2v2.2M8 11.8V14M2 8h2.2M11.8 8H14M4 4l1.5 1.5M10.5 10.5L12 12M12 4l-1.5 1.5M5.5 10.5L4 12' }],
+			],
+		},
 	};
 
 	let _isOpen = false;
@@ -84,13 +171,109 @@ window.ZoteroGlobalSearch = (function () {
 	let _lastToggleAt = 0;
 	let _previousFocus = null;
 
-	function escapeHtml(str) {
-		return String(str ?? '')
-			.replace(/&/g, '&amp;')
-			.replace(/</g, '&lt;')
-			.replace(/>/g, '&gt;')
-			.replace(/"/g, '&quot;');
+	// ---- Pure DOM Builders (zero innerHTML) ----
+
+	function h(tag, attrs = null, ...children) {
+		let node = document.createElementNS(HTML_NS, tag);
+		if (attrs) {
+			for (let [k, v] of Object.entries(attrs)) {
+				if (v === null || v === undefined || v === false) continue;
+				if (k === 'className') {
+					node.className = v;
+				}
+				else if (k === 'style' && typeof v === 'object') {
+					for (let [sk, sv] of Object.entries(v)) {
+						if (sk.startsWith('--')) node.style.setProperty(sk, sv);
+						else node.style[sk] = sv;
+					}
+				}
+				else if (k === 'dataset' && typeof v === 'object') {
+					for (let [dk, dv] of Object.entries(v)) {
+						node.dataset[dk] = String(dv);
+					}
+				}
+				else if (v === true) {
+					node.setAttribute(k, k);
+				}
+				else {
+					node.setAttribute(k, String(v));
+				}
+			}
+		}
+		for (let child of children) {
+			if (child === null || child === undefined || child === false) continue;
+			if (Array.isArray(child)) {
+				for (let sub of child) {
+					if (sub !== null && sub !== undefined && sub !== false) {
+						node.appendChild(typeof sub === 'string' || typeof sub === 'number'
+							? document.createTextNode(String(sub))
+							: sub);
+					}
+				}
+			}
+			else if (typeof child === 'string' || typeof child === 'number') {
+				node.appendChild(document.createTextNode(String(child)));
+			}
+			else {
+				node.appendChild(child);
+			}
+		}
+		return node;
 	}
+
+	function createSvgIcon(name) {
+		let spec = SVG_SPECS[name] || SVG_SPECS.doc;
+		let svg = document.createElementNS(SVG_NS, 'svg');
+		svg.setAttribute('viewBox', spec.viewBox);
+		svg.setAttribute('fill', 'none');
+		svg.setAttribute('stroke', 'currentColor');
+		svg.setAttribute('stroke-width', spec.strokeWidth);
+		svg.setAttribute('stroke-linecap', 'round');
+		svg.setAttribute('stroke-linejoin', 'round');
+		for (let [shapeTag, attrs] of spec.shapes) {
+			let shape = document.createElementNS(SVG_NS, shapeTag);
+			for (let [k, v] of Object.entries(attrs)) {
+				shape.setAttribute(k, v);
+			}
+			svg.appendChild(shape);
+		}
+		return svg;
+	}
+
+	function createHighlightedFragment(text, terms) {
+		let frag = document.createDocumentFragment();
+		let str = String(text ?? '');
+		if (!str) return frag;
+		if (!terms || !terms.length) {
+			frag.appendChild(document.createTextNode(str));
+			return frag;
+		}
+		let escapedTerms = terms
+			.filter(t => t.length >= 1)
+			.sort((a, b) => b.length - a.length)
+			.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+		if (!escapedTerms.length) {
+			frag.appendChild(document.createTextNode(str));
+			return frag;
+		}
+		let re = new RegExp(`(${escapedTerms.join('|')})`, 'gi');
+		let lastIndex = 0;
+		let match;
+		while ((match = re.exec(str)) !== null) {
+			if (match.index > lastIndex) {
+				frag.appendChild(document.createTextNode(str.slice(lastIndex, match.index)));
+			}
+			frag.appendChild(h('mark', { className: 'zgs-mark' }, match[0]));
+			lastIndex = re.lastIndex;
+			if (match[0].length === 0) re.lastIndex++;
+		}
+		if (lastIndex < str.length) {
+			frag.appendChild(document.createTextNode(str.slice(lastIndex)));
+		}
+		return frag;
+	}
+
+	// ---- Text & Metadata Helpers ----
 
 	function htmlToPlainText(html) {
 		if (!html) return '';
@@ -115,18 +298,6 @@ window.ZoteroGlobalSearch = (function () {
 
 	function tokenizeQuery(q) {
 		return String(q || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
-	}
-
-	function highlightText(text, terms) {
-		let safe = escapeHtml(text || '');
-		if (!safe || !terms || !terms.length) return safe;
-		let escapedTerms = terms
-			.filter(t => t.length >= 1)
-			.sort((a, b) => b.length - a.length)
-			.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-		if (!escapedTerms.length) return safe;
-		let re = new RegExp(`(${escapedTerms.join('|')})`, 'gi');
-		return safe.replace(re, '<mark class="zgs-mark">$1</mark>');
 	}
 
 	function extractSnippet(text, terms, radius = 90) {
@@ -333,82 +504,6 @@ window.ZoteroGlobalSearch = (function () {
 		}
 	}
 
-	async function loadDefaultLaunchpad(generation) {
-		let libraryID = getUserLibraryID();
-		let { list: colList, pathByID } = buildCollectionMap(libraryID);
-		let openReaderMap = getOpenReaderMap();
-
-		// 1. Open reader docs + recently modified docs
-		let allItems = await Zotero.Items.getAll(libraryID, true, false, false);
-		if (generation !== _searchGeneration) return null;
-
-		let docs = [];
-		let seenDocIDs = new Set();
-
-		// Open readers first
-		for (let info of new Map([...openReaderMap.values()].map(v => [v.attachmentID, v])).values()) {
-			let att = Zotero.Items.get(info.attachmentID);
-			if (!att || att.deleted) continue;
-			let target = att.parentItem && !att.parentItem.deleted ? att.parentItem : att;
-			if (seenDocIDs.has(target.id)) continue;
-			seenDocIDs.add(target.id);
-			docs.push(buildDocResult(target, {
-				pathByID,
-				openReaderMap,
-				matchReason: info.active ? '正在阅读' : '已打开标签',
-				score: info.active ? 2000 : 1500,
-			}));
-		}
-
-		let recentCandidates = allItems.filter(it => {
-			if (!it || it.deleted || it.isAnnotation() || it.isNote()) return false;
-			if (it.isAttachment() && it.parentItemID) return false;
-			return !seenDocIDs.has(it.id);
-		});
-		recentCandidates.sort((a, b) => (b.dateModified || '').localeCompare(a.dateModified || ''));
-
-		for (let it of recentCandidates.slice(0, 14)) {
-			docs.push(buildDocResult(it, {
-				pathByID,
-				openReaderMap,
-				matchReason: '最近更新',
-				score: 500,
-			}));
-		}
-
-		// 2. Recent annotations
-		let recentAnns = allItems
-			.filter(it => it && !it.deleted && it.isAnnotation() && (it.annotationText || it.annotationComment))
-			.sort((a, b) => (b.dateModified || '').localeCompare(a.dateModified || ''))
-			.slice(0, 8)
-			.map(ann => buildAnnotationResult(ann, [], 100));
-
-		// 3. Recent notes
-		let recentNotes = allItems
-			.filter(it => it && !it.deleted && it.isNote())
-			.sort((a, b) => (b.dateModified || '').localeCompare(a.dateModified || ''))
-			.slice(0, 8)
-			.map(note => buildNoteResult(note, [], 100));
-
-		// 4. Top collections
-		let topCols = colList
-			.slice()
-			.sort((a, b) => b.itemCount - a.itemCount || a.path.localeCompare(b.path))
-			.slice(0, 12)
-			.map(c => ({
-				kind: 'col',
-				id: c.id,
-				key: c.key,
-				name: c.name,
-				path: c.path,
-				itemCount: c.itemCount,
-				subcollections: c.subcollections,
-				score: c.itemCount,
-			}));
-
-		return { doc: docs, ann: recentAnns, note: recentNotes, col: topCols };
-	}
-
 	function buildAnnotationResult(ann, terms, score) {
 		let att = ann.parentItem || null;
 		let parentDoc = att?.parentItem && !att.parentItem.deleted ? att.parentItem : att;
@@ -472,10 +567,9 @@ window.ZoteroGlobalSearch = (function () {
 	}
 
 	function scoreFields(terms, weightedFields) {
-		// All terms must appear across combined haystack
 		let combined = weightedFields.map(f => f.text).join(' ').toLowerCase();
 		for (let t of terms) {
-			if (!combined.includes(t)) return 0;
+			if (!combined.includes(t)) return null;
 		}
 		let score = 0;
 		let matchedReason = '';
@@ -502,6 +596,77 @@ window.ZoteroGlobalSearch = (function () {
 		return { score, matchedReason };
 	}
 
+	async function loadDefaultLaunchpad(generation) {
+		let libraryID = getUserLibraryID();
+		let { list: colList, pathByID } = buildCollectionMap(libraryID);
+		let openReaderMap = getOpenReaderMap();
+
+		let allItems = await Zotero.Items.getAll(libraryID, true, false, false);
+		if (generation !== _searchGeneration) return null;
+
+		let docs = [];
+		let seenDocIDs = new Set();
+
+		for (let info of new Map([...openReaderMap.values()].map(v => [v.attachmentID, v])).values()) {
+			let att = Zotero.Items.get(info.attachmentID);
+			if (!att || att.deleted) continue;
+			let target = att.parentItem && !att.parentItem.deleted ? att.parentItem : att;
+			if (seenDocIDs.has(target.id)) continue;
+			seenDocIDs.add(target.id);
+			docs.push(buildDocResult(target, {
+				pathByID,
+				openReaderMap,
+				matchReason: info.active ? '正在阅读' : '已打开标签',
+				score: info.active ? 2000 : 1500,
+			}));
+		}
+
+		let recentCandidates = allItems.filter(it => {
+			if (!it || it.deleted || it.isAnnotation() || it.isNote()) return false;
+			if (it.isAttachment() && it.parentItemID) return false;
+			return !seenDocIDs.has(it.id);
+		});
+		recentCandidates.sort((a, b) => (b.dateModified || '').localeCompare(a.dateModified || ''));
+
+		for (let it of recentCandidates.slice(0, 14)) {
+			docs.push(buildDocResult(it, {
+				pathByID,
+				openReaderMap,
+				matchReason: '最近更新',
+				score: 500,
+			}));
+		}
+
+		let recentAnns = allItems
+			.filter(it => it && !it.deleted && it.isAnnotation() && (it.annotationText || it.annotationComment))
+			.sort((a, b) => (b.dateModified || '').localeCompare(a.dateModified || ''))
+			.slice(0, 8)
+			.map(ann => buildAnnotationResult(ann, [], 100));
+
+		let recentNotes = allItems
+			.filter(it => it && !it.deleted && it.isNote())
+			.sort((a, b) => (b.dateModified || '').localeCompare(a.dateModified || ''))
+			.slice(0, 8)
+			.map(note => buildNoteResult(note, [], 100));
+
+		let topCols = colList
+			.slice()
+			.sort((a, b) => b.itemCount - a.itemCount || a.path.localeCompare(b.path))
+			.slice(0, 12)
+			.map(c => ({
+				kind: 'col',
+				id: c.id,
+				key: c.key,
+				name: c.name,
+				path: c.path,
+				itemCount: c.itemCount,
+				subcollections: c.subcollections,
+				score: c.itemCount,
+			}));
+
+		return { doc: docs, ann: recentAnns, note: recentNotes, col: topCols };
+	}
+
 	async function executeGlobalSearch(query, generation) {
 		let terms = tokenizeQuery(query);
 		if (!terms.length) {
@@ -512,7 +677,6 @@ window.ZoteroGlobalSearch = (function () {
 		let { list: colList, pathByID } = buildCollectionMap(libraryID);
 		let openReaderMap = getOpenReaderMap();
 
-		// 1. Collections search (instant)
 		let colResults = [];
 		for (let c of colList) {
 			let res = scoreFields(terms, [
@@ -535,7 +699,6 @@ window.ZoteroGlobalSearch = (function () {
 		colResults.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
 		colResults = colResults.slice(0, 15);
 
-		// 2. Load all library items from Zotero memory cache
 		let allItems = await Zotero.Items.getAll(libraryID, true, false, false);
 		if (generation !== _searchGeneration) return null;
 
@@ -582,7 +745,6 @@ window.ZoteroGlobalSearch = (function () {
 				continue;
 			}
 
-			// Skip child attachments (they roll up into their parent regular item)
 			if (item.isAttachment() && item.parentItemID) continue;
 
 			let title = item.getField('title') || '';
@@ -614,7 +776,7 @@ window.ZoteroGlobalSearch = (function () {
 			}
 		}
 
-		// 3. Fulltext search via Zotero.Search (matches PDF/EPUB cached body text!)
+		// Fulltext search across cached PDF/EPUB bodies
 		if (query.trim().length >= 2) {
 			try {
 				let s = new Zotero.Search({ libraryID });
@@ -721,6 +883,8 @@ window.ZoteroGlobalSearch = (function () {
 		return _visibleItems.filter(it => !it._section);
 	}
 
+	// ---- Rendering (100% DOM APIs) ----
+
 	function renderTabs() {
 		let total = _allResults.doc.length + _allResults.ann.length + _allResults.note.length + _allResults.col.length;
 		let counts = {
@@ -730,22 +894,33 @@ window.ZoteroGlobalSearch = (function () {
 			note: _allResults.note.length,
 			col: _allResults.col.length,
 		};
-		_tabsEl.innerHTML = CATEGORIES.map(cat => {
-			let active = cat.id === _activeCategory ? ' is-active' : '';
-			return `<button type="button" class="zgs-tab${active}" data-cat="${cat.id}">
-				<span>${cat.label}</span>
-				<span class="zgs-tab-count">${counts[cat.id]}</span>
-			</button>`;
-		}).join('');
+		let frag = document.createDocumentFragment();
+		for (let cat of CATEGORIES) {
+			let btn = h('button', {
+				type: 'button',
+				className: `zgs-tab${cat.id === _activeCategory ? ' is-active' : ''}`,
+				dataset: { cat: cat.id },
+			},
+				h('span', null, cat.label),
+				h('span', { className: 'zgs-tab-count' }, counts[cat.id])
+			);
+			frag.appendChild(btn);
+		}
+		_tabsEl.replaceChildren(frag);
 	}
 
-	function renderRow(item, idx, terms) {
-		let selected = idx === _selectedIndex ? ' is-selected' : '';
+	function buildRowNode(item, idx, terms) {
+		let isSel = idx === _selectedIndex;
+		let baseAttrs = {
+			className: `zgs-item${isSel ? ' is-selected' : ''}`,
+			dataset: { index: idx },
+			role: 'option',
+			'aria-selected': String(isSel),
+		};
 
 		if (item.kind === 'doc') {
-			let iconSvg = item.format === 'PDF' ? SVG.pdf : (item.format === 'EPUB' ? SVG.epub : SVG.doc);
+			let iconName = item.format === 'PDF' ? 'pdf' : (item.format === 'EPUB' ? 'epub' : 'doc');
 			let badgeClass = item.format === 'PDF' ? 'is-pdf' : (item.format === 'EPUB' ? 'is-epub' : 'is-doc');
-			let liveDot = item.readerInfo ? `<span class="zgs-live-dot" title="已打开"></span>` : '';
 			let subParts = [];
 			if (item.readerInfo?.currentPage) {
 				subParts.push(`第 ${item.readerInfo.currentPage}/${item.readerInfo.pagesCount || '?'} 页`);
@@ -757,264 +932,292 @@ window.ZoteroGlobalSearch = (function () {
 			else if (item.creators.length) subParts.push(item.creators.slice(0, 2).join(', '));
 			if (item.annotationCount > 0) subParts.push(`${item.annotationCount} 标注`);
 
-			let snippetHtml = (_query.trim() && item.snippet)
-				? `<div class="zgs-item-snippet">${highlightText(item.snippet, terms)}</div>`
-				: '';
-
-			return `<div class="zgs-item${selected}" data-index="${idx}" role="option" aria-selected="${idx === _selectedIndex}">
-				<div class="zgs-item-icon ${badgeClass}">${iconSvg}</div>
-				<div class="zgs-item-main">
-					<div class="zgs-item-title-row">
-						${liveDot}
-						<span class="zgs-item-title">${highlightText(item.title, terms)}</span>
-						<span class="zgs-pill ${badgeClass}">${escapeHtml(item.format)}</span>
-					</div>
-					<div class="zgs-item-meta">${escapeHtml(subParts.join(' · ') || item.date || '我的文库')}</div>
-					${snippetHtml}
-				</div>
-			</div>`;
+			return h('div', baseAttrs,
+				h('div', { className: `zgs-item-icon ${badgeClass}` }, createSvgIcon(iconName)),
+				h('div', { className: 'zgs-item-main' },
+					h('div', { className: 'zgs-item-title-row' },
+						item.readerInfo ? h('span', { className: 'zgs-live-dot', title: '已打开' }) : null,
+						h('span', { className: 'zgs-item-title' }, createHighlightedFragment(item.title, terms)),
+						h('span', { className: `zgs-pill ${badgeClass}` }, item.format)
+					),
+					h('div', { className: 'zgs-item-meta' }, subParts.join(' · ') || item.date || '我的文库'),
+					(_query.trim() && item.snippet)
+						? h('div', { className: 'zgs-item-snippet' }, createHighlightedFragment(item.snippet, terms))
+						: null
+				)
+			);
 		}
 
 		if (item.kind === 'ann') {
-			let iconSvg = item.annType === 'image' ? SVG.area : SVG.ann;
 			let subParts = [item.annTypeLabel];
 			if (item.pageLabel) subParts.push(`p.${item.pageLabel}`);
 			subParts.push(item.docTitle);
-			return `<div class="zgs-item${selected}" data-index="${idx}" role="option" aria-selected="${idx === _selectedIndex}">
-				<div class="zgs-item-icon is-ann" style="--ann-color: ${escapeHtml(item.color)}">${iconSvg}</div>
-				<div class="zgs-item-main">
-					<div class="zgs-item-title-row">
-						<span class="zgs-ann-swatch" style="background: ${escapeHtml(item.color)}"></span>
-						<span class="zgs-item-title">${highlightText(item.snippet || item.text || item.comment || item.annTypeLabel, terms)}</span>
-					</div>
-					<div class="zgs-item-meta">${escapeHtml(subParts.join(' · '))}</div>
-				</div>
-			</div>`;
+			return h('div', baseAttrs,
+				h('div', { className: 'zgs-item-icon is-ann', style: { '--ann-color': item.color } },
+					createSvgIcon(item.annType === 'image' ? 'area' : 'ann')
+				),
+				h('div', { className: 'zgs-item-main' },
+					h('div', { className: 'zgs-item-title-row' },
+						h('span', { className: 'zgs-ann-swatch', style: { background: item.color } }),
+						h('span', { className: 'zgs-item-title' },
+							createHighlightedFragment(item.snippet || item.text || item.comment || item.annTypeLabel, terms)
+						)
+					),
+					h('div', { className: 'zgs-item-meta' }, subParts.join(' · '))
+				)
+			);
 		}
 
 		if (item.kind === 'note') {
 			let sub = item.parentTitle ? `附属于：${item.parentTitle}` : '独立笔记';
-			let snippetHtml = item.snippet
-				? `<div class="zgs-item-snippet">${highlightText(item.snippet, terms)}</div>`
-				: '';
-			return `<div class="zgs-item${selected}" data-index="${idx}" role="option" aria-selected="${idx === _selectedIndex}">
-				<div class="zgs-item-icon is-note">${SVG.note}</div>
-				<div class="zgs-item-main">
-					<div class="zgs-item-title-row">
-						<span class="zgs-item-title">${highlightText(item.title, terms)}</span>
-						<span class="zgs-pill is-note">笔记</span>
-					</div>
-					<div class="zgs-item-meta">${escapeHtml(sub)}</div>
-					${snippetHtml}
-				</div>
-			</div>`;
+			return h('div', baseAttrs,
+				h('div', { className: 'zgs-item-icon is-note' }, createSvgIcon('note')),
+				h('div', { className: 'zgs-item-main' },
+					h('div', { className: 'zgs-item-title-row' },
+						h('span', { className: 'zgs-item-title' }, createHighlightedFragment(item.title, terms)),
+						h('span', { className: 'zgs-pill is-note' }, '笔记')
+					),
+					h('div', { className: 'zgs-item-meta' }, sub),
+					item.snippet
+						? h('div', { className: 'zgs-item-snippet' }, createHighlightedFragment(item.snippet, terms))
+						: null
+				)
+			);
 		}
 
 		// Collection
-		return `<div class="zgs-item${selected}" data-index="${idx}" role="option" aria-selected="${idx === _selectedIndex}">
-			<div class="zgs-item-icon is-col">${SVG.folder}</div>
-			<div class="zgs-item-main">
-				<div class="zgs-item-title-row">
-					<span class="zgs-item-title">${highlightText(item.name, terms)}</span>
-					<span class="zgs-pill is-col">${item.itemCount} 项</span>
-				</div>
-				<div class="zgs-item-meta">${highlightText(item.path, terms)}</div>
-			</div>
-		</div>`;
+		return h('div', baseAttrs,
+			h('div', { className: 'zgs-item-icon is-col' }, createSvgIcon('folder')),
+			h('div', { className: 'zgs-item-main' },
+				h('div', { className: 'zgs-item-title-row' },
+					h('span', { className: 'zgs-item-title' }, createHighlightedFragment(item.name, terms)),
+					h('span', { className: 'zgs-pill is-col' }, `${item.itemCount} 项`)
+				),
+				h('div', { className: 'zgs-item-meta' }, createHighlightedFragment(item.path, terms))
+			)
+		);
 	}
 
 	function renderPreview(item, terms) {
 		if (!item) {
-			_previewEl.innerHTML = `<div class="zgs-preview-empty">
-				<div class="zgs-preview-empty-icon">${SVG.spark}</div>
-				<div class="zgs-preview-empty-title">全局即时检索</div>
-				<div class="zgs-preview-empty-desc">输入标题、正文关键词、高亮摘录、批注或分类名称，按 ↵ 直接打开阅读。</div>
-			</div>`;
+			_previewEl.replaceChildren(
+				h('div', { className: 'zgs-preview-empty' },
+					h('div', { className: 'zgs-preview-empty-icon' }, createSvgIcon('spark')),
+					h('div', { className: 'zgs-preview-empty-title' }, '全局即时检索'),
+					h('div', { className: 'zgs-preview-empty-desc' }, '输入标题、正文关键词、高亮摘录、批注或分类名称，按 ↵ 直接打开阅读。')
+				)
+			);
 			return;
 		}
 
 		if (item.kind === 'doc') {
 			let badgeClass = item.format === 'PDF' ? 'is-pdf' : (item.format === 'EPUB' ? 'is-epub' : 'is-doc');
-			let iconSvg = item.format === 'PDF' ? SVG.pdf : (item.format === 'EPUB' ? SVG.epub : SVG.doc);
+			let iconName = item.format === 'PDF' ? 'pdf' : (item.format === 'EPUB' ? 'epub' : 'doc');
 			let primaryLabel = item.canRead
 				? (item.readerInfo ? '切换到阅读标签' : '直接打开阅读')
 				: '在文库中打开';
 
-			let metaChips = [];
-			metaChips.push(`<span class="zgs-badge ${badgeClass}">${escapeHtml(item.format)}</span>`);
+			let badges = [h('span', { className: `zgs-badge ${badgeClass}` }, item.format)];
 			if (item.readerInfo) {
 				let pg = item.readerInfo.currentPage ? ` · 第 ${item.readerInfo.currentPage} 页` : '';
-				metaChips.push(`<span class="zgs-badge is-live">正在阅读${escapeHtml(pg)}</span>`);
+				badges.push(h('span', { className: 'zgs-badge is-live' }, `正在阅读${pg}`));
 			}
-			if (item.date) metaChips.push(`<span class="zgs-badge">${escapeHtml(item.date)}</span>`);
-			if (item.annotationCount > 0) metaChips.push(`<span class="zgs-badge">${item.annotationCount} 条标注</span>`);
-			if (item.noteCount > 0) metaChips.push(`<span class="zgs-badge">${item.noteCount} 篇笔记</span>`);
+			if (item.date) badges.push(h('span', { className: 'zgs-badge' }, item.date));
+			if (item.annotationCount > 0) badges.push(h('span', { className: 'zgs-badge' }, `${item.annotationCount} 条标注`));
+			if (item.noteCount > 0) badges.push(h('span', { className: 'zgs-badge' }, `${item.noteCount} 篇笔记`));
 
-			let colsHtml = item.collections.length
-				? `<div class="zgs-preview-section">
-					<div class="zgs-preview-label">所属分类</div>
-					<div class="zgs-chips">${item.collections.map(c => `<span class="zgs-chip is-col">${escapeHtml(c)}</span>`).join('')}</div>
-				</div>`
-				: '';
-
-			let tagsHtml = item.tags.length
-				? `<div class="zgs-preview-section">
-					<div class="zgs-preview-label">标签</div>
-					<div class="zgs-chips">${item.tags.slice(0, 10).map(t => `<span class="zgs-chip"># ${escapeHtml(t)}</span>`).join('')}</div>
-				</div>`
-				: '';
-
+			let sections = [];
 			let excerptSource = item.snippet || item.abstractNote;
-			let excerptLabel = item.matchReason === '正文全文命中' ? '全文命中片段' : '内容摘要';
-			let excerptHtml = excerptSource
-				? `<div class="zgs-preview-section">
-					<div class="zgs-preview-label">${escapeHtml(excerptLabel)}</div>
-					<div class="zgs-preview-excerpt">${highlightText(excerptSource.slice(0, 420), terms)}</div>
-				</div>`
-				: '';
+			if (excerptSource) {
+				let excerptLabel = item.matchReason === '正文全文命中' ? '全文命中片段' : '内容摘要';
+				sections.push(
+					h('div', { className: 'zgs-preview-section' },
+						h('div', { className: 'zgs-preview-label' }, excerptLabel),
+						h('div', { className: 'zgs-preview-excerpt' }, createHighlightedFragment(excerptSource.slice(0, 420), terms))
+					)
+				);
+			}
+			if (item.collections.length) {
+				sections.push(
+					h('div', { className: 'zgs-preview-section' },
+						h('div', { className: 'zgs-preview-label' }, '所属分类'),
+						h('div', { className: 'zgs-chips' }, item.collections.map(c => h('span', { className: 'zgs-chip is-col' }, c)))
+					)
+				);
+			}
+			if (item.tags.length) {
+				sections.push(
+					h('div', { className: 'zgs-preview-section' },
+						h('div', { className: 'zgs-preview-label' }, '标签'),
+						h('div', { className: 'zgs-chips' }, item.tags.slice(0, 10).map(t => h('span', { className: 'zgs-chip' }, `# ${t}`)))
+					)
+				);
+			}
 
-			let creatorsHtml = item.creators.length
-				? `<div class="zgs-preview-authors">${highlightText(item.creators.join(' · '), terms)}</div>`
-				: '';
-
-			_previewEl.innerHTML = `<div class="zgs-preview-card">
-				<div class="zgs-preview-hero">
-					<div class="zgs-preview-doc-icon ${badgeClass}">${iconSvg}</div>
-					<div class="zgs-preview-hero-meta">
-						<div class="zgs-badges">${metaChips.join('')}</div>
-						<div class="zgs-preview-title">${highlightText(item.title, terms)}</div>
-						${creatorsHtml}
-					</div>
-				</div>
-				<div class="zgs-preview-scroll">
-					${excerptHtml}
-					${colsHtml}
-					${tagsHtml}
-				</div>
-				<div class="zgs-preview-actions">
-					<button type="button" class="zgs-btn zgs-btn-primary" data-action="open">
-						${SVG.open}<span>${primaryLabel}</span><kbd>↵</kbd>
-					</button>
-					<button type="button" class="zgs-btn zgs-btn-secondary" data-action="reveal">
-						${SVG.locate}<span>文库定位</span><kbd>⌘↵</kbd>
-					</button>
-				</div>
-			</div>`;
+			_previewEl.replaceChildren(
+				h('div', { className: 'zgs-preview-card' },
+					h('div', { className: 'zgs-preview-hero' },
+						h('div', { className: `zgs-preview-doc-icon ${badgeClass}` }, createSvgIcon(iconName)),
+						h('div', { className: 'zgs-preview-hero-meta' },
+							h('div', { className: 'zgs-badges' }, badges),
+							h('div', { className: 'zgs-preview-title' }, createHighlightedFragment(item.title, terms)),
+							item.creators.length
+								? h('div', { className: 'zgs-preview-authors' }, createHighlightedFragment(item.creators.join(' · '), terms))
+								: null
+						)
+					),
+					h('div', { className: 'zgs-preview-scroll' }, sections),
+					h('div', { className: 'zgs-preview-actions' },
+						h('button', { type: 'button', className: 'zgs-btn zgs-btn-primary', dataset: { action: 'open' } },
+							createSvgIcon('open'), h('span', null, primaryLabel), h('kbd', null, '↵')
+						),
+						h('button', { type: 'button', className: 'zgs-btn zgs-btn-secondary', dataset: { action: 'reveal' } },
+							createSvgIcon('locate'), h('span', null, '文库定位'), h('kbd', null, '⌘↵')
+						)
+					)
+				)
+			);
 			return;
 		}
 
 		if (item.kind === 'ann') {
-			let quoteHtml = item.text
-				? `<div class="zgs-preview-section">
-					<div class="zgs-preview-label">标注摘录</div>
-					<blockquote class="zgs-ann-quote" style="--ann-color: ${escapeHtml(item.color)}">${highlightText(item.text, terms)}</blockquote>
-				</div>`
-				: '';
-			let commentHtml = item.comment
-				? `<div class="zgs-preview-section">
-					<div class="zgs-preview-label">我的评论</div>
-					<div class="zgs-preview-excerpt">${highlightText(item.comment, terms)}</div>
-				</div>`
-				: '';
-			let tagsHtml = item.tags.length
-				? `<div class="zgs-preview-section">
-					<div class="zgs-preview-label">标签</div>
-					<div class="zgs-chips">${item.tags.map(t => `<span class="zgs-chip"># ${escapeHtml(t)}</span>`).join('')}</div>
-				</div>`
-				: '';
+			let badges = [
+				h('span', { className: 'zgs-badge' },
+					h('span', { className: 'zgs-ann-swatch', style: { background: item.color } }),
+					item.annTypeLabel
+				),
+			];
+			if (item.pageLabel) badges.push(h('span', { className: 'zgs-badge' }, `第 ${item.pageLabel} 页`));
 
-			_previewEl.innerHTML = `<div class="zgs-preview-card">
-				<div class="zgs-preview-hero">
-					<div class="zgs-preview-doc-icon is-ann" style="--ann-color: ${escapeHtml(item.color)}">${item.annType === 'image' ? SVG.area : SVG.ann}</div>
-					<div class="zgs-preview-hero-meta">
-						<div class="zgs-badges">
-							<span class="zgs-badge"><span class="zgs-ann-swatch" style="background:${escapeHtml(item.color)}"></span>${escapeHtml(item.annTypeLabel)}</span>
-							${item.pageLabel ? `<span class="zgs-badge">第 ${escapeHtml(item.pageLabel)} 页</span>` : ''}
-						</div>
-						<div class="zgs-preview-title">${escapeHtml(item.docTitle)}</div>
-					</div>
-				</div>
-				<div class="zgs-preview-scroll">
-					${quoteHtml}
-					${commentHtml}
-					${tagsHtml}
-				</div>
-				<div class="zgs-preview-actions">
-					<button type="button" class="zgs-btn zgs-btn-primary" data-action="open">
-						${SVG.open}<span>跳转到此标注</span><kbd>↵</kbd>
-					</button>
-					<button type="button" class="zgs-btn zgs-btn-secondary" data-action="reveal">
-						${SVG.locate}<span>定位所属文档</span><kbd>⌘↵</kbd>
-					</button>
-				</div>
-			</div>`;
+			let sections = [];
+			if (item.text) {
+				sections.push(
+					h('div', { className: 'zgs-preview-section' },
+						h('div', { className: 'zgs-preview-label' }, '标注摘录'),
+						h('blockquote', { className: 'zgs-ann-quote', style: { '--ann-color': item.color } },
+							createHighlightedFragment(item.text, terms)
+						)
+					)
+				);
+			}
+			if (item.comment) {
+				sections.push(
+					h('div', { className: 'zgs-preview-section' },
+						h('div', { className: 'zgs-preview-label' }, '我的评论'),
+						h('div', { className: 'zgs-preview-excerpt' }, createHighlightedFragment(item.comment, terms))
+					)
+				);
+			}
+			if (item.tags.length) {
+				sections.push(
+					h('div', { className: 'zgs-preview-section' },
+						h('div', { className: 'zgs-preview-label' }, '标签'),
+						h('div', { className: 'zgs-chips' }, item.tags.map(t => h('span', { className: 'zgs-chip' }, `# ${t}`)))
+					)
+				);
+			}
+
+			_previewEl.replaceChildren(
+				h('div', { className: 'zgs-preview-card' },
+					h('div', { className: 'zgs-preview-hero' },
+						h('div', { className: 'zgs-preview-doc-icon is-ann', style: { '--ann-color': item.color } },
+							createSvgIcon(item.annType === 'image' ? 'area' : 'ann')
+						),
+						h('div', { className: 'zgs-preview-hero-meta' },
+							h('div', { className: 'zgs-badges' }, badges),
+							h('div', { className: 'zgs-preview-title' }, item.docTitle)
+						)
+					),
+					h('div', { className: 'zgs-preview-scroll' }, sections),
+					h('div', { className: 'zgs-preview-actions' },
+						h('button', { type: 'button', className: 'zgs-btn zgs-btn-primary', dataset: { action: 'open' } },
+							createSvgIcon('open'), h('span', null, '跳转到此标注'), h('kbd', null, '↵')
+						),
+						h('button', { type: 'button', className: 'zgs-btn zgs-btn-secondary', dataset: { action: 'reveal' } },
+							createSvgIcon('locate'), h('span', null, '定位所属文档'), h('kbd', null, '⌘↵')
+						)
+					)
+				)
+			);
 			return;
 		}
 
 		if (item.kind === 'note') {
-			let tagsHtml = item.tags.length
-				? `<div class="zgs-preview-section">
-					<div class="zgs-preview-label">标签</div>
-					<div class="zgs-chips">${item.tags.map(t => `<span class="zgs-chip"># ${escapeHtml(t)}</span>`).join('')}</div>
-				</div>`
-				: '';
-			_previewEl.innerHTML = `<div class="zgs-preview-card">
-				<div class="zgs-preview-hero">
-					<div class="zgs-preview-doc-icon is-note">${SVG.note}</div>
-					<div class="zgs-preview-hero-meta">
-						<div class="zgs-badges">
-							<span class="zgs-badge is-note">${item.parentTitle ? '文献笔记' : '独立笔记'}</span>
-							${item.dateModified ? `<span class="zgs-badge">${escapeHtml(formatDateShort(item.dateModified))}</span>` : ''}
-						</div>
-						<div class="zgs-preview-title">${highlightText(item.title, terms)}</div>
-						${item.parentTitle ? `<div class="zgs-preview-authors">${escapeHtml(item.parentTitle)}</div>` : ''}
-					</div>
-				</div>
-				<div class="zgs-preview-scroll">
-					<div class="zgs-preview-section">
-						<div class="zgs-preview-label">笔记内容预览</div>
-						<div class="zgs-preview-excerpt is-multiline">${highlightText(item.plainText.slice(0, 900) || '(空笔记)', terms)}</div>
-					</div>
-					${tagsHtml}
-				</div>
-				<div class="zgs-preview-actions">
-					<button type="button" class="zgs-btn zgs-btn-primary" data-action="open">
-						${SVG.open}<span>打开编辑笔记</span><kbd>↵</kbd>
-					</button>
-					<button type="button" class="zgs-btn zgs-btn-secondary" data-action="reveal">
-						${SVG.locate}<span>独立窗口打开</span><kbd>⌘↵</kbd>
-					</button>
-				</div>
-			</div>`;
+			let badges = [h('span', { className: 'zgs-badge is-note' }, item.parentTitle ? '文献笔记' : '独立笔记')];
+			if (item.dateModified) badges.push(h('span', { className: 'zgs-badge' }, formatDateShort(item.dateModified)));
+
+			let sections = [
+				h('div', { className: 'zgs-preview-section' },
+					h('div', { className: 'zgs-preview-label' }, '笔记内容预览'),
+					h('div', { className: 'zgs-preview-excerpt is-multiline' },
+						createHighlightedFragment(item.plainText.slice(0, 900) || '(空笔记)', terms)
+					)
+				),
+			];
+			if (item.tags.length) {
+				sections.push(
+					h('div', { className: 'zgs-preview-section' },
+						h('div', { className: 'zgs-preview-label' }, '标签'),
+						h('div', { className: 'zgs-chips' }, item.tags.map(t => h('span', { className: 'zgs-chip' }, `# ${t}`)))
+					)
+				);
+			}
+
+			_previewEl.replaceChildren(
+				h('div', { className: 'zgs-preview-card' },
+					h('div', { className: 'zgs-preview-hero' },
+						h('div', { className: 'zgs-preview-doc-icon is-note' }, createSvgIcon('note')),
+						h('div', { className: 'zgs-preview-hero-meta' },
+							h('div', { className: 'zgs-badges' }, badges),
+							h('div', { className: 'zgs-preview-title' }, createHighlightedFragment(item.title, terms)),
+							item.parentTitle ? h('div', { className: 'zgs-preview-authors' }, item.parentTitle) : null
+						)
+					),
+					h('div', { className: 'zgs-preview-scroll' }, sections),
+					h('div', { className: 'zgs-preview-actions' },
+						h('button', { type: 'button', className: 'zgs-btn zgs-btn-primary', dataset: { action: 'open' } },
+							createSvgIcon('open'), h('span', null, '打开编辑笔记'), h('kbd', null, '↵')
+						),
+						h('button', { type: 'button', className: 'zgs-btn zgs-btn-secondary', dataset: { action: 'reveal' } },
+							createSvgIcon('locate'), h('span', null, '独立窗口打开'), h('kbd', null, '⌘↵')
+						)
+					)
+				)
+			);
 			return;
 		}
 
 		// Collection preview
-		let subHtml = item.subcollections?.length
-			? `<div class="zgs-preview-section">
-				<div class="zgs-preview-label">子分类 (${item.subcollections.length})</div>
-				<div class="zgs-chips">${item.subcollections.slice(0, 14).map(s => `<span class="zgs-chip is-col">${escapeHtml(s)}</span>`).join('')}</div>
-			</div>`
-			: '';
-		_previewEl.innerHTML = `<div class="zgs-preview-card">
-			<div class="zgs-preview-hero">
-				<div class="zgs-preview-doc-icon is-col">${SVG.folder}</div>
-				<div class="zgs-preview-hero-meta">
-					<div class="zgs-badges">
-						<span class="zgs-badge is-col">分类文件夹</span>
-						<span class="zgs-badge">${item.itemCount} 个条目</span>
-					</div>
-					<div class="zgs-preview-title">${highlightText(item.name, terms)}</div>
-					<div class="zgs-preview-authors">${highlightText(item.path, terms)}</div>
-				</div>
-			</div>
-			<div class="zgs-preview-scroll">${subHtml}</div>
-			<div class="zgs-preview-actions">
-				<button type="button" class="zgs-btn zgs-btn-primary" data-action="open">
-					${SVG.open}<span>进入该分类</span><kbd>↵</kbd>
-				</button>
-			</div>
-		</div>`;
+		let sections = [];
+		if (item.subcollections?.length) {
+			sections.push(
+				h('div', { className: 'zgs-preview-section' },
+					h('div', { className: 'zgs-preview-label' }, `子分类 (${item.subcollections.length})`),
+					h('div', { className: 'zgs-chips' }, item.subcollections.slice(0, 14).map(s => h('span', { className: 'zgs-chip is-col' }, s)))
+				)
+			);
+		}
+		_previewEl.replaceChildren(
+			h('div', { className: 'zgs-preview-card' },
+				h('div', { className: 'zgs-preview-hero' },
+					h('div', { className: 'zgs-preview-doc-icon is-col' }, createSvgIcon('folder')),
+					h('div', { className: 'zgs-preview-hero-meta' },
+						h('div', { className: 'zgs-badges' },
+							h('span', { className: 'zgs-badge is-col' }, '分类文件夹'),
+							h('span', { className: 'zgs-badge' }, `${item.itemCount} 个条目`)
+						),
+						h('div', { className: 'zgs-preview-title' }, createHighlightedFragment(item.name, terms)),
+						h('div', { className: 'zgs-preview-authors' }, createHighlightedFragment(item.path, terms))
+					)
+				),
+				h('div', { className: 'zgs-preview-scroll' }, sections),
+				h('div', { className: 'zgs-preview-actions' },
+					h('button', { type: 'button', className: 'zgs-btn zgs-btn-primary', dataset: { action: 'open' } },
+						createSvgIcon('open'), h('span', null, '进入该分类'), h('kbd', null, '↵')
+					)
+				)
+			)
+		);
 	}
 
 	function render() {
@@ -1030,27 +1233,29 @@ window.ZoteroGlobalSearch = (function () {
 		let terms = tokenizeQuery(_query);
 
 		if (!selectable.length) {
-			_listEl.innerHTML = `<div class="zgs-empty">
-				<div class="zgs-empty-title">没有找到匹配结果</div>
-				<div class="zgs-empty-sub">换个关键词试试，或按 Tab 切换全部分类检索</div>
-			</div>`;
+			_listEl.replaceChildren(
+				h('div', { className: 'zgs-empty' },
+					h('div', { className: 'zgs-empty-title' }, '没有找到匹配结果'),
+					h('div', { className: 'zgs-empty-sub' }, '换个关键词试试，或按 Tab 切换全部分类检索')
+				)
+			);
 			renderPreview(null, terms);
 			_statusEl.textContent = '0 条结果';
 			return;
 		}
 
-		let html = [];
+		let frag = document.createDocumentFragment();
 		let itemCursor = 0;
 		for (let entry of _visibleItems) {
 			if (entry._section) {
-				html.push(`<div class="zgs-section-label">${escapeHtml(entry._section)}</div>`);
+				frag.appendChild(h('div', { className: 'zgs-section-label' }, entry._section));
 			}
 			else {
-				html.push(renderRow(entry, itemCursor, terms));
+				frag.appendChild(buildRowNode(entry, itemCursor, terms));
 				itemCursor++;
 			}
 		}
-		_listEl.innerHTML = html.join('');
+		_listEl.replaceChildren(frag);
 		renderPreview(selectable[_selectedIndex] || null, terms);
 
 		let total = _allResults.doc.length + _allResults.ann.length + _allResults.note.length + _allResults.col.length;
@@ -1168,41 +1373,43 @@ window.ZoteroGlobalSearch = (function () {
 		if (!_rootEl) return false;
 		if (_rootEl.dataset.mounted === 'true') return true;
 
-		_rootEl.innerHTML = `
-			<div class="zgs-backdrop" data-close="true"></div>
-			<div class="zgs-modal" role="dialog" aria-modal="true" aria-label="全局搜索">
-				<div class="zgs-header">
-					<span class="zgs-search-icon">${SVG.search}</span>
-					<input type="text" class="zgs-input" autocomplete="off" spellcheck="false"
-						placeholder="搜索文档、全文内容、笔记、标注或分类…" />
-					<span class="zgs-spinner" aria-hidden="true"></span>
-					<button type="button" class="zgs-clear-btn" title="清空" hidden="hidden">${SVG.clear}</button>
-					<kbd class="zgs-esc-badge">ESC</kbd>
-				</div>
-				<div class="zgs-tabs" role="tablist"></div>
-				<div class="zgs-body">
-					<div class="zgs-list" role="listbox"></div>
-					<div class="zgs-preview"></div>
-				</div>
-				<div class="zgs-footer">
-					<div class="zgs-hints">
-						<span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
-						<span><kbd>↵</kbd> 直接打开</span>
-						<span><kbd>⌘</kbd><kbd>↵</kbd> 文库定位</span>
-						<span><kbd>Tab</kbd> 切换分类</span>
-					</div>
-					<div class="zgs-status"></div>
-				</div>
-			</div>
-		`;
+		let backdrop = h('div', { className: 'zgs-backdrop', dataset: { close: 'true' } });
+		_inputEl = h('input', {
+			type: 'text',
+			className: 'zgs-input',
+			autocomplete: 'off',
+			spellcheck: 'false',
+			placeholder: '搜索文档、全文内容、笔记、标注或分类…',
+		});
+		_spinnerEl = h('span', { className: 'zgs-spinner', 'aria-hidden': 'true' });
+		_clearBtn = h('button', { type: 'button', className: 'zgs-clear-btn', title: '清空', hidden: true }, createSvgIcon('clear'));
+		_tabsEl = h('div', { className: 'zgs-tabs', role: 'tablist' });
+		_listEl = h('div', { className: 'zgs-list', role: 'listbox' });
+		_previewEl = h('div', { className: 'zgs-preview' });
+		_statusEl = h('div', { className: 'zgs-status' });
 
-		_inputEl = _rootEl.querySelector('.zgs-input');
-		_clearBtn = _rootEl.querySelector('.zgs-clear-btn');
-		_spinnerEl = _rootEl.querySelector('.zgs-spinner');
-		_tabsEl = _rootEl.querySelector('.zgs-tabs');
-		_listEl = _rootEl.querySelector('.zgs-list');
-		_previewEl = _rootEl.querySelector('.zgs-preview');
-		_statusEl = _rootEl.querySelector('.zgs-status');
+		let modal = h('div', { className: 'zgs-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': '全局搜索' },
+			h('div', { className: 'zgs-header' },
+				h('span', { className: 'zgs-search-icon' }, createSvgIcon('search')),
+				_inputEl,
+				_spinnerEl,
+				_clearBtn,
+				h('kbd', { className: 'zgs-esc-badge' }, 'ESC')
+			),
+			_tabsEl,
+			h('div', { className: 'zgs-body' }, _listEl, _previewEl),
+			h('div', { className: 'zgs-footer' },
+				h('div', { className: 'zgs-hints' },
+					h('span', null, h('kbd', null, '↑'), h('kbd', null, '↓'), ' 选择'),
+					h('span', null, h('kbd', null, '↵'), ' 直接打开'),
+					h('span', null, h('kbd', null, '⌘'), h('kbd', null, '↵'), ' 文库定位'),
+					h('span', null, h('kbd', null, 'Tab'), ' 切换分类')
+				),
+				_statusEl
+			)
+		);
+
+		_rootEl.replaceChildren(backdrop, modal);
 
 		_rootEl.addEventListener('mousedown', (e) => {
 			if (e.target?.dataset?.close === 'true') {
@@ -1213,14 +1420,15 @@ window.ZoteroGlobalSearch = (function () {
 
 		_inputEl.addEventListener('input', () => {
 			_query = _inputEl.value;
-			_clearBtn.hidden = !_query.length;
+			if (_query.length) _clearBtn.removeAttribute('hidden');
+			else _clearBtn.setAttribute('hidden', 'hidden');
 			scheduleSearch(false);
 		});
 
 		_clearBtn.addEventListener('click', () => {
 			_query = '';
 			_inputEl.value = '';
-			_clearBtn.hidden = true;
+			_clearBtn.setAttribute('hidden', 'hidden');
 			_inputEl.focus();
 			scheduleSearch(true);
 		});
@@ -1323,9 +1531,10 @@ window.ZoteroGlobalSearch = (function () {
 			_query = '';
 			_inputEl.value = '';
 		}
-		_clearBtn.hidden = !_query.length;
-		_rootEl.hidden = false;
-		// Trigger CSS entrance transition
+		if (_query.length) _clearBtn.removeAttribute('hidden');
+		else _clearBtn.setAttribute('hidden', 'hidden');
+
+		_rootEl.removeAttribute('hidden');
 		_rootEl.classList.remove('is-open');
 		void _rootEl.offsetWidth;
 		_rootEl.classList.add('is-open');
@@ -1334,7 +1543,7 @@ window.ZoteroGlobalSearch = (function () {
 		setTimeout(() => {
 			_inputEl?.focus();
 			_inputEl?.select();
-		}, 10);
+		}, 15);
 	}
 
 	function close() {
@@ -1343,7 +1552,7 @@ window.ZoteroGlobalSearch = (function () {
 		clearTimeout(_debounceTimer);
 		_searchGeneration++;
 		_rootEl.classList.remove('is-open');
-		_rootEl.hidden = true;
+		_rootEl.setAttribute('hidden', 'hidden');
 		try {
 			if (_previousFocus && typeof _previousFocus.focus === 'function' && document.contains(_previousFocus)) {
 				_previousFocus.focus();
@@ -1365,7 +1574,6 @@ window.ZoteroGlobalSearch = (function () {
 		if (_initialized) return;
 		_initialized = true;
 
-		// Capturing global Cmd+K / Ctrl+K listener across entire window
 		window.addEventListener('keydown', (e) => {
 			let mod = Zotero.isMac ? e.metaKey : e.ctrlKey;
 			if (mod && !e.altKey && !e.shiftKey && (e.code === 'KeyK' || e.key?.toLowerCase() === 'k')) {
