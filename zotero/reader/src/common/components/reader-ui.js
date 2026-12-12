@@ -59,6 +59,7 @@ function View(props) {
 					enableAddToNote={state.enableAddToNote}
 					onAddToNote={props.onAddToNote}
 					onAddAnnotation={props.onAddAnnotation}
+					onUpdateAnnotations={props.onUpdateAnnotations}
 					onChangeTextSelectionAnnotationMode={props.onChangeTextSelectionAnnotationMode}
 				/>
 			}

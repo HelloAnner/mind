@@ -431,8 +431,25 @@ export class KeyboardManager {
 			else if (this._reader._type === 'pdf' && key === 'h' && !readAloudActive) {
 				this._reader.toggleHandTool();
 			}
-			else if (this._reader._type === 'pdf' && key === 's') {
+			else if (key === 's' && !readAloudActive) {
 				this._reader.setTool({ type: 'pointer' });
+			}
+			else if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.isComposing && !readAloudActive) {
+				if (this._reader._type === 'pdf' && (key === 'k' || code === 'KeyK')) {
+					event.preventDefault();
+					event.stopPropagation();
+					this._reader.setTool({ type: 'image' });
+				}
+				else if (key === 'a' || code === 'KeyA') {
+					event.preventDefault();
+					event.stopPropagation();
+					this._reader.setTool({ type: 'highlight', color: '#ffd400' });
+				}
+				else if (key === 'l' || code === 'KeyL') {
+					event.preventDefault();
+					event.stopPropagation();
+					this._reader.setTool({ type: 'underline' });
+				}
 			}
 			else if (readAloudActive && !event.target.matches('button, select')) {
 				if (key === 'Space') {

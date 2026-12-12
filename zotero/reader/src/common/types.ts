@@ -153,7 +153,8 @@ export type AnnotationPopupParams<A extends Annotation = Annotation> = {
 export type SelectionPopupParams<A extends Annotation = Annotation> = {
 	rect: ArrayRect;
 	anchorPoint?: ArrayPoint;
-	annotation?: NewAnnotation<A> | null;
+	annotation?: A | NewAnnotation<A> | null;
+	existingAnnotation?: boolean;
 	preferTop?: boolean;
 	preferLeft?: boolean;
 }

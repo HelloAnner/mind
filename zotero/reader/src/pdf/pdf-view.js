@@ -383,9 +383,9 @@ class PDFView {
 					}
 
 					if (this._selectionPopup) {
-						let selectionRange = this._selectionRanges[0];
-						if (selectionRange) {
-							let rect = this.getClientRectForPopup(selectionRange.position);
+						let pos = this._selectionRanges[0]?.position || this._selectionPopup.annotation?.position;
+						if (pos) {
+							let rect = this.getClientRectForPopup(pos);
 							this._onSetSelectionPopup({ ...this._selectionPopup, rect });
 						}
 					}
@@ -4255,9 +4255,15 @@ class PDFView {
 							let annotation = this._getAnnotationFromSelectionRanges(this._selectionRanges, this._tool.type, this._tool.color);
 							annotation.sortIndex = getSortIndex(this._pdfPages, annotation.position);
 							let createAnnotation = () => {
-								this._onAddAnnotation(annotation);
+								let rect = this._selectionRanges[0]
+									? this.getClientRectForPopup(this._selectionRanges[0].position)
+									: null;
+								let added = this._onAddAnnotation(annotation);
 								this._setSelectionRanges();
 								this._render();
+								if (added && rect) {
+									this._onSetSelectionPopup({ rect, annotation: added, existingAnnotation: true });
+								}
 							};
 							if (action.mode === 'chars') {
 								createAnnotation();

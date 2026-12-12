@@ -14,13 +14,28 @@ function SelectionPopup(props) {
 	const { l10n } = useLocalization();
 
 	function handleColorPick(color) {
+		if (props.params.existingAnnotation && props.params.annotation?.id && props.onUpdateAnnotations) {
+			props.onUpdateAnnotations([{ id: props.params.annotation.id, color }]);
+			return;
+		}
 		let type = props.textSelectionAnnotationMode;
 		props.onAddAnnotation({ ...props.params.annotation, type, color });
+	}
+
+	function handleModeToggle(mode) {
+		props.onChangeTextSelectionAnnotationMode(mode);
+		if (props.params.existingAnnotation && props.params.annotation?.id && props.onUpdateAnnotations) {
+			props.onUpdateAnnotations([{ id: props.params.annotation.id, type: mode }]);
+		}
 	}
 
 	function handleAddToNote() {
 		props.onAddToNote([props.params.annotation]);
 	}
+
+	let activeMode = props.params.existingAnnotation
+		? (props.params.annotation?.type || props.textSelectionAnnotationMode)
+		: props.textSelectionAnnotationMode;
 
 	return (
 		<ViewPopup
@@ -44,15 +59,15 @@ function SelectionPopup(props) {
 			<div className="tool-toggle" data-tabstop={1}>
 				<button
 					tabIndex={-1}
-					className={cx('highlight', { active: props.textSelectionAnnotationMode === 'highlight' })}
+					className={cx('highlight', { active: activeMode === 'highlight' })}
 					title={l10n.getString('reader-highlight-text')}
-					onClick={() => props.onChangeTextSelectionAnnotationMode('highlight')}
+					onClick={() => handleModeToggle('highlight')}
 				><IconHighlight/></button>
 				<button
 					tabIndex={-1}
-					className={cx('underline', { active: props.textSelectionAnnotationMode === 'underline' })}
+					className={cx('underline', { active: activeMode === 'underline' })}
 					title={l10n.getString('reader-underline-text')}
-					onClick={() => props.onChangeTextSelectionAnnotationMode('underline')}
+					onClick={() => handleModeToggle('underline')}
 				><IconUnderline/></button>
 			</div>
 			{props.enableAddToNote &&

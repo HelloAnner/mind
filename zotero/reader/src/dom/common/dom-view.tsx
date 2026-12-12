@@ -643,15 +643,27 @@ abstract class DOMView<State extends DOMViewState, Data> {
 		}
 		else if (this._tool.type == 'highlight' || this._tool.type == 'underline') {
 			if (this._gotPointerUp) {
+				let selection = this._iframeWindow.getSelection();
+				let selRect: DOMRect | null = null;
+				if (selection && !selection.isCollapsed && selection.rangeCount > 0) {
+					selRect = selection.getRangeAt(0).getBoundingClientRect();
+				}
 				let annotation = this._touchAnnotationStartPosition
 					? this._previewAnnotation
 					: this._getAnnotationFromTextSelection(this._tool.type, this._tool.color);
-				this._iframeWindow.getSelection()?.removeAllRanges();
+				selection?.removeAllRanges();
 				this._previewAnnotation = null;
 				this._renderAnnotations();
 
 				if (annotation?.text) {
-					this._options.onAddAnnotation(this._finalizeAnnotation(annotation));
+					let added = this._options.onAddAnnotation(this._finalizeAnnotation(annotation));
+					if (added && selRect && (selRect.width > 0 || selRect.height > 0)) {
+						this._options.onSetSelectionPopup({
+							rect: [selRect.left, selRect.top, selRect.right, selRect.bottom],
+							annotation: added,
+							existingAnnotation: true,
+						});
+					}
 					return true;
 				}
 			}

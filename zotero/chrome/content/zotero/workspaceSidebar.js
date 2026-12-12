@@ -1,4 +1,4 @@
-/* global Zotero, ZoteroPane, Zotero_Tabs, ZoteroGlobalSearch */
+/* global Zotero, ZoteroPane, Zotero_Tabs, ZoteroGlobalSearch, Components */
 'use strict';
 
 /**
@@ -1385,11 +1385,47 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			window.addEventListener('zotero-tabs-updated', () => scheduleRender(20));
 			window.addEventListener('zotero-workspace-reader-update', () => scheduleRender(40));
 
-			// Global keyboard shortcuts: Cmd+\ toggle sidebar, Cmd+0 Library, Cmd+1..9 Reading Docs
+			// Global keyboard shortcuts: Cmd+\ toggle sidebar, Cmd+0 Library, Cmd+1..9 Reading Docs,
+			// plus bare k/a/l/s tool shortcuts when reading a document (even if focus is on sidebar)
 			window.addEventListener('keydown', (e) => {
-				let mod = Zotero.isMac ? e.metaKey : e.ctrlKey;
-				if (!mod || e.altKey || e.shiftKey) return;
 				if (window.ZoteroGlobalSearch?.isOpen) return;
+
+				let mod = Zotero.isMac ? e.metaKey : e.ctrlKey;
+				if (!mod && !e.altKey && !e.shiftKey && !e.isComposing && !e.repeat) {
+					let target = e.target;
+					let tag = target?.localName?.toLowerCase?.() || '';
+					let inEditable = tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable;
+					if (!inEditable && (e.code === 'KeyK' || e.code === 'KeyA' || e.code === 'KeyL' || e.code === 'KeyS')) {
+						let activeEntry = getReaderTabEntries().find(x => x.active);
+						let readerInst = activeEntry?.reader;
+						let internalReader = readerInst?._internalReader;
+						if (internalReader && readerInst._iframeWindow && !internalReader._state?.readOnly && !internalReader._state?.contextMenu) {
+							let toolParams = null;
+							if (e.code === 'KeyK' && readerInst.type === 'pdf') {
+								toolParams = { type: 'image' };
+							}
+							else if (e.code === 'KeyA') {
+								toolParams = { type: 'highlight', color: '#ffd400' };
+							}
+							else if (e.code === 'KeyL') {
+								toolParams = { type: 'underline' };
+							}
+							else if (e.code === 'KeyS') {
+								toolParams = { type: 'pointer' };
+							}
+							if (toolParams) {
+								e.preventDefault();
+								try {
+									internalReader.setTool(Components.utils.cloneInto(toolParams, readerInst._iframeWindow));
+								}
+								catch (_) {}
+								return;
+							}
+						}
+					}
+					return;
+				}
+				if (!mod || e.altKey || e.shiftKey) return;
 
 				if (e.code === 'Backslash' || e.key === '\\') {
 					e.preventDefault();
