@@ -510,6 +510,42 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		return names.join(' / ');
 	}
 
+	function getDocFullPath(itemID, fallbackTitle = '') {
+		let item = itemID ? Zotero.Items.get(itemID) : null;
+		let parent = item?.parentItem && !item.parentItem.deleted ? item.parentItem : null;
+		let owner = parent || item;
+		let docTitle = fallbackTitle || owner?.getField?.('title') || item?.getField?.('title') || '(无标题)';
+		let libraryName = '我的书库';
+		try {
+			let lib = owner ? Zotero.Libraries.get(owner.libraryID) : null;
+			if (lib?.name && lib.libraryType !== 'user') {
+				libraryName = lib.name;
+			}
+		}
+		catch (_) {}
+
+		let colIDs = [];
+		try {
+			colIDs = owner?.getCollections?.() || [];
+		}
+		catch (_) {}
+
+		if (!colIDs.length) {
+			return `${libraryName} / ${docTitle}`;
+		}
+
+		let paths = [];
+		for (let cid of colIDs) {
+			let col = Zotero.Collections.get(cid);
+			if (!col) continue;
+			let crumb = getCollectionBreadcrumb(col);
+			if (crumb) {
+				paths.push(`${libraryName} / ${crumb} / ${docTitle}`);
+			}
+		}
+		return paths.length ? paths.join('\n') : `${libraryName} / ${docTitle}`;
+	}
+
 	function extractReadableAttachment(item) {
 		if (!item || item.deleted || item.isAnnotation() || item.isNote()) return null;
 		if (item.isAttachment()) {
@@ -800,7 +836,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		}
 
 		let headerChildren = [
-			h('div', { className: 'zws-sibling-breadcrumb', title: siblingCtx.breadcrumb },
+			h('div', { className: 'zws-sibling-breadcrumb', title: siblingCtx.currentCol ? `我的书库 / ${siblingCtx.breadcrumb}` : '我的书库 / 未分类文档' },
 				h('span', { className: 'zws-sibling-folder-icon' }, createSvgIcon('folder')),
 				h('span', { className: 'zws-sibling-folder-name' }, siblingCtx.breadcrumb)
 			),
@@ -813,7 +849,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 					siblingCtx.collections.map(c => h('button', {
 						type: 'button',
 						className: `zws-col-pill${siblingCtx.currentCol?.id === c.id ? ' is-active' : ''}`,
-						title: getCollectionBreadcrumb(c),
+						title: `我的书库 / ${getCollectionBreadcrumb(c)}`,
 						dataset: { action: 'sibling-col', colId: c.id },
 					}, c.name))
 				)
@@ -855,7 +891,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				},
 					h('div', {
 						className: 'zws-doc-row',
-						title: doc.title,
+						title: getDocFullPath(doc.itemID, doc.title),
 						dataset: {
 							action: 'open-sibling',
 							itemId: doc.itemID,
@@ -931,10 +967,10 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 					itemId: entry.itemID || '',
 				},
 			},
-				h('div', { className: 'zws-doc-row', dataset: { action: 'select', tabId: entry.tabID } },
+				h('div', { className: 'zws-doc-row', title: getDocFullPath(entry.itemID, entry.title), dataset: { action: 'select', tabId: entry.tabID } },
 					h('span', { className: `zws-doc-icon ${formatCls}` }, createSvgIcon(iconName)),
 					h('div', { className: 'zws-doc-body' },
-						h('div', { className: 'zws-doc-title', title: entry.title }, entry.title),
+						h('div', { className: 'zws-doc-title' }, entry.title),
 						h('div', { className: 'zws-doc-meta' },
 							entry.pinned ? h('span', { className: 'zws-pin-tag' }, '置顶') : null,
 							h('span', null, metaParts.join(' · ') || entry.format)
@@ -974,7 +1010,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			: active.format;
 
 		let header = h('div', { className: 'zws-outline-doc-header' },
-			h('div', { className: 'zws-outline-doc-title', title: active.title }, active.title),
+			h('div', { className: 'zws-outline-doc-title', title: getDocFullPath(active.itemID, active.title) }, active.title),
 			h('div', { className: 'zws-outline-doc-meta' }, pageText)
 		);
 
@@ -1053,7 +1089,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				},
 					h('div', {
 						className: 'zws-doc-row',
-						title: doc.title,
+						title: getDocFullPath(doc.itemID, doc.title),
 						dataset: {
 							action: 'reopen',
 							itemId: doc.itemID,
@@ -1114,7 +1150,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				},
 					h('div', {
 						className: 'zws-doc-row',
-						title: doc.title,
+						title: getDocFullPath(doc.itemID, doc.title),
 						dataset: {
 							action: 'reopen',
 							itemId: doc.itemID,

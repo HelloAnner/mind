@@ -932,7 +932,10 @@ var ZoteroGlobalSearch = window.ZoteroGlobalSearch = (function () {
 			else if (item.creators.length) subParts.push(item.creators.slice(0, 2).join(', '));
 			if (item.annotationCount > 0) subParts.push(`${item.annotationCount} 标注`);
 
-			return h('div', baseAttrs,
+			let fullPath = item.collections?.length
+				? item.collections.map(c => `我的书库 / ${c} / ${item.title}`).join('\n')
+				: `我的书库 / ${item.title}`;
+			return h('div', { ...baseAttrs, title: fullPath },
 				h('div', { className: `zgs-item-icon ${badgeClass}` }, createSvgIcon(iconName)),
 				h('div', { className: 'zgs-item-main' },
 					h('div', { className: 'zgs-item-title-row' },
@@ -952,7 +955,8 @@ var ZoteroGlobalSearch = window.ZoteroGlobalSearch = (function () {
 			let subParts = [item.annTypeLabel];
 			if (item.pageLabel) subParts.push(`p.${item.pageLabel}`);
 			subParts.push(item.docTitle);
-			return h('div', baseAttrs,
+			let annPath = `我的书库 / ${item.docTitle}${item.pageLabel ? ` (p.${item.pageLabel})` : ''}`;
+			return h('div', { ...baseAttrs, title: annPath },
 				h('div', { className: 'zgs-item-icon is-ann', style: { '--ann-color': item.color } },
 					createSvgIcon(item.annType === 'image' ? 'area' : 'ann')
 				),
@@ -970,7 +974,8 @@ var ZoteroGlobalSearch = window.ZoteroGlobalSearch = (function () {
 
 		if (item.kind === 'note') {
 			let sub = item.parentTitle ? `附属于：${item.parentTitle}` : '独立笔记';
-			return h('div', baseAttrs,
+			let notePath = item.parentTitle ? `我的书库 / ${item.parentTitle} / ${item.title}` : `我的书库 / ${item.title}`;
+			return h('div', { ...baseAttrs, title: notePath },
 				h('div', { className: 'zgs-item-icon is-note' }, createSvgIcon('note')),
 				h('div', { className: 'zgs-item-main' },
 					h('div', { className: 'zgs-item-title-row' },
@@ -986,7 +991,7 @@ var ZoteroGlobalSearch = window.ZoteroGlobalSearch = (function () {
 		}
 
 		// Collection
-		return h('div', baseAttrs,
+		return h('div', { ...baseAttrs, title: `我的书库 / ${item.path}` },
 			h('div', { className: 'zgs-item-icon is-col' }, createSvgIcon('folder')),
 			h('div', { className: 'zgs-item-main' },
 				h('div', { className: 'zgs-item-title-row' },
