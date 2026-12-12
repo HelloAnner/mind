@@ -9,7 +9,12 @@ import {
   updateReaderTabPanels,
 } from "./modules/tabpanel";
 import { buildReaderPopup, updateReaderPopup } from "./modules/popup";
-import { stopTTS } from "./modules/tts";
+import {
+  getTTSState,
+  stopTTS,
+  subscribeTTSStatus,
+  toggleSpeakText,
+} from "./modules/tts";
 import { registerNotify } from "./modules/notify";
 import { registerReaderInitializer } from "./modules/reader";
 import { getPref } from "./utils/prefs";
@@ -61,6 +66,13 @@ async function onStartup() {
   registerItemPaneInfoRows();
 
   registerReaderTabPanel();
+
+  (Zotero as any).TranslateTTS = {
+    toggleSpeakText,
+    stopTTS,
+    subscribeTTSStatus,
+    getTTSState,
+  };
 
   await Promise.all(
     Zotero.getMainWindows().map((win) => onMainWindowLoad(win)),
@@ -118,6 +130,7 @@ function onShutdown(): void {
   });
   // Remove addon object
   addon.data.alive = false;
+  delete (Zotero as any).TranslateTTS;
   // @ts-ignore - Plugin instance is not typed
   delete Zotero[config.addonInstance];
 }

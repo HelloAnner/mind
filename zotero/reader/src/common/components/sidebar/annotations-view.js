@@ -9,8 +9,8 @@ import { ReaderContext } from '../../reader';
 
 const collator = new Intl.Collator();
 const VIRTUALIZE_THRESHOLD = 40;
-const ESTIMATED_CARD_HEIGHT = 110;
-const CARD_GAP = 8;
+const ESTIMATED_CARD_HEIGHT = 76;
+const CARD_GAP = 5;
 const OVERSCAN = 10;
 
 function findIndexAtOffset(offsets, target) {

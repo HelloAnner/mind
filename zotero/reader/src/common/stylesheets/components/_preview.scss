@@ -151,24 +151,39 @@
 }
 
 // ============================================================================
-// Modern Minimalist Right Annotations Sidebar Card Styling
+// Modern Minimalist Right Annotations Sidebar Card Styling (Compact & Dense)
 // ============================================================================
+@keyframes tts-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+@keyframes tts-eq-wave {
+	0%, 100% {
+		transform: scaleY(0.35);
+	}
+	50% {
+		transform: scaleY(1);
+	}
+}
+
 #annotationsView .preview.sidebar-preview {
-	padding: 9px 11px 10px;
+	padding: 6px 9px 7px;
 
 	header {
-		padding: 0 0 6px;
+		padding: 0 0 3px;
 		border-bottom: none;
-		min-height: 20px;
+		min-height: 18px;
 
 		.start {
-			gap: 6px;
+			gap: 5px;
 		}
 
 		// Clean minimal dot replaces the heavy square type icon on highlight/underline cards
 		.color-indicator {
-			width: 7px;
-			height: 7px;
+			width: 6.5px;
+			height: 6.5px;
 			border-radius: 99px;
 			flex-shrink: 0;
 			box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.08);
@@ -189,8 +204,8 @@
 			align-items: center;
 
 			svg {
-				width: 13px;
-				height: 13px;
+				width: 12px;
+				height: 12px;
 			}
 		}
 
@@ -199,7 +214,7 @@
 			align-items: baseline;
 			padding: 0;
 			font-family: ui-monospace, "SF Mono", Menlo, monospace;
-			font-size: 10.5px;
+			font-size: 10px;
 			font-weight: 550;
 			letter-spacing: 0.02em;
 			color: rgba(15, 23, 42, 0.42);
@@ -214,10 +229,94 @@
 			}
 
 			&:hover {
-				color: rgba(15, 23, 42, 0.75);
+				color: rgba(15, 23, 42, 0.78);
 
 				@media (prefers-color-scheme: dark) {
-					color: rgba(255, 255, 255, 0.78);
+					color: rgba(255, 255, 255, 0.8);
+				}
+			}
+		}
+
+		// Sleek Read-Aloud micro button right next to P.x
+		.tts-play-btn {
+			display: inline-flex;
+			align-items: center;
+			justify-content: center;
+			width: 20px;
+			height: 18px;
+			padding: 0;
+			margin-inline-start: 2px;
+			border: none;
+			border-radius: 6px;
+			background: transparent;
+			color: rgba(15, 23, 42, 0.36);
+			cursor: pointer;
+			transition: background-color 130ms ease, color 130ms ease, transform 100ms ease;
+
+			@media (prefers-color-scheme: dark) {
+				color: rgba(255, 255, 255, 0.38);
+			}
+
+			.tts-speaker-icon {
+				width: 13px;
+				height: 13px;
+			}
+
+			.tts-spinner-icon {
+				width: 12px;
+				height: 12px;
+				animation: tts-spin 700ms linear infinite;
+			}
+
+			.tts-eq {
+				display: inline-flex;
+				align-items: flex-end;
+				justify-content: center;
+				gap: 1.5px;
+				height: 10px;
+
+				.bar {
+					width: 2px;
+					height: 100%;
+					border-radius: 99px;
+					background: currentColor;
+					transform-origin: bottom center;
+					animation: tts-eq-wave 680ms ease-in-out infinite;
+				}
+
+				.b1 {
+					animation-delay: 0ms;
+				}
+				.b2 {
+					animation-delay: 180ms;
+				}
+				.b3 {
+					animation-delay: 340ms;
+				}
+			}
+
+			&:hover {
+				background: rgba(37, 99, 235, 0.1);
+				color: #2563eb;
+
+				@media (prefers-color-scheme: dark) {
+					background: rgba(96, 165, 250, 0.16);
+					color: #60a5fa;
+				}
+			}
+
+			&:active {
+				transform: scale(0.92);
+			}
+
+			&.is-loading,
+			&.is-playing {
+				background: rgba(37, 99, 235, 0.12);
+				color: #2563eb;
+
+				@media (prefers-color-scheme: dark) {
+					background: rgba(96, 165, 250, 0.2);
+					color: #60a5fa;
 				}
 			}
 		}
@@ -229,7 +328,7 @@
 			transition: opacity 140ms ease;
 
 			.author {
-				font-size: 10.5px;
+				font-size: 10px;
 				margin-inline-end: 4px;
 			}
 
@@ -240,9 +339,9 @@
 			}
 
 			.more {
-				width: 22px;
-				height: 22px;
-				border-radius: 6px;
+				width: 20px;
+				height: 18px;
+				border-radius: 5px;
 				display: inline-flex;
 				align-items: center;
 				justify-content: center;
@@ -272,7 +371,7 @@
 
 	.image {
 		margin-top: 2px;
-		border-radius: 7px;
+		border-radius: 6px;
 		overflow: hidden;
 		border: 1px solid rgba(15, 23, 42, 0.07);
 
@@ -281,7 +380,7 @@
 		}
 	}
 
-	// Primary quote text — crisp, readable, content-first
+	// Primary quote text — crisp, dense, content-first
 	.text {
 		color: #1e293b;
 		position: relative;
@@ -292,32 +391,32 @@
 
 		.blockquote-border {
 			left: 0;
-			top: 3px;
-			bottom: 3px;
-			width: 3px;
+			top: 2px;
+			bottom: 2px;
+			width: 2.5px;
 			border-radius: 99px;
 			opacity: 0.9;
 		}
 
 		.editor {
-			font-size: 12.5px;
-			line-height: 1.55;
+			font-size: 12.2px;
+			line-height: 1.4;
 
 			.content {
-				padding: 1px 0 1px 11px;
+				padding: 0 0 0 9px;
 				letter-spacing: -0.005em;
 			}
 		}
 	}
 
-	// Comment / Translation block — subtle editorial margin-note separation
+	// Comment / Translation block — compact editorial margin-note separation
 	.comment {
 		border-bottom: none;
-		margin-top: 2px;
+		margin-top: 1px;
 
 		.editor {
-			font-size: 12px;
-			line-height: 1.58;
+			font-size: 11.7px;
+			line-height: 1.42;
 			color: #475569;
 
 			@media (prefers-color-scheme: dark) {
@@ -325,8 +424,8 @@
 			}
 
 			.content {
-				padding: 4px 2px;
-				border-radius: 6px;
+				padding: 2px 1px;
+				border-radius: 5px;
 
 				&:empty::before {
 					color: rgba(15, 23, 42, 0.34);
@@ -338,7 +437,7 @@
 				}
 
 				&:focus {
-					padding: 6px 8px;
+					padding: 4px 6px;
 					background: #ffffff;
 					box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.35);
 
@@ -351,11 +450,11 @@
 		}
 	}
 
-	// When both quote text and comment exist, frame comment cleanly like an editorial note
+	// When both quote text and comment exist, frame comment cleanly & compactly
 	&.has-text.has-comment .comment {
-		margin-top: 7px;
-		padding: 6px 8px;
-		border-radius: 7px;
+		margin-top: 4px;
+		padding: 4px 7px;
+		border-radius: 6px;
 		background: rgba(15, 23, 42, 0.032);
 		border: 1px solid rgba(15, 23, 42, 0.04);
 
@@ -368,20 +467,20 @@
 			padding: 0;
 
 			&:focus {
-				padding: 3px 5px;
-				margin: -3px -5px;
+				padding: 2px 4px;
+				margin: -2px -4px;
 			}
 		}
 	}
 
-	// Modern pill tags instead of comma-separated plain text
+	// Compact modern pill tags
 	.tags {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 4px;
-		margin-top: 7px;
+		gap: 3px;
+		margin-top: 4px;
 		padding: 0;
-		font-size: 11px;
+		font-size: 10.5px;
 		color: rgba(15, 23, 42, 0.45);
 
 		@media (prefers-color-scheme: dark) {
@@ -391,8 +490,8 @@
 		.tag {
 			display: inline-flex;
 			align-items: center;
-			padding: 2px 7px;
-			border-radius: 6px;
+			padding: 1px 6px;
+			border-radius: 5px;
 			background: rgba(15, 23, 42, 0.05);
 			color: var(--fill-secondary);
 			font-weight: 500;
@@ -405,13 +504,21 @@
 			&::before {
 				content: "#";
 				opacity: 0.55;
-				margin-right: 2px;
+				margin-right: 1.5px;
 			}
 
 			&::after {
 				content: none;
 			}
 		}
+	}
+}
+
+#annotationsView .annotation:hover .preview.sidebar-preview header .tts-play-btn:not(.is-playing):not(.is-loading) {
+	color: rgba(15, 23, 42, 0.62);
+
+	@media (prefers-color-scheme: dark) {
+		color: rgba(255, 255, 255, 0.65);
 	}
 }
 

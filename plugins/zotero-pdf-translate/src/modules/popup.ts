@@ -10,9 +10,9 @@ import {
   getSelectedRate,
   getSelectedVoice,
   getTTSState,
-  hasEnglishText,
+  hasReadableText,
   subscribeTTSStatus,
-  toggleSpeakEnglish,
+  toggleSpeakText,
 } from "./tts";
 
 const SPEAKER_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-inline-end:5px;flex-shrink:0"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
@@ -117,7 +117,7 @@ export function updateReaderPopup() {
   }
   popup.setAttribute("translate-task-id", task.id);
 
-  const showTTS = hasEnglishText(task.raw || addon.data.translate.selectedText);
+  const showTTS = hasReadableText(task.raw || addon.data.translate.selectedText);
   if (ttsBar) {
     ttsBar.style.display = showTTS ? "flex" : "none";
     refreshPopupTTSButtons(popup);
@@ -216,7 +216,7 @@ export function buildReaderPopup(
   ensureTTSSubscribed();
   const initialVoice = getSelectedVoice();
   const initialRate = getSelectedRate();
-  const initialShowTTS = hasEnglishText(
+  const initialShowTTS = hasReadableText(
     annotation?.text || addon.data.translate.selectedText,
   );
   append(
@@ -287,7 +287,7 @@ export function buildReaderPopup(
               classList: ["toolbar-button", "wide-button"],
               attributes: {
                 tabindex: "-1",
-                title: "Read English aloud (Edge Neural TTS)",
+                title: "朗读所选文本（自动中英文神经语音）",
               },
               styles: {
                 flex: "1 1 auto",
@@ -309,7 +309,7 @@ export function buildReaderPopup(
                       addon.data.translate.selectedText ||
                       annotation?.text ||
                       "";
-                    void toggleSpeakEnglish(text);
+                    void toggleSpeakText(text);
                   },
                 },
               ],
@@ -346,7 +346,7 @@ export function buildReaderPopup(
                         addon.data.translate.selectedText ||
                         annotation?.text ||
                         "";
-                      void toggleSpeakEnglish(text, true);
+                      void toggleSpeakText(text, { forceRestart: true });
                     }
                   },
                 },

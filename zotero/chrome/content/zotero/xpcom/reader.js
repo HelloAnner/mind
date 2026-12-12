@@ -91,6 +91,8 @@ class ReaderInstance {
 		this._isTabClosed = false;
 		this._customEventHandler = null;
 		this._globalSearchToggleHandler = null;
+		this._ttsToggleHandler = null;
+		this._ttsUnsubscribe = null;
 		this._pendingWriteStateTimeout = null;
 		this._pendingWriteStateFunction = null;
 		this._readAloudGuidancePanel = null;
@@ -283,6 +285,39 @@ class ReaderInstance {
 			this._window?.ZoteroGlobalSearch?.toggle?.();
 		};
 		this._iframeWindow.addEventListener('zotero-global-search-toggle', this._globalSearchToggleHandler);
+
+		if (this._ttsToggleHandler) {
+			this._iframeWindow.removeEventListener('zotero-mind-tts-toggle', this._ttsToggleHandler);
+		}
+		if (this._ttsUnsubscribe) {
+			try { this._ttsUnsubscribe(); } catch {}
+			this._ttsUnsubscribe = null;
+		}
+		const ensureTTSSubscribed = () => {
+			if (this._ttsUnsubscribe || !Zotero.TranslateTTS?.subscribeTTSStatus) return;
+			this._ttsUnsubscribe = Zotero.TranslateTTS.subscribeTTSStatus((status, _activeKey, activeSourceId) => {
+				if (!this._iframeWindow || this._isUninitialized) return;
+				try {
+					let detail = Components.utils.cloneInto(
+						{ status, sourceId: activeSourceId || null },
+						this._iframeWindow
+					);
+					this._iframeWindow.dispatchEvent(new this._iframeWindow.CustomEvent('zotero-mind-tts-state', { detail }));
+				}
+				catch {}
+			});
+		};
+		ensureTTSSubscribed();
+		this._ttsToggleHandler = (event) => {
+			ensureTTSSubscribed();
+			let detail = event.detail?.wrappedJSObject || event.detail || {};
+			let text = typeof detail.text === 'string' ? detail.text : '';
+			let sourceId = typeof detail.id === 'string' ? detail.id : null;
+			if (text && Zotero.TranslateTTS?.toggleSpeakText) {
+				Zotero.TranslateTTS.toggleSpeakText(text, { sourceId });
+			}
+		};
+		this._iframeWindow.addEventListener('zotero-mind-tts-toggle', this._ttsToggleHandler);
 
 		this._blockingObserver = new BlockingObserver({
 			shouldBlock(uri) {
@@ -867,6 +902,20 @@ class ReaderInstance {
 			}
 			catch {}
 			this._globalSearchToggleHandler = null;
+		}
+		if (this._ttsToggleHandler && this._iframeWindow) {
+			try {
+				this._iframeWindow.removeEventListener('zotero-mind-tts-toggle', this._ttsToggleHandler);
+			}
+			catch {}
+			this._ttsToggleHandler = null;
+		}
+		if (this._ttsUnsubscribe) {
+			try {
+				this._ttsUnsubscribe();
+			}
+			catch {}
+			this._ttsUnsubscribe = null;
 		}
 		if (this._iframe) {
 			this._iframe.removeEventListener('contextmenu', this._handleReaderTextboxContextMenuOpen);

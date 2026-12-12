@@ -4,8 +4,15 @@ export interface TTSVoiceOption {
   id: string;
   shortLabel: string;
   label: string;
-  accent: "US" | "UK";
+  accent: "US" | "UK" | "ZH";
 }
+
+export const CHINESE_TTS_VOICE: TTSVoiceOption = {
+  id: "zh-CN-XiaoxiaoNeural",
+  shortLabel: "中",
+  label: "中文 · Xiaoxiao (Neural)",
+  accent: "ZH",
+};
 
 export const TTS_VOICES: TTSVoiceOption[] = [
   {
@@ -38,7 +45,11 @@ export const TTS_RATES = [1.0, 0.85, 1.15] as const;
 
 export type TTSStatus = "idle" | "loading" | "playing";
 
-type StatusListener = (status: TTSStatus, activeKey: string | null) => void;
+type StatusListener = (
+  status: TTSStatus,
+  activeKey: string | null,
+  activeSourceId: string | null,
+) => void;
 
 const MAX_TEXT_LENGTH = 4000;
 const SYNTH_TIMEOUT_MS = 12000;
@@ -49,6 +60,7 @@ let activeBlobUrl: string | null = null;
 let activeProc: any = null;
 let currentStatus: TTSStatus = "idle";
 let currentActiveKey: string | null = null;
+let currentActiveSourceId: string | null = null;
 let runGeneration = 0;
 let cachedEdgeBin: { command: string; prefixArgs: string[] } | null | undefined =
   undefined;
@@ -56,12 +68,17 @@ let cachedSayVoices: Set<string> | null = null;
 let pruningInProgress = false;
 const listeners = new Set<StatusListener>();
 
-function emitStatus(status: TTSStatus, activeKey: string | null) {
+function emitStatus(
+  status: TTSStatus,
+  activeKey: string | null,
+  activeSourceId: string | null = null,
+) {
   currentStatus = status;
   currentActiveKey = activeKey;
+  currentActiveSourceId = activeSourceId;
   for (const fn of listeners) {
     try {
-      fn(status, activeKey);
+      fn(status, activeKey, activeSourceId);
     } catch (_) {}
   }
 }
@@ -71,8 +88,16 @@ export function subscribeTTSStatus(fn: StatusListener): () => void {
   return () => listeners.delete(fn);
 }
 
-export function getTTSState(): { status: TTSStatus; activeKey: string | null } {
-  return { status: currentStatus, activeKey: currentActiveKey };
+export function getTTSState(): {
+  status: TTSStatus;
+  activeKey: string | null;
+  activeSourceId: string | null;
+} {
+  return {
+    status: currentStatus,
+    activeKey: currentActiveKey,
+    activeSourceId: currentActiveSourceId,
+  };
 }
 
 export function getSelectedVoice(): TTSVoiceOption {
@@ -107,7 +132,7 @@ export function cycleSelectedRate(): number {
   return next;
 }
 
-export function normalizeEnglishText(raw: string): string {
+export function normalizeReadableText(raw: string): string {
   if (!raw) return "";
   return raw
     .replace(/\u00AD/g, "")
@@ -118,8 +143,28 @@ export function normalizeEnglishText(raw: string): string {
     .slice(0, MAX_TEXT_LENGTH);
 }
 
+export function normalizeEnglishText(raw: string): string {
+  return normalizeReadableText(raw);
+}
+
+export function detectTextLanguage(raw: string): "zh" | "en" {
+  const cleaned = normalizeReadableText(raw);
+  const cjkCount = cleaned.match(/[\u4e00-\u9fff]/g)?.length || 0;
+  const latinCount = cleaned.match(/[A-Za-z]/g)?.length || 0;
+  if (cjkCount > 0 && (latinCount < 2 || cjkCount / (cjkCount + latinCount) >= 0.2)) {
+    return "zh";
+  }
+  return "en";
+}
+
+export function hasReadableText(raw: string): boolean {
+  const cleaned = normalizeReadableText(raw);
+  if (!cleaned) return false;
+  return /[A-Za-z\u4e00-\u9fff0-9]/.test(cleaned);
+}
+
 export function hasEnglishText(raw: string): boolean {
-  const cleaned = normalizeEnglishText(raw);
+  const cleaned = normalizeReadableText(raw);
   if (!cleaned || !/[A-Za-z]{2,}/.test(cleaned)) {
     return false;
   }
@@ -330,6 +375,7 @@ async function playMp3File(
   rate: number,
   generation: number,
   activeKey: string,
+  activeSourceId: string | null,
 ): Promise<boolean> {
   const bytes = await IOUtils.read(mp3Path);
   if (generation !== runGeneration) {
@@ -350,7 +396,7 @@ async function playMp3File(
 
   activeAudio = audio;
   activeBlobUrl = blobUrl;
-  emitStatus("playing", activeKey);
+  emitStatus("playing", activeKey, activeSourceId);
 
   return await new Promise<boolean>((resolve) => {
     const cleanup = (ok: boolean) => {
@@ -364,7 +410,7 @@ async function playMp3File(
         URLObj.revokeObjectURL(blobUrl);
       } catch (_) {}
       if (generation === runGeneration) {
-        emitStatus("idle", null);
+        emitStatus("idle", null, null);
       }
       resolve(ok);
     };
@@ -376,7 +422,7 @@ async function playMp3File(
   });
 }
 
-async function detectBestMacSayVoice(accent: "US" | "UK"): Promise<string> {
+async function detectBestMacSayVoice(accent: "US" | "UK" | "ZH"): Promise<string> {
   if (!cachedSayVoices) {
     cachedSayVoices = new Set();
     try {
@@ -402,28 +448,37 @@ async function detectBestMacSayVoice(accent: "US" | "UK"): Promise<string> {
   }
 
   const preferred =
-    accent === "UK"
+    accent === "ZH"
       ? [
-          "Jamie (Premium)",
-          "Serena (Premium)",
-          "Daniel (Enhanced)",
-          "Kate (Enhanced)",
-          "Daniel",
+          "Tingting (Enhanced)",
+          "Tingting",
+          "Meijia (Enhanced)",
+          "Meijia",
+          "Eddy (中文（中国大陆）)",
+          "Flo (中文（中国大陆）)",
         ]
-      : [
-          "Zoe (Premium)",
-          "Ava (Premium)",
-          "Evan (Enhanced)",
-          "Samantha (Enhanced)",
-          "Samantha",
-        ];
+      : accent === "UK"
+        ? [
+            "Jamie (Premium)",
+            "Serena (Premium)",
+            "Daniel (Enhanced)",
+            "Kate (Enhanced)",
+            "Daniel",
+          ]
+        : [
+            "Zoe (Premium)",
+            "Ava (Premium)",
+            "Evan (Enhanced)",
+            "Samantha (Enhanced)",
+            "Samantha",
+          ];
 
   for (const name of preferred) {
     if (cachedSayVoices.has(name)) {
       return name;
     }
   }
-  return accent === "UK" ? "Daniel" : "Samantha";
+  return accent === "ZH" ? "Tingting" : accent === "UK" ? "Daniel" : "Samantha";
 }
 
 async function speakWithMacSay(
@@ -432,9 +487,10 @@ async function speakWithMacSay(
   rate: number,
   generation: number,
   activeKey: string,
+  activeSourceId: string | null,
 ): Promise<void> {
   if (!Zotero.isMac || generation !== runGeneration) {
-    emitStatus("idle", null);
+    emitStatus("idle", null, null);
     return;
   }
   const sayVoice = await detectBestMacSayVoice(voice.accent);
@@ -445,7 +501,7 @@ async function speakWithMacSay(
   const Subprocess = getSubprocess();
   let proc: any = null;
   try {
-    emitStatus("playing", activeKey);
+    emitStatus("playing", activeKey, activeSourceId);
     proc = await Subprocess.call({
       command: "/usr/bin/say",
       arguments: ["-v", sayVoice, "-r", wpm, text],
@@ -457,7 +513,7 @@ async function speakWithMacSay(
   } finally {
     if (activeProc === proc) activeProc = null;
     if (generation === runGeneration) {
-      emitStatus("idle", null);
+      emitStatus("idle", null, null);
     }
   }
 }
@@ -483,27 +539,37 @@ export function stopTTS() {
     } catch (_) {}
     activeProc = null;
   }
-  emitStatus("idle", null);
+  emitStatus("idle", null, null);
 }
 
-export async function toggleSpeakEnglish(rawText: string, forceRestart = false) {
-  const cleaned = normalizeEnglishText(rawText);
+export async function toggleSpeakText(
+  rawText: string,
+  options: { forceRestart?: boolean; sourceId?: string | null } = {},
+) {
+  const { forceRestart = false, sourceId = null } = options;
+  const cleaned = normalizeReadableText(rawText);
   if (!cleaned) {
     return;
   }
 
-  const voice = getSelectedVoice();
+  const lang = detectTextLanguage(cleaned);
+  const voice = lang === "zh" ? CHINESE_TTS_VOICE : getSelectedVoice();
   const rate = getSelectedRate();
   const activeKey = `${voice.id}|${fnv1aHex(cleaned)}`;
 
-  if (!forceRestart && currentStatus !== "idle" && currentActiveKey === activeKey) {
+  const isSameActive =
+    currentStatus !== "idle" &&
+    ((sourceId && currentActiveSourceId === sourceId) ||
+      (!sourceId && currentActiveKey === activeKey));
+
+  if (!forceRestart && isSameActive) {
     stopTTS();
     return;
   }
 
   stopTTS();
   const generation = runGeneration;
-  emitStatus("loading", activeKey);
+  emitStatus("loading", activeKey, sourceId);
 
   try {
     const cacheDir = await getCacheDir();
@@ -524,18 +590,28 @@ export async function toggleSpeakEnglish(rawText: string, forceRestart = false) 
     }
 
     if (ready) {
-      const played = await playMp3File(cachePath, rate, generation, activeKey);
+      const played = await playMp3File(
+        cachePath,
+        rate,
+        generation,
+        activeKey,
+        sourceId,
+      );
       if (played || generation !== runGeneration) {
         return;
       }
     }
 
     // Automatic offline / error fallback to macOS native voice
-    await speakWithMacSay(cleaned, voice, rate, generation, activeKey);
+    await speakWithMacSay(cleaned, voice, rate, generation, activeKey, sourceId);
   } catch (e) {
     Zotero.logError(e as Error);
     if (generation === runGeneration) {
-      emitStatus("idle", null);
+      emitStatus("idle", null, null);
     }
   }
+}
+
+export async function toggleSpeakEnglish(rawText: string, forceRestart = false) {
+  return toggleSpeakText(rawText, { forceRestart });
 }

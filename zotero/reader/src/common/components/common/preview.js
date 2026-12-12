@@ -1,4 +1,4 @@
-import React, { useContext, useRef } from 'react';
+import React, { useContext, useEffect, useRef, useState } from 'react';
 import { useLocalization } from '@fluent/react';
 import cx from 'classnames';
 import Editor from './editor';
@@ -130,6 +130,95 @@ export function PopupPreview(props) {
 			)}
 
 		</div>
+	);
+}
+
+// Shared lightweight TTS state subscription (single window listener for all cards)
+let _ttsState = { status: 'idle', sourceId: null };
+const _ttsSubscribers = new Set();
+let _ttsListenerAttached = false;
+
+function useAnnotationTTSStatus(annotationId) {
+	const [status, setStatus] = useState(() => (
+		_ttsState.sourceId === annotationId ? _ttsState.status : 'idle'
+	));
+
+	useEffect(() => {
+		if (!_ttsListenerAttached && typeof window !== 'undefined') {
+			_ttsListenerAttached = true;
+			window.addEventListener('zotero-mind-tts-state', (e) => {
+				let detail = e.detail || {};
+				_ttsState = {
+					status: detail.status || 'idle',
+					sourceId: detail.sourceId || null,
+				};
+				for (let fn of _ttsSubscribers) {
+					fn(_ttsState);
+				}
+			});
+		}
+		let listener = (next) => {
+			setStatus(next.sourceId === annotationId ? next.status : 'idle');
+		};
+		_ttsSubscribers.add(listener);
+		// Sync immediately in case state changed before mount
+		listener(_ttsState);
+		return () => {
+			_ttsSubscribers.delete(listener);
+		};
+	}, [annotationId]);
+
+	return status;
+}
+
+function SidebarTTSButton({ annotationId, text }) {
+	const ttsStatus = useAnnotationTTSStatus(annotationId);
+	const isPlaying = ttsStatus === 'playing';
+	const isLoading = ttsStatus === 'loading';
+
+	function handleClick(event) {
+		event.stopPropagation();
+		event.preventDefault();
+		window.dispatchEvent(new CustomEvent('zotero-mind-tts-toggle', {
+			detail: { id: annotationId, text },
+		}));
+	}
+
+	function handleMouseDown(event) {
+		event.stopPropagation();
+	}
+
+	return (
+		<button
+			type="button"
+			tabIndex={-1}
+			className={cx('tts-play-btn', {
+				'is-loading': isLoading,
+				'is-playing': isPlaying,
+			})}
+			title={isPlaying ? '停止朗读' : (isLoading ? '正在合成语音…' : '朗读（自动识别中英文）')}
+			onMouseDown={handleMouseDown}
+			onClick={handleClick}
+		>
+			{isPlaying ? (
+				<span className="tts-eq" aria-hidden="true">
+					<span className="bar b1"/>
+					<span className="bar b2"/>
+					<span className="bar b3"/>
+				</span>
+			) : isLoading ? (
+				<svg className="tts-spinner-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+					<circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeOpacity="0.22" strokeWidth="1.7"/>
+					<path d="M13.5 8a5.5 5.5 0 0 0-5.5-5.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"/>
+				</svg>
+			) : (
+				<svg className="tts-speaker-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+					<path d="M3.5 8.2h2.7l3.7-3.1c.4-.35 1-.06 1 .48v8.84c0 .54-.6.83-1 .48L6.2 11.8H3.5a.8.8 0 0 1-.8-.8V9a.8.8 0 0 1 .8-.8z"/>
+					<path d="M13.6 7.4a3.6 3.6 0 0 1 0 5.2"/>
+					<path d="M15.8 5.2a6.6 6.6 0 0 1 0 9.6"/>
+				</svg>
+			)}
+		</button>
 	);
 }
 
@@ -294,6 +383,7 @@ export function SidebarPreview(props) {
 
 	let resolvedPageLabel = annotation.pageLabel
 		|| (typeof annotation.position?.pageIndex === 'number' ? String(annotation.position.pageIndex + 1) : '');
+	let readableText = (annotation.text || annotation.comment || '').trim();
 
 	return (
 		<div
@@ -344,6 +434,9 @@ export function SidebarPreview(props) {
 							<div className="page-prefix">P.</div>
 							<div className="label">{resolvedPageLabel || '1'}</div>
 						</div>
+					)}
+					{readableText && (
+						<SidebarTTSButton annotationId={annotation.id} text={readableText}/>
 					)}
 				</div>
 				<div className="end">
