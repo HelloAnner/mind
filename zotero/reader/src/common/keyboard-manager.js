@@ -251,6 +251,11 @@ export class KeyboardManager {
 			event.preventDefault();
 			this._reader.redo();
 		}
+		else if (key === `${pm}-k`) {
+			event.preventDefault();
+			event.stopPropagation();
+			window.dispatchEvent(new CustomEvent('zotero-global-search-toggle'));
+		}
 		else if (key === `${pm}-f`) {
 			event.preventDefault();
 			this._reader.toggleFindPopup({ open: true });

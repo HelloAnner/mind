@@ -3,7 +3,6 @@ import { useLocalization } from '@fluent/react';
 import cx from 'classnames';
 import IconThumbnails from '../../../../res/icons/20/thumbnail.svg';
 import IconOutline from '../../../../res/icons/20/outline.svg';
-import SearchBox from './search-box';
 
 function Sidebar(props) {
 	let { l10n } = useLocalization();
@@ -123,13 +122,6 @@ function Sidebar(props) {
 					><IconOutline/></button>
 				</div>
 				<div className="end">
-					{props.view === 'outline' &&
-						<SearchBox
-							query={props.outlineQuery}
-							onInput={handleOutlineSearchInput}
-							placeholder={l10n.getString('reader-search-outline')}
-						/>
-					}
 				</div>
 			</div>
 			<div id="sidebarContent" className="sidebar-content">

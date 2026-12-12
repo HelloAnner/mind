@@ -90,6 +90,7 @@ class ReaderInstance {
 		this._isUninitialized = false;
 		this._isTabClosed = false;
 		this._customEventHandler = null;
+		this._globalSearchToggleHandler = null;
 		this._pendingWriteStateTimeout = null;
 		this._pendingWriteStateFunction = null;
 		this._readAloudGuidancePanel = null;
@@ -265,6 +266,9 @@ class ReaderInstance {
 		if (this._customEventHandler) {
 			this._iframeWindow.removeEventListener('customEvent', this._customEventHandler);
 		}
+		if (this._globalSearchToggleHandler) {
+			this._iframeWindow.removeEventListener('zotero-global-search-toggle', this._globalSearchToggleHandler);
+		}
 		this._customEventHandler = (event) => {
 			let data = event.detail.wrappedJSObject;
 			let append = data.append;
@@ -275,6 +279,10 @@ class ReaderInstance {
 			Zotero.Reader._dispatchEvent(data);
 		};
 		this._iframeWindow.addEventListener('customEvent', this._customEventHandler);
+		this._globalSearchToggleHandler = () => {
+			this._window?.ZoteroGlobalSearch?.toggle?.();
+		};
+		this._iframeWindow.addEventListener('zotero-global-search-toggle', this._globalSearchToggleHandler);
 
 		this._blockingObserver = new BlockingObserver({
 			shouldBlock(uri) {
@@ -852,6 +860,13 @@ class ReaderInstance {
 			}
 			catch {}
 			this._customEventHandler = null;
+		}
+		if (this._globalSearchToggleHandler && this._iframeWindow) {
+			try {
+				this._iframeWindow.removeEventListener('zotero-global-search-toggle', this._globalSearchToggleHandler);
+			}
+			catch {}
+			this._globalSearchToggleHandler = null;
 		}
 		if (this._iframe) {
 			this._iframe.removeEventListener('contextmenu', this._handleReaderTextboxContextMenuOpen);

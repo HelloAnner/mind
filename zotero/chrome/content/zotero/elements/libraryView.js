@@ -185,6 +185,13 @@
 								</toolbarbutton>
 								
 								<spacer flex="1"/>
+								<html:button id="zotero-tb-global-search-trigger" type="button" tabindex="-1"
+										title="全局搜索文档、笔记与标注 (⌘K)"
+										onclick="ZoteroGlobalSearch.open()">
+									<html:span class="zgs-trigger-icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="9" r="6"/><path d="M13.5 13.5L17.2 17.2"/></svg></html:span>
+									<html:span class="zgs-trigger-label">搜索文档、笔记、标注…</html:span>
+									<html:kbd class="zgs-trigger-kbd">⌘K</html:kbd>
+								</html:button>
 								<image id="zotero-tb-search-spinner" class="zotero-tb-search-spinner zotero-spinner-16"/>
 								<quick-search-textbox id="zotero-tb-search" timeout="250"
 										onkeydown="this.closest('library-view').handleSearchKeypress(this, event)"

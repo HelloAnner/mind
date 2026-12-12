@@ -1602,7 +1602,7 @@ var ZoteroPane = new function () {
 					ZoteroPane.libraryView.getElement(ZoteroPane.collectionsView.id).focus();
 					break;
 				case 'quicksearch':
-					ZoteroPane.libraryView.getElement('zotero-tb-search-textbox').select();
+					window.ZoteroGlobalSearch?.open?.();
 					break;
 				case 'newItem':
 					(async function () {
