@@ -261,6 +261,11 @@ export class KeyboardManager {
 			event.stopPropagation();
 			window.dispatchEvent(new CustomEvent('zotero-workspace-shortcut', { detail: { action: 'toggle-sidebar' } }));
 		}
+		else if ((code === `${pm}-KeyW` || key === `${pm}-w`) && !event.altKey && !event.shiftKey) {
+			event.preventDefault();
+			event.stopPropagation();
+			window.dispatchEvent(new CustomEvent('zotero-workspace-shortcut', { detail: { action: 'close-active' } }));
+		}
 		else if (code === `${pm}-Digit0`) {
 			event.preventDefault();
 			event.stopPropagation();

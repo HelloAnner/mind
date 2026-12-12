@@ -330,6 +330,9 @@ class ReaderInstance {
 			if (detail.action === 'toggle-sidebar') {
 				ws.toggleSidebar();
 			}
+			else if (detail.action === 'close-active') {
+				ws.closeActiveDocument?.();
+			}
 			else if (detail.action === 'library') {
 				ws.selectLibrary();
 			}
