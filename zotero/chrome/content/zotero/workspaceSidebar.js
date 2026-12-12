@@ -20,6 +20,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	const LS_WIDTH = 'zotero.workspace.sidebarWidth';
 	const LS_COLLAPSED = 'zotero.workspace.sidebarCollapsed';
 	const LS_RECENT = 'zotero.workspace.recentDocs';
+	const LS_RECENT_DISMISSED = 'zotero.workspace.recentDismissed';
 	const LS_ACTIVE_PANEL = 'zotero.workspace.activePanel';
 
 	const DEFAULT_WIDTH = 248;
@@ -150,6 +151,8 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	let _activePanel = 'reading'; // 'reading' | 'siblings' | 'outline' | 'recent'
 	let _selectedSiblingColID = null;
 	let _recentDocs = [];
+	let _dismissedRecentIDs = new Set();
+	let _lastRecordedActiveItemID = null;
 	let _fallbackRecentDocs = [];
 	let _unfiledReadableDocs = [];
 	let _renderTimer = null;
@@ -238,6 +241,11 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				let parsed = JSON.parse(rawRecent);
 				if (Array.isArray(parsed)) _recentDocs = parsed.slice(0, 16);
 			}
+			let rawDismissed = window.localStorage?.getItem(LS_RECENT_DISMISSED);
+			if (rawDismissed) {
+				let parsed = JSON.parse(rawDismissed);
+				if (Array.isArray(parsed)) _dismissedRecentIDs = new Set(parsed);
+			}
 		}
 		catch (_) {}
 	}
@@ -249,8 +257,28 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		catch (_) {}
 	}
 
-	function recordRecentDoc(entry) {
+	function saveDismissedRecent() {
+		try {
+			window.localStorage?.setItem(LS_RECENT_DISMISSED, JSON.stringify([..._dismissedRecentIDs].slice(-120)));
+		}
+		catch (_) {}
+	}
+
+	function dismissRecentDoc(itemID) {
+		if (!itemID) return;
+		_recentDocs = _recentDocs.filter(x => x.itemID !== itemID);
+		_dismissedRecentIDs.add(itemID);
+		saveRecentDocs();
+		saveDismissedRecent();
+	}
+
+	function recordRecentDoc(entry, { allowUndismiss = true } = {}) {
 		if (!entry || !entry.itemID) return;
+		if (_dismissedRecentIDs.has(entry.itemID)) {
+			if (!allowUndismiss) return;
+			_dismissedRecentIDs.delete(entry.itemID);
+			saveDismissedRecent();
+		}
 		_recentDocs = _recentDocs.filter(x => x.itemID !== entry.itemID);
 		_recentDocs.unshift({
 			itemID: entry.itemID,
@@ -573,7 +601,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		let seen = new Set();
 
 		for (let doc of _recentDocs) {
-			if (!doc.itemID || seen.has(doc.itemID)) continue;
+			if (!doc.itemID || seen.has(doc.itemID) || _dismissedRecentIDs.has(doc.itemID)) continue;
 			let it = Zotero.Items.get(doc.itemID);
 			if (!it || it.deleted) continue;
 			seen.add(doc.itemID);
@@ -591,7 +619,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 
 		if (merged.length < 10) {
 			for (let doc of _fallbackRecentDocs) {
-				if (!doc.itemID || seen.has(doc.itemID)) continue;
+				if (!doc.itemID || seen.has(doc.itemID) || _dismissedRecentIDs.has(doc.itemID)) continue;
 				seen.add(doc.itemID);
 				let openTab = openByItemID.get(doc.itemID) || null;
 				merged.push({
@@ -801,7 +829,13 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 					className: `zws-micro-btn${entry.pinned ? ' is-pinned' : ''}`,
 					title: entry.pinned ? '取消置顶' : '置顶在顶部',
 					dataset: { action: 'pin', tabId: entry.tabID, pinned: entry.pinned ? '1' : '0' },
-				}, createSvgIcon('pin'))
+				}, createSvgIcon('pin')),
+				h('button', {
+					type: 'button',
+					className: 'zws-micro-btn is-close',
+					title: '从正在阅读清除 (⌘W)',
+					dataset: { action: 'close', tabId: entry.tabID },
+				}, createSvgIcon('close'))
 			);
 
 			let card = h('div', {
@@ -946,6 +980,14 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 						h('div', { className: 'zws-doc-body' },
 							h('div', { className: 'zws-doc-title' }, doc.title),
 							h('div', { className: 'zws-doc-meta' }, ...metaNodes)
+						),
+						h('div', { className: 'zws-doc-actions' },
+							h('button', {
+								type: 'button',
+								className: 'zws-micro-btn is-close',
+								title: '从最近阅读清除',
+								dataset: { action: 'remove-recent', itemId: doc.itemID },
+							}, createSvgIcon('close'))
 						)
 					)
 				)
@@ -957,6 +999,18 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	function render() {
 		if (!_sidebarEl || !_panelBodyEl) return;
 		let entries = getReaderTabEntries();
+		let active = entries.find(e => e.active);
+		if (active?.itemID) {
+			let switchedDoc = active.itemID !== _lastRecordedActiveItemID;
+			_lastRecordedActiveItemID = active.itemID;
+			recordRecentDoc({
+				itemID: active.itemID,
+				title: active.title,
+				format: active.format,
+				lastPage: active.currentPage,
+			}, { allowUndismiss: switchedDoc });
+		}
+
 		let siblingCtx = getSiblingContext(entries);
 		let recentDocs = getMergedRecentDocs(entries);
 
@@ -973,17 +1027,6 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		}
 		else {
 			renderReadingPanel(entries);
-		}
-
-		// Auto-record active doc so recent history stays rich
-		let active = entries.find(e => e.active);
-		if (active?.itemID) {
-			recordRecentDoc({
-				itemID: active.itemID,
-				title: active.title,
-				format: active.format,
-				lastPage: active.currentPage,
-			});
 		}
 	}
 
@@ -1319,7 +1362,19 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 							lastPage: entry.currentPage,
 						});
 					}
+					if (entry?.pinned && Zotero_Tabs.setPinned) {
+						try { Zotero_Tabs.setPinned(tabId, false); } catch (_) {}
+					}
 					Zotero_Tabs.close(tabId);
+				}
+				return;
+			}
+			if (action === 'remove-recent') {
+				e.stopPropagation();
+				let itemId = parseInt(actionEl.dataset.itemId, 10);
+				if (!Number.isNaN(itemId)) {
+					dismissRecentDoc(itemId);
+					scheduleRender(0);
 				}
 				return;
 			}
