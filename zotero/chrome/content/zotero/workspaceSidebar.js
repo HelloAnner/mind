@@ -721,7 +721,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			return;
 		}
 
-		let list = h('div', { className: 'zws-sibling-list' });
+		let list = h('div', { className: 'zws-reading-list' });
 		for (let doc of siblingCtx.docs) {
 			let formatCls = doc.format === 'EPUB' ? 'is-epub' : 'is-pdf';
 			let metaNodes = [];
@@ -738,20 +738,23 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			metaNodes.push(h('span', null, infoParts.join(' · ')));
 
 			list.appendChild(
-				h('button', {
-					type: 'button',
-					className: `zws-sibling-card${doc.isActive ? ' is-active' : ''}${doc.openTab && !doc.isActive ? ' is-open' : ''}`,
-					title: doc.title,
-					dataset: {
-						action: 'open-sibling',
-						itemId: doc.itemID,
-						tabId: doc.openTab?.tabID || '',
-					},
+				h('div', {
+					className: `zws-doc-card${doc.isActive ? ' is-active' : ''}`,
 				},
-					h('span', { className: `zws-doc-icon ${formatCls}` }, createSvgIcon(doc.format === 'EPUB' ? 'epub' : 'pdf')),
-					h('div', { className: 'zws-doc-body' },
-						h('div', { className: 'zws-doc-title' }, doc.title),
-						h('div', { className: 'zws-doc-meta' }, ...metaNodes)
+					h('div', {
+						className: 'zws-doc-row',
+						title: doc.title,
+						dataset: {
+							action: 'open-sibling',
+							itemId: doc.itemID,
+							tabId: doc.openTab?.tabID || '',
+						},
+					},
+						h('span', { className: `zws-doc-icon ${formatCls}` }, createSvgIcon(doc.format === 'EPUB' ? 'epub' : 'pdf')),
+						h('div', { className: 'zws-doc-body' },
+							h('div', { className: 'zws-doc-title' }, doc.title),
+							h('div', { className: 'zws-doc-meta' }, ...metaNodes)
+						)
 					)
 				)
 			);
@@ -759,7 +762,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 
 		_panelBodyEl.replaceChildren(header, list);
 
-		let activeSibling = list.querySelector('.zws-sibling-card.is-active');
+		let activeSibling = list.querySelector('.zws-doc-card.is-active');
 		if (activeSibling) {
 			try { activeSibling.scrollIntoView({ block: 'nearest' }); } catch (_) {}
 		}
@@ -911,7 +914,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			return;
 		}
 
-		let list = h('div', { className: 'zws-recent-list' });
+		let list = h('div', { className: 'zws-reading-list' });
 		for (let doc of recentDocs) {
 			let formatCls = doc.format === 'EPUB' ? 'is-epub' : 'is-pdf';
 			let metaNodes = [];
@@ -921,24 +924,29 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			else if (doc.openTab) {
 				metaNodes.push(h('span', { className: 'zws-open-tag' }, '正在阅读'));
 			}
-			if (doc.lastPage) {
-				metaNodes.push(h('span', null, `p.${doc.lastPage}`));
-			}
+			let infoParts = [];
+			if (doc.lastPage) infoParts.push(`p.${doc.lastPage}`);
+			else infoParts.push(doc.format);
+			metaNodes.push(h('span', null, infoParts.join(' · ')));
+
 			list.appendChild(
-				h('button', {
-					type: 'button',
-					className: `zws-recent-item${doc.isActive ? ' is-active' : ''}`,
-					title: doc.title,
-					dataset: {
-						action: 'reopen',
-						itemId: doc.itemID,
-						tabId: doc.openTab?.tabID || '',
-					},
+				h('div', {
+					className: `zws-doc-card${doc.isActive ? ' is-active' : ''}`,
 				},
-					h('span', { className: `zws-recent-icon ${formatCls}` }, createSvgIcon(doc.format === 'EPUB' ? 'epub' : 'pdf')),
-					h('div', { className: 'zws-recent-body' },
-						h('div', { className: 'zws-recent-title' }, doc.title),
-						metaNodes.length ? h('div', { className: 'zws-doc-meta' }, ...metaNodes) : null
+					h('div', {
+						className: 'zws-doc-row',
+						title: doc.title,
+						dataset: {
+							action: 'reopen',
+							itemId: doc.itemID,
+							tabId: doc.openTab?.tabID || '',
+						},
+					},
+						h('span', { className: `zws-doc-icon ${formatCls}` }, createSvgIcon(doc.format === 'EPUB' ? 'epub' : 'pdf')),
+						h('div', { className: 'zws-doc-body' },
+							h('div', { className: 'zws-doc-title' }, doc.title),
+							h('div', { className: 'zws-doc-meta' }, ...metaNodes)
+						)
 					)
 				)
 			);
