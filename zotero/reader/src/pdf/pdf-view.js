@@ -547,16 +547,21 @@ class PDFView {
 			this._iframeWindow.PDFViewerApplication.pdfViewer.spreadMode = state.spreadMode;
 		}
 
+		// Always adapt PDF width to the center reading viewport on open so text never clips
+		// behind sidebars due to stale saved zoom percentages.
+		let effectiveScale = state.scale === 'page-fit' ? 'page-fit' : 'page-width';
+		this._iframeWindow.PDFViewerApplication.pdfViewer.currentScaleValue = effectiveScale;
+
 		// Do this now and after pages are fully loaded.
 		// For most PDFs the first one is enough and happens immediately,
 		// for other PDFs we are repeating the navigation to correct it
 		if (!skipScroll) {
 			let dest = [null,
 				{ name: 'XYZ' },
-				// top/left must be null to be ignored
-				state.left || null,
+				// Reset horizontal offset so page-width fills the viewport cleanly without clipping
+				null,
 				state.top === undefined ? null : state.top,
-				parseInt(state.scale) ? state.scale / 100 : state.scale];
+				effectiveScale];
 
 			this._iframeWindow.PDFViewerApplication.pdfViewer.scrollPageIntoView({
 				pageNumber: (state.pageIndex || 0) + 1,
@@ -582,10 +587,9 @@ class PDFView {
 		if (!this._destroyed && !skipScroll) {
 			let dest = [null,
 				{ name: 'XYZ' },
-				// top/left must be null to be ignored
-				state.left || null,
+				null,
 				state.top === undefined ? null : state.top,
-				parseInt(state.scale) ? state.scale / 100 : state.scale];
+				effectiveScale];
 
 			this._iframeWindow.PDFViewerApplication.pdfViewer.scrollPageIntoView({
 				pageNumber: (state.pageIndex || 0) + 1,
@@ -4355,14 +4359,19 @@ class PDFView {
 
 	_handleViewAreaUpdate = (event) => {
 		let { scale, top, left } = event.location;
+		let pdfViewer = this._iframeWindow.PDFViewerApplication.pdfViewer;
+		let currentScaleValue = pdfViewer.currentScaleValue;
+		if (currentScaleValue === 'page-width' || currentScaleValue === 'page-fit' || currentScaleValue === 'auto') {
+			scale = currentScaleValue;
+		}
 		let pageIndex = event.location.pageNumber - 1;
 		this._onChangeViewState({
 			pageIndex,
 			scale,
 			top,
 			left,
-			scrollMode: this._iframeWindow.PDFViewerApplication.pdfViewer.scrollMode,
-			spreadMode: this._iframeWindow.PDFViewerApplication.pdfViewer.spreadMode
+			scrollMode: pdfViewer.scrollMode,
+			spreadMode: pdfViewer.spreadMode
 		});
 		if (!this._pendingHistorySave && !this._navigationGroup) {
 			this._history.save({ dest: [pageIndex, { name: 'XYZ' }, left, top, null] }, true);

@@ -20,8 +20,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	const LS_WIDTH = 'zotero.workspace.sidebarWidth';
 	const LS_COLLAPSED = 'zotero.workspace.sidebarCollapsed';
 	const LS_RECENT = 'zotero.workspace.recentDocs';
-	const LS_RECENT_OPEN = 'zotero.workspace.recentOpen';
-	const LS_OUTLINE_OPEN = 'zotero.workspace.outlineOpen';
+	const LS_ACTIVE_PANEL = 'zotero.workspace.activePanel';
 
 	const DEFAULT_WIDTH = 248;
 	const MIN_WIDTH = 196;
@@ -122,6 +121,14 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				['path', { d: 'M8 5v3.2l2.1 1.3' }],
 			],
 		},
+		reading: {
+			viewBox: '0 0 20 20',
+			strokeWidth: '1.6',
+			shapes: [
+				['path', { d: 'M3.5 5.2A1.7 1.7 0 0 1 5.2 3.5H10v13H5.2a1.7 1.7 0 0 0-1.7 1.7v-13z' }],
+				['path', { d: 'M16.5 5.2a1.7 1.7 0 0 0-1.7-1.7H10v13h4.8a1.7 1.7 0 0 1 1.7 1.7v-13z' }],
+			],
+		},
 	};
 
 	let _initialized = false;
@@ -129,21 +136,19 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	let _resizerEl = null;
 	let _expandBtnEl = null;
 	let _navEl = null;
-	let _readingListEl = null;
-	let _readingCountEl = null;
-	let _recentHeaderEl = null;
-	let _recentListEl = null;
+	let _panelBodyEl = null;
 
 	let _collapsed = false;
 	let _width = DEFAULT_WIDTH;
-	let _recentOpen = true;
-	let _outlineOpen = true;
+	let _activePanel = 'reading'; // 'reading' | 'outline' | 'recent'
 	let _recentDocs = [];
 	let _fallbackRecentDocs = [];
 	let _renderTimer = null;
 	let _pollTimer = null;
 	let _dragTabID = null;
 	let _lastToggleAt = 0;
+	let _isResizing = false;
+	let _pendingRenderAfterResize = false;
 
 	// ---- Pure DOM Helpers ----
 
@@ -215,10 +220,10 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			let w = parseInt(window.localStorage?.getItem(LS_WIDTH), 10);
 			if (w >= MIN_WIDTH && w <= MAX_WIDTH) _width = w;
 			_collapsed = window.localStorage?.getItem(LS_COLLAPSED) === 'true';
-			let ro = window.localStorage?.getItem(LS_RECENT_OPEN);
-			if (ro !== null) _recentOpen = ro === 'true';
-			let oo = window.localStorage?.getItem(LS_OUTLINE_OPEN);
-			if (oo !== null) _outlineOpen = oo === 'true';
+			let savedPanel = window.localStorage?.getItem(LS_ACTIVE_PANEL);
+			if (savedPanel === 'reading' || savedPanel === 'outline' || savedPanel === 'recent') {
+				_activePanel = savedPanel;
+			}
 			let rawRecent = window.localStorage?.getItem(LS_RECENT);
 			if (rawRecent) {
 				let parsed = JSON.parse(rawRecent);
@@ -376,7 +381,6 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	// ---- Rendering ----
 
 	function applySidebarState() {
-		document.documentElement.style.setProperty('--zws-sidebar-width', `${_width}px`);
 		document.documentElement.toggleAttribute('zws-collapsed', _collapsed);
 		if (_sidebarEl) {
 			_sidebarEl.style.width = `${_width}px`;
@@ -393,12 +397,45 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		}
 	}
 
-	function renderNav() {
+	function getMergedRecentDocs(openEntries) {
+		let openItemIDs = new Set(openEntries.map(e => e.itemID).filter(Boolean));
+		let merged = [];
+		let seen = new Set();
+
+		for (let doc of _recentDocs) {
+			if (!doc.itemID || openItemIDs.has(doc.itemID) || seen.has(doc.itemID)) continue;
+			let it = Zotero.Items.get(doc.itemID);
+			if (!it || it.deleted) continue;
+			seen.add(doc.itemID);
+			merged.push({
+				itemID: doc.itemID,
+				title: it.parentItem?.getField('title') || it.getField('title') || doc.title,
+				format: doc.format || (it.attachmentContentType === 'application/epub+zip' ? 'EPUB' : 'PDF'),
+				lastPage: doc.lastPage || null,
+			});
+			if (merged.length >= 14) break;
+		}
+
+		if (merged.length < 10) {
+			for (let doc of _fallbackRecentDocs) {
+				if (!doc.itemID || openItemIDs.has(doc.itemID) || seen.has(doc.itemID)) continue;
+				seen.add(doc.itemID);
+				merged.push(doc);
+				if (merged.length >= 10) break;
+			}
+		}
+		return merged;
+	}
+
+	function renderNav(entries, recentDocs) {
 		let libActive = isLibraryActive();
+		let activeEntry = entries.find(e => e.active) || null;
+		let outlineCount = activeEntry?.outline?.length ? flattenOutline(activeEntry.outline, 200).length : 0;
+
 		_navEl.replaceChildren(
 			h('button', {
 				type: 'button',
-				className: `zws-nav-item${libActive ? ' is-active' : ''}`,
+				className: `zws-nav-item${libActive ? ' is-library-active' : ''}`,
 				title: '返回完整书库分类与列表 (⌘0)',
 				dataset: { action: 'library' },
 			},
@@ -415,49 +452,45 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				h('span', { className: 'zws-nav-icon' }, createSvgIcon('search')),
 				h('span', { className: 'zws-nav-label' }, '全局搜索'),
 				h('kbd', { className: 'zws-kbd' }, '⌘K')
+			),
+			h('div', { className: 'zws-nav-divider' }),
+			h('button', {
+				type: 'button',
+				className: `zws-nav-item${_activePanel === 'reading' ? ' is-active' : ''}`,
+				title: '查看并切换当前正在阅读的文档',
+				dataset: { action: 'panel', panel: 'reading' },
+			},
+				h('span', { className: 'zws-nav-icon' }, createSvgIcon('reading')),
+				h('span', { className: 'zws-nav-label' }, '正在阅读'),
+				h('span', { className: 'zws-nav-badge' }, entries.length)
+			),
+			h('button', {
+				type: 'button',
+				className: `zws-nav-item${_activePanel === 'outline' ? ' is-active' : ''}`,
+				title: '查看当前阅读文档的目录大纲',
+				dataset: { action: 'panel', panel: 'outline' },
+			},
+				h('span', { className: 'zws-nav-icon' }, createSvgIcon('outline')),
+				h('span', { className: 'zws-nav-label' }, '目录'),
+				outlineCount > 0 ? h('span', { className: 'zws-nav-badge' }, outlineCount) : null
+			),
+			h('button', {
+				type: 'button',
+				className: `zws-nav-item${_activePanel === 'recent' ? ' is-active' : ''}`,
+				title: '查看并重新打开最近阅读过的文档',
+				dataset: { action: 'panel', panel: 'recent' },
+			},
+				h('span', { className: 'zws-nav-icon' }, createSvgIcon('clock')),
+				h('span', { className: 'zws-nav-label' }, '最近阅读'),
+				recentDocs.length > 0 ? h('span', { className: 'zws-nav-badge' }, recentDocs.length) : null
 			)
 		);
 	}
 
-	function buildOutlineNode(entry) {
-		if (!entry.active || !_outlineOpen || !entry.outline || !entry.outline.length) {
-			return null;
-		}
-		let rows = flattenOutline(entry.outline, 140);
-		if (!rows.length) return null;
-		let activePathKey = entry.outlinePath?.length ? entry.outlinePath.join('-') : null;
-
-		let list = h('div', { className: 'zws-outline' },
-			rows.map(row => {
-				let isActive = activePathKey === row.pathKey;
-				return h('button', {
-					type: 'button',
-					className: `zws-outline-item${isActive ? ' is-active' : ''}`,
-					style: { '--depth': Math.min(row.depth, 4) },
-					title: row.title,
-					dataset: {
-						action: 'outline-jump',
-						tabId: entry.tabID,
-						pathKey: row.pathKey,
-					},
-				},
-					h('span', { className: 'zws-outline-dot' }),
-					h('span', { className: 'zws-outline-text' }, row.title)
-				);
-			})
-		);
-		// Attach location map directly on element for click handler
-		list._outlineRowMap = new Map(rows.map(r => [r.pathKey, r.location]));
-		list._reader = entry.reader;
-		return list;
-	}
-
-	function renderReadingList(entries) {
-		_readingCountEl.textContent = String(entries.length);
-
+	function renderReadingPanel(entries) {
 		if (!entries.length) {
-			_readingListEl.replaceChildren(
-				h('div', { className: 'zws-empty-reading' },
+			_panelBodyEl.replaceChildren(
+				h('div', { className: 'zws-empty-state' },
 					h('div', { className: 'zws-empty-title' }, '暂无正在阅读的文档'),
 					h('div', { className: 'zws-empty-sub' }, '按 ⌘K 搜索或从书库打开文档')
 				)
@@ -465,7 +498,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			return;
 		}
 
-		let frag = document.createDocumentFragment();
+		let list = h('div', { className: 'zws-reading-list' });
 		entries.forEach((entry, idx) => {
 			let metaParts = [];
 			if (entry.currentPage) {
@@ -478,19 +511,10 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				metaParts.push(`⌘${idx + 1}`);
 			}
 
-			let hasOutline = !!(entry.outline && entry.outline.length);
 			let iconName = entry.format === 'EPUB' ? 'epub' : 'pdf';
 			let formatCls = entry.format === 'EPUB' ? 'is-epub' : 'is-pdf';
 
 			let actions = h('div', { className: 'zws-doc-actions' },
-				entry.active && hasOutline
-					? h('button', {
-						type: 'button',
-						className: `zws-micro-btn${_outlineOpen ? ' is-on' : ''}`,
-						title: _outlineOpen ? '收起目录大纲' : '展开目录大纲',
-						dataset: { action: 'toggle-outline' },
-					}, createSvgIcon('outline'))
-					: null,
 				h('button', {
 					type: 'button',
 					className: `zws-micro-btn${entry.pinned ? ' is-pinned' : ''}`,
@@ -526,72 +550,101 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 						)
 					),
 					actions
-				),
-				buildOutlineNode(entry)
+				)
 			);
-			frag.appendChild(card);
+			list.appendChild(card);
 		});
 
-		_readingListEl.replaceChildren(frag);
+		_panelBodyEl.replaceChildren(list);
+	}
 
-		// Keep active outline item gently visible inside its scroll box
-		let activeOutlineItem = _readingListEl.querySelector('.zws-outline-item.is-active');
+	function renderOutlinePanel(entries) {
+		let active = entries.find(e => e.active) || null;
+		if (!active) {
+			let fallbackDoc = entries[0] || null;
+			_panelBodyEl.replaceChildren(
+				h('div', { className: 'zws-empty-state' },
+					h('div', { className: 'zws-empty-title' }, '当前未处于文档阅读视图'),
+					h('div', { className: 'zws-empty-sub' }, fallbackDoc ? '切换到已打开的文档即可查看目录' : '打开任意 PDF 或 EPUB 文档后在此查看目录'),
+					fallbackDoc
+						? h('button', {
+							type: 'button',
+							className: 'zws-empty-btn',
+							dataset: { action: 'select', tabId: fallbackDoc.tabID },
+						}, '回到当前文档')
+						: null
+				)
+			);
+			return;
+		}
+
+		let pageText = active.currentPage
+			? (active.pagesCount ? `p.${active.currentPage}/${active.pagesCount}` : `p.${active.currentPage}`)
+			: active.format;
+
+		let header = h('div', { className: 'zws-outline-doc-header' },
+			h('div', { className: 'zws-outline-doc-title', title: active.title }, active.title),
+			h('div', { className: 'zws-outline-doc-meta' }, pageText)
+		);
+
+		let rows = active.outline?.length ? flattenOutline(active.outline, 240) : [];
+		if (!rows.length) {
+			_panelBodyEl.replaceChildren(
+				header,
+				h('div', { className: 'zws-empty-state' },
+					h('div', { className: 'zws-empty-title' }, '当前文档暂无目录'),
+					h('div', { className: 'zws-empty-sub' }, '该文档未内置章节书签信息')
+				)
+			);
+			return;
+		}
+
+		let activePathKey = active.outlinePath?.length ? active.outlinePath.join('-') : null;
+		let list = h('div', { className: 'zws-outline-full' },
+			rows.map(row => {
+				let isActive = activePathKey === row.pathKey;
+				return h('button', {
+					type: 'button',
+					className: `zws-outline-item${isActive ? ' is-active' : ''}${row.depth === 0 ? ' is-root' : ''}`,
+					style: { '--depth': Math.min(row.depth, 4) },
+					title: row.title,
+					dataset: {
+						action: 'outline-jump',
+						tabId: active.tabID,
+						pathKey: row.pathKey,
+					},
+				},
+					h('span', { className: 'zws-outline-dot' }),
+					h('span', { className: 'zws-outline-text' }, row.title)
+				);
+			})
+		);
+		list._outlineRowMap = new Map(rows.map(r => [r.pathKey, r.location]));
+		list._reader = active.reader;
+
+		_panelBodyEl.replaceChildren(header, list);
+
+		let activeOutlineItem = list.querySelector('.zws-outline-item.is-active');
 		if (activeOutlineItem) {
 			try { activeOutlineItem.scrollIntoView({ block: 'nearest' }); } catch (_) {}
 		}
 	}
 
-	function renderRecentList(openEntries) {
-		let openItemIDs = new Set(openEntries.map(e => e.itemID).filter(Boolean));
-		let merged = [];
-		let seen = new Set();
-
-		for (let doc of _recentDocs) {
-			if (!doc.itemID || openItemIDs.has(doc.itemID) || seen.has(doc.itemID)) continue;
-			let it = Zotero.Items.get(doc.itemID);
-			if (!it || it.deleted) continue;
-			seen.add(doc.itemID);
-			merged.push({
-				itemID: doc.itemID,
-				title: it.parentItem?.getField('title') || it.getField('title') || doc.title,
-				format: doc.format || (it.attachmentContentType === 'application/epub+zip' ? 'EPUB' : 'PDF'),
-				lastPage: doc.lastPage || null,
-			});
-			if (merged.length >= 8) break;
-		}
-
-		if (merged.length < 6) {
-			for (let doc of _fallbackRecentDocs) {
-				if (!doc.itemID || openItemIDs.has(doc.itemID) || seen.has(doc.itemID)) continue;
-				seen.add(doc.itemID);
-				merged.push(doc);
-				if (merged.length >= 6) break;
-			}
-		}
-
-		_recentHeaderEl.replaceChildren(
-			h('span', { className: 'zws-section-chevron' }, createSvgIcon(_recentOpen ? 'chevronDown' : 'chevronRight')),
-			h('span', { className: 'zws-section-title-text' }, '最近阅读'),
-			h('span', { className: 'zws-section-count' }, merged.length)
-		);
-
-		if (!_recentOpen) {
-			_recentListEl.setAttribute('hidden', 'hidden');
-			return;
-		}
-		_recentListEl.removeAttribute('hidden');
-
-		if (!merged.length) {
-			_recentListEl.replaceChildren(
-				h('div', { className: 'zws-recent-empty' }, '暂无历史记录')
+	function renderRecentPanel(recentDocs) {
+		if (!recentDocs.length) {
+			_panelBodyEl.replaceChildren(
+				h('div', { className: 'zws-empty-state' },
+					h('div', { className: 'zws-empty-title' }, '暂无最近阅读记录'),
+					h('div', { className: 'zws-empty-sub' }, '阅读或关闭的文档会自动收录在这里')
+				)
 			);
 			return;
 		}
 
-		let frag = document.createDocumentFragment();
-		for (let doc of merged) {
+		let list = h('div', { className: 'zws-recent-list' });
+		for (let doc of recentDocs) {
 			let formatCls = doc.format === 'EPUB' ? 'is-epub' : 'is-pdf';
-			frag.appendChild(
+			list.appendChild(
 				h('button', {
 					type: 'button',
 					className: 'zws-recent-item',
@@ -599,19 +652,34 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 					dataset: { action: 'reopen', itemId: doc.itemID },
 				},
 					h('span', { className: `zws-recent-icon ${formatCls}` }, createSvgIcon(doc.format === 'EPUB' ? 'epub' : 'pdf')),
-					h('span', { className: 'zws-recent-title' }, doc.title)
+					h('div', { className: 'zws-recent-body' },
+						h('div', { className: 'zws-recent-title' }, doc.title),
+						doc.lastPage
+							? h('div', { className: 'zws-recent-meta' }, `上次读到 p.${doc.lastPage}`)
+							: null
+					)
 				)
 			);
 		}
-		_recentListEl.replaceChildren(frag);
+		_panelBodyEl.replaceChildren(list);
 	}
 
 	function render() {
-		if (!_sidebarEl) return;
+		if (!_sidebarEl || !_panelBodyEl) return;
 		let entries = getReaderTabEntries();
-		renderNav();
-		renderReadingList(entries);
-		renderRecentList(entries);
+		let recentDocs = getMergedRecentDocs(entries);
+
+		renderNav(entries, recentDocs);
+
+		if (_activePanel === 'outline') {
+			renderOutlinePanel(entries);
+		}
+		else if (_activePanel === 'recent') {
+			renderRecentPanel(recentDocs);
+		}
+		else {
+			renderReadingPanel(entries);
+		}
 
 		// Auto-record active doc so recent history stays rich
 		let active = entries.find(e => e.active);
@@ -626,6 +694,10 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	}
 
 	function scheduleRender(delay = 30) {
+		if (_isResizing) {
+			_pendingRenderAfterResize = true;
+			return;
+		}
 		clearTimeout(_renderTimer);
 		_renderTimer = setTimeout(() => {
 			try { render(); } catch (e) { Zotero.logError(e); }
@@ -658,41 +730,97 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	}
 
 	function setupResizer() {
-		let startX = 0;
+		let startScreenX = 0;
 		let startW = _width;
-		let dragging = false;
+		let appliedW = _width;
+		let pendingW = _width;
+		let activePointerId = null;
+		let rafId = 0;
 
-		const onMove = (e) => {
-			if (!dragging) return;
-			let nextW = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, startW + (e.clientX - startX)));
-			_width = Math.round(nextW);
-			document.documentElement.style.setProperty('--zws-sidebar-width', `${_width}px`);
-			if (_sidebarEl) _sidebarEl.style.width = `${_width}px`;
+		const flushWidth = () => {
+			rafId = 0;
+			if (pendingW === appliedW) return;
+			appliedW = pendingW;
+			_width = appliedW;
+			if (_sidebarEl) _sidebarEl.style.width = `${appliedW}px`;
 		};
 
-		const onUp = () => {
-			if (!dragging) return;
-			dragging = false;
+		const onPointerMove = (e) => {
+			if (!_isResizing || (activePointerId !== null && e.pointerId !== activePointerId)) return;
+			let nextW = Math.round(Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, startW + (e.screenX - startScreenX))));
+			if (nextW === pendingW) return;
+			pendingW = nextW;
+			if (!rafId) {
+				rafId = window.requestAnimationFrame(flushWidth);
+			}
+		};
+
+		const finishResize = (e) => {
+			if (!_isResizing) return;
+			if (e && activePointerId !== null && e.pointerId !== undefined && e.pointerId !== activePointerId) return;
+			_isResizing = false;
+			if (rafId) {
+				window.cancelAnimationFrame(rafId);
+				rafId = 0;
+			}
+			flushWidth();
+			if (activePointerId !== null) {
+				try {
+					if (_resizerEl.hasPointerCapture?.(activePointerId)) {
+						_resizerEl.releasePointerCapture(activePointerId);
+					}
+				}
+				catch (_) {}
+				activePointerId = null;
+			}
 			_resizerEl.classList.remove('is-dragging');
-			window.removeEventListener('mousemove', onMove, true);
-			window.removeEventListener('mouseup', onUp, true);
+			document.documentElement.removeAttribute('zws-resizing');
+			window.removeEventListener('pointermove', onPointerMove, true);
+			window.removeEventListener('pointerup', finishResize, true);
+			window.removeEventListener('pointercancel', finishResize, true);
+			_resizerEl.removeEventListener('lostpointercapture', finishResize);
+			window.removeEventListener('blur', finishResize);
 			try { window.localStorage?.setItem(LS_WIDTH, String(_width)); } catch (_) {}
+			if (_pendingRenderAfterResize) {
+				_pendingRenderAfterResize = false;
+				scheduleRender(0);
+			}
 		};
 
-		_resizerEl.addEventListener('mousedown', (e) => {
+		_resizerEl.addEventListener('pointerdown', (e) => {
 			if (e.button !== 0) return;
 			e.preventDefault();
-			dragging = true;
-			startX = e.clientX;
-			startW = _width;
+			e.stopPropagation();
+			_isResizing = true;
+			_pendingRenderAfterResize = false;
+			activePointerId = e.pointerId;
+			startScreenX = e.screenX;
+			startW = _sidebarEl ? Math.round(_sidebarEl.getBoundingClientRect().width) : _width;
+			appliedW = startW;
+			pendingW = startW;
 			_resizerEl.classList.add('is-dragging');
-			window.addEventListener('mousemove', onMove, true);
-			window.addEventListener('mouseup', onUp, true);
+			document.documentElement.setAttribute('zws-resizing', 'true');
+			try {
+				_resizerEl.setPointerCapture(e.pointerId);
+			}
+			catch (_) {}
+			window.addEventListener('pointermove', onPointerMove, true);
+			window.addEventListener('pointerup', finishResize, true);
+			window.addEventListener('pointercancel', finishResize, true);
+			_resizerEl.addEventListener('lostpointercapture', finishResize);
+			window.addEventListener('blur', finishResize);
+		});
+
+		_resizerEl.addEventListener('dblclick', (e) => {
+			e.preventDefault();
+			_width = DEFAULT_WIDTH;
+			if (_sidebarEl) _sidebarEl.style.width = `${_width}px`;
+			try { window.localStorage?.setItem(LS_WIDTH, String(_width)); } catch (_) {}
 		});
 	}
 
 	function setupDragReorder() {
-		_readingListEl.addEventListener('dragstart', (e) => {
+		_panelBodyEl.addEventListener('dragstart', (e) => {
 			let card = e.target.closest('.zws-doc-card');
 			if (!card) return;
 			_dragTabID = card.dataset.tabId;
@@ -701,7 +829,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			try { e.dataTransfer.setData('text/plain', _dragTabID); } catch (_) {}
 		});
 
-		_readingListEl.addEventListener('dragover', (e) => {
+		_panelBodyEl.addEventListener('dragover', (e) => {
 			if (!_dragTabID) return;
 			let card = e.target.closest('.zws-doc-card');
 			if (!card || card.dataset.tabId === _dragTabID) return;
@@ -711,24 +839,24 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			let rect = card.getBoundingClientRect();
 			let after = e.clientY > rect.top + rect.height / 2;
 
-			for (let el of _readingListEl.querySelectorAll('.drop-before, .drop-after')) {
+			for (let el of _panelBodyEl.querySelectorAll('.drop-before, .drop-after')) {
 				if (el !== card) el.classList.remove('drop-before', 'drop-after');
 			}
 			card.classList.toggle('drop-before', !after);
 			card.classList.toggle('drop-after', after);
 		});
 
-		_readingListEl.addEventListener('dragleave', (e) => {
+		_panelBodyEl.addEventListener('dragleave', (e) => {
 			let card = e.target.closest('.zws-doc-card');
 			if (card && !card.contains(e.relatedTarget)) {
 				card.classList.remove('drop-before', 'drop-after');
 			}
 		});
 
-		_readingListEl.addEventListener('drop', (e) => {
+		_panelBodyEl.addEventListener('drop', (e) => {
 			if (!_dragTabID) return;
 			let card = e.target.closest('.zws-doc-card');
-			for (let el of _readingListEl.querySelectorAll('.drop-before, .drop-after, .is-dragging')) {
+			for (let el of _panelBodyEl.querySelectorAll('.drop-before, .drop-after, .is-dragging')) {
 				el.classList.remove('drop-before', 'drop-after', 'is-dragging');
 			}
 			if (!card || card.dataset.tabId === _dragTabID) {
@@ -753,9 +881,9 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			scheduleRender(0);
 		});
 
-		_readingListEl.addEventListener('dragend', () => {
+		_panelBodyEl.addEventListener('dragend', () => {
 			_dragTabID = null;
-			for (let el of _readingListEl.querySelectorAll('.drop-before, .drop-after, .is-dragging')) {
+			for (let el of _panelBodyEl.querySelectorAll('.drop-before, .drop-after, .is-dragging')) {
 				el.classList.remove('drop-before', 'drop-after', 'is-dragging');
 			}
 		});
@@ -779,29 +907,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		);
 
 		_navEl = h('div', { className: 'zws-nav' });
-		_readingCountEl = h('span', { className: 'zws-section-count' }, '0');
-		_readingListEl = h('div', { className: 'zws-reading-list' });
-
-		_recentHeaderEl = h('button', {
-			type: 'button',
-			className: 'zws-section-header is-collapsible',
-			dataset: { action: 'toggle-recent' },
-		});
-		_recentListEl = h('div', { className: 'zws-recent-list' });
-
-		let scrollArea = h('div', { className: 'zws-scroll' },
-			h('div', { className: 'zws-section' },
-				h('div', { className: 'zws-section-header' },
-					h('span', { className: 'zws-section-title-text' }, '正在阅读'),
-					_readingCountEl
-				),
-				_readingListEl
-			),
-			h('div', { className: 'zws-section zws-recent-section' },
-				_recentHeaderEl,
-				_recentListEl
-			)
-		);
+		_panelBodyEl = h('div', { className: 'zws-scroll' });
 
 		let footer = h('div', { className: 'zws-footer' },
 			h('button', {
@@ -813,7 +919,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			h('span', { className: 'zws-footer-hint' }, '⌘\\ 侧栏')
 		);
 
-		_sidebarEl.replaceChildren(topbar, _navEl, scrollArea, footer);
+		_sidebarEl.replaceChildren(topbar, _navEl, _panelBodyEl, footer);
 		_expandBtnEl.replaceChildren(createSvgIcon('sidebar'));
 
 		_expandBtnEl.addEventListener('click', () => toggleSidebar());
@@ -839,17 +945,14 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				try { ZoteroPane.sync(); } catch (_) {}
 				return;
 			}
-			if (action === 'toggle-recent') {
-				_recentOpen = !_recentOpen;
-				try { window.localStorage?.setItem(LS_RECENT_OPEN, String(_recentOpen)); } catch (_) {}
-				scheduleRender(0);
-				return;
-			}
-			if (action === 'toggle-outline') {
-				e.stopPropagation();
-				_outlineOpen = !_outlineOpen;
-				try { window.localStorage?.setItem(LS_OUTLINE_OPEN, String(_outlineOpen)); } catch (_) {}
-				scheduleRender(0);
+			if (action === 'panel') {
+				let nextPanel = actionEl.dataset.panel;
+				if (nextPanel === 'reading' || nextPanel === 'outline' || nextPanel === 'recent') {
+					_activePanel = nextPanel;
+					try { window.localStorage?.setItem(LS_ACTIVE_PANEL, _activePanel); } catch (_) {}
+					if (_panelBodyEl) _panelBodyEl.scrollTop = 0;
+					scheduleRender(0);
+				}
 				return;
 			}
 			if (action === 'pin') {
@@ -888,7 +991,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			}
 			if (action === 'outline-jump') {
 				e.stopPropagation();
-				let outlineBox = actionEl.closest('.zws-outline');
+				let outlineBox = actionEl.closest('.zws-outline-full');
 				let pathKey = actionEl.dataset.pathKey;
 				let location = outlineBox?._outlineRowMap?.get(pathKey);
 				let reader = outlineBox?._reader;
@@ -966,14 +1069,14 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				}
 			}, true);
 
-			// Gentle background refresh to catch async PDF outline load & annotation count changes
+			// Gentle background refresh to catch async PDF outline load
 			_pollTimer = setInterval(() => {
-				if (!_collapsed && document.visibilityState !== 'hidden') {
+				if (!_collapsed && !_isResizing && document.visibilityState !== 'hidden') {
 					let entries = getReaderTabEntries();
 					let active = entries.find(e => e.active);
-					if (active) {
-						let curHasOutline = !!_readingListEl?.querySelector('.zws-outline');
-						if (active.outline?.length && _outlineOpen && !curHasOutline) {
+					if (active && active.outline?.length) {
+						let curHasOutline = !!_panelBodyEl?.querySelector('.zws-outline-full');
+						if (_activePanel === 'outline' && !curHasOutline) {
 							scheduleRender(0);
 						}
 					}

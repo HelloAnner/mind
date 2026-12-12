@@ -96,24 +96,61 @@
 	}
 }
 
-// Drag resizer between Workspace Sidebar and main app content
+// Keep #appcontent flex-shrink clean during sidebar resizing
+#appcontent {
+	min-width: 0;
+}
+
+// Lock cursor and block iframe/tree pointer theft during sidebar resize drag
+:root[zws-resizing] {
+	cursor: col-resize !important;
+	user-select: none !important;
+
+	* {
+		cursor: col-resize !important;
+		user-select: none !important;
+	}
+
+	#appcontent {
+		pointer-events: none !important;
+	}
+
+	#zotero-workspace-sidebar {
+		will-change: width;
+		pointer-events: none !important;
+	}
+}
+
+// Drag resizer between Workspace Sidebar and main app content (generous 8px hit target, crisp 2px indicator)
 #zotero-workspace-resizer {
-	width: 4px;
-	margin-left: -2px;
-	margin-right: -2px;
+	position: relative;
+	width: 8px;
+	margin-left: -4px;
+	margin-right: -4px;
 	z-index: 40;
 	cursor: col-resize;
 	background: transparent;
-	flex-shrink: 0;
-	transition: background-color 140ms ease;
+	flex: 0 0 auto;
+	touch-action: none;
 
 	&[hidden] {
 		display: none !important;
 	}
 
-	&:hover,
-	&.is-dragging {
-		background: rgba(37, 99, 235, 0.35);
+	&::after {
+		content: "";
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: 3px;
+		width: 2px;
+		background: transparent;
+		transition: background-color 120ms ease;
+	}
+
+	&:hover::after,
+	&.is-dragging::after {
+		background: rgba(37, 99, 235, 0.45);
 	}
 }
 
@@ -130,10 +167,11 @@
 	--zws-accent: #2563eb;
 	--zws-accent-soft: rgba(37, 99, 235, 0.1);
 
-	width: var(--zws-sidebar-width, 248px);
+	width: 248px;
 	min-width: 196px;
 	max-width: 380px;
-	flex-shrink: 0;
+	flex: 0 0 auto;
+	contain: layout style;
 	display: flex;
 	flex-direction: column;
 	background: var(--zws-bg);
@@ -209,7 +247,7 @@
 	}
 }
 
-// Primary nav (Library + Global Search)
+// Primary nav (Library, Global Search + Panel Switcher: 正在阅读 / 目录 / 最近阅读)
 .zws-nav {
 	padding: 2px 8px 8px;
 	display: flex;
@@ -219,10 +257,16 @@
 	flex-shrink: 0;
 }
 
+.zws-nav-divider {
+	height: 1px;
+	margin: 4px 6px;
+	background: var(--zws-border);
+}
+
 .zws-nav-item {
 	-moz-appearance: none;
 	appearance: none;
-	height: 31px;
+	height: 30px;
 	padding: 0 9px;
 	border: none;
 	border-radius: 8px;
@@ -241,11 +285,46 @@
 		color: var(--zws-text);
 	}
 
+	&.is-library-active {
+		background: var(--zws-accent-soft);
+		color: var(--zws-accent);
+		font-weight: 600;
+
+		.zws-nav-icon {
+			opacity: 1;
+		}
+	}
+
 	&.is-active {
 		background: var(--zws-card-active);
 		color: var(--zws-text);
 		font-weight: 600;
 		box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), inset 0 0 0 1px var(--zws-border);
+
+		.zws-nav-icon {
+			color: var(--zws-accent);
+			opacity: 1;
+		}
+
+		.zws-nav-badge {
+			background: var(--zws-accent-soft);
+			color: var(--zws-accent);
+		}
+	}
+}
+
+.zws-nav-badge {
+	font-family: ui-monospace, "SF Mono", Menlo, monospace;
+	font-size: 10px;
+	font-weight: 550;
+	line-height: 1;
+	padding: 2.5px 6px;
+	border-radius: 99px;
+	background: rgba(15, 23, 42, 0.055);
+	color: var(--zws-text-muted);
+
+	@media (prefers-color-scheme: dark) {
+		background: rgba(255, 255, 255, 0.08);
 	}
 }
 
@@ -284,7 +363,7 @@
 	}
 }
 
-// Scrollable Reading Queue & Recent History
+// Single-Focus Content Area ("点什么展示什么")
 .zws-scroll {
 	flex: 1;
 	min-height: 0;
@@ -292,71 +371,7 @@
 	padding: 8px 8px 12px;
 	display: flex;
 	flex-direction: column;
-	gap: 14px;
-}
-
-.zws-section {
-	display: flex;
-	flex-direction: column;
-	gap: 4px;
-}
-
-.zws-section-header {
-	-moz-appearance: none;
-	appearance: none;
-	border: none;
-	background: transparent;
-	display: flex;
-	align-items: center;
-	gap: 5px;
-	padding: 2px 6px 4px;
-	font-size: 11px;
-	font-weight: 600;
-	letter-spacing: 0.03em;
-	color: var(--zws-text-muted);
-	width: 100%;
-	text-align: left;
-
-	&.is-collapsible {
-		cursor: pointer;
-		border-radius: 6px;
-
-		&:hover {
-			background: var(--zws-card-hover);
-			color: var(--zws-text-secondary);
-		}
-	}
-}
-
-.zws-section-chevron {
-	width: 12px;
-	height: 12px;
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-
-	svg {
-		width: 100%;
-		height: 100%;
-	}
-}
-
-.zws-section-title-text {
-	flex: 1;
-}
-
-.zws-section-count {
-	font-family: ui-monospace, "SF Mono", Menlo, monospace;
-	font-size: 10.5px;
-	font-weight: 550;
-	padding: 1px 6px;
-	border-radius: 99px;
-	background: rgba(15, 23, 42, 0.055);
-	color: var(--zws-text-muted);
-
-	@media (prefers-color-scheme: dark) {
-		background: rgba(255, 255, 255, 0.08);
-	}
+	gap: 6px;
 }
 
 .zws-reading-list {
@@ -365,22 +380,46 @@
 	gap: 4px;
 }
 
-.zws-empty-reading {
-	padding: 18px 10px;
+.zws-empty-state {
+	padding: 22px 12px;
 	text-align: center;
-	border-radius: 9px;
+	border-radius: 10px;
 	border: 1px dashed var(--zws-border);
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 4px;
 
 	.zws-empty-title {
-		font-size: 12px;
+		font-size: 12.2px;
 		font-weight: 550;
 		color: var(--zws-text-secondary);
 	}
 
 	.zws-empty-sub {
-		margin-top: 3px;
 		font-size: 11px;
+		line-height: 1.45;
 		color: var(--zws-text-muted);
+	}
+}
+
+.zws-empty-btn {
+	-moz-appearance: none;
+	appearance: none;
+	margin-top: 6px;
+	padding: 5px 11px;
+	border: 1px solid var(--zws-border);
+	border-radius: 7px;
+	background: var(--zws-card-active);
+	color: var(--zws-accent);
+	font-size: 11.5px;
+	font-weight: 550;
+	cursor: pointer;
+	transition: background-color 110ms ease, border-color 110ms ease;
+
+	&:hover {
+		background: var(--zws-accent-soft);
+		border-color: rgba(37, 99, 235, 0.25);
 	}
 }
 
@@ -558,16 +597,39 @@
 	}
 }
 
-// Accordion Embedded Outline inside Active Doc Card
-.zws-outline {
-	margin: 0 7px 7px 14px;
-	padding: 4px 0 2px 8px;
-	border-left: 1.5px solid var(--zws-border);
-	max-height: 260px;
-	overflow-y: auto;
+// Dedicated Full-Height Outline Panel ("目录")
+.zws-outline-doc-header {
+	padding: 6px 8px 8px;
+	margin-bottom: 2px;
+	border-bottom: 1px solid var(--zws-border);
 	display: flex;
 	flex-direction: column;
-	gap: 1px;
+	gap: 2px;
+}
+
+.zws-outline-doc-title {
+	font-size: 12px;
+	font-weight: 600;
+	line-height: 1.38;
+	color: var(--zws-text);
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+	word-break: break-word;
+}
+
+.zws-outline-doc-meta {
+	font-family: ui-monospace, "SF Mono", Menlo, monospace;
+	font-size: 10px;
+	color: var(--zws-text-muted);
+}
+
+.zws-outline-full {
+	display: flex;
+	flex-direction: column;
+	gap: 1.5px;
+	padding: 2px 0 8px;
 }
 
 .zws-outline-item {
@@ -577,16 +639,21 @@
 	background: transparent;
 	display: flex;
 	align-items: center;
-	gap: 6px;
-	padding: 3.5px 6px;
-	padding-left: calc(6px + var(--depth, 0) * 10px);
-	border-radius: 6px;
+	gap: 7px;
+	padding: 5px 8px;
+	padding-left: calc(8px + var(--depth, 0) * 12px);
+	border-radius: 7px;
 	text-align: left;
-	font-size: 11.5px;
-	line-height: 1.35;
+	font-size: 12px;
+	line-height: 1.38;
 	color: var(--zws-text-secondary);
 	cursor: pointer;
 	transition: background-color 100ms ease, color 100ms ease;
+
+	&.is-root {
+		font-weight: 550;
+		color: var(--zws-text);
+	}
 
 	&:hover {
 		background: var(--zws-card-hover);
@@ -610,7 +677,7 @@
 	height: 4px;
 	border-radius: 99px;
 	background: currentColor;
-	opacity: 0.32;
+	opacity: 0.3;
 	flex-shrink: 0;
 }
 
@@ -622,21 +689,11 @@
 	text-overflow: ellipsis;
 }
 
-// Recent Reading List
+// Dedicated Recent Reading Panel ("最近阅读")
 .zws-recent-list {
 	display: flex;
 	flex-direction: column;
-	gap: 2px;
-
-	&[hidden] {
-		display: none !important;
-	}
-}
-
-.zws-recent-empty {
-	padding: 8px;
-	font-size: 11px;
-	color: var(--zws-text-muted);
+	gap: 3px;
 }
 
 .zws-recent-item {
@@ -645,10 +702,10 @@
 	border: none;
 	background: transparent;
 	display: flex;
-	align-items: center;
-	gap: 7px;
-	padding: 5px 8px;
-	border-radius: 7px;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 7px 8px;
+	border-radius: 8px;
 	text-align: left;
 	cursor: pointer;
 	color: var(--zws-text-secondary);
@@ -661,10 +718,11 @@
 }
 
 .zws-recent-icon {
-	width: 13px;
-	height: 13px;
+	width: 15px;
+	height: 15px;
+	margin-top: 1px;
 	flex-shrink: 0;
-	opacity: 0.7;
+	opacity: 0.85;
 	display: inline-flex;
 
 	svg {
@@ -680,14 +738,29 @@
 	}
 }
 
-.zws-recent-title {
+.zws-recent-body {
 	flex: 1;
 	min-width: 0;
-	font-size: 11.8px;
-	line-height: 1.35;
-	white-space: nowrap;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.zws-recent-title {
+	font-size: 12.2px;
+	font-weight: 500;
+	line-height: 1.38;
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
 	overflow: hidden;
-	text-overflow: ellipsis;
+	word-break: break-word;
+}
+
+.zws-recent-meta {
+	font-family: ui-monospace, "SF Mono", Menlo, monospace;
+	font-size: 10px;
+	color: var(--zws-text-muted);
 }
 
 // Compact Footer
