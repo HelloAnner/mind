@@ -614,6 +614,26 @@ class PDFView {
 		});
 	}
 
+	_ensureThemeStylesheet() {
+		let doc = this._iframeWindow?.document;
+		if (!doc?.head || doc.getElementById('zotero-mind-pdf-theme')) {
+			return;
+		}
+		let style = doc.createElement('style');
+		style.id = 'zotero-mind-pdf-theme';
+		style.textContent = `
+			:root[data-color-scheme="dark"] body,
+			:root[data-color-scheme="dark"] body #viewerContainer {
+				background-color: #16171a !important;
+			}
+			:root[data-color-scheme="dark"][data-theme-color-scheme="dark"] .pdfViewer .page {
+				border-radius: 4px;
+				box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.075) !important;
+			}
+		`;
+		doc.head.appendChild(style);
+	}
+
 	async _updateColorScheme() {
 		if (this._destroyed) {
 			return;
@@ -629,6 +649,7 @@ class PDFView {
 		}
 
 		if (this._iframeWindow) {
+			this._ensureThemeStylesheet();
 			this._iframeWindow.document.documentElement.dataset.colorScheme = this._colorScheme;
 
 			let root = this._iframeWindow.document.documentElement;
@@ -648,6 +669,7 @@ class PDFView {
 				root.style.setProperty('--background-color', '#FFFFFF');
 				this._themeColorScheme = 'light';
 			}
+			root.dataset.themeColorScheme = this._themeColorScheme;
 
 			// Cached canvases include in-flight renders and pages retained while zooming.
 			for (let pageView of this._iframeWindow.PDFViewerApplication.pdfViewer?.getCachedPageViews() || []) {

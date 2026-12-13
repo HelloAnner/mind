@@ -6,6 +6,7 @@
 	top: 41px;
 	bottom: var(--bottom-placeholder-height);
 	display: flex;
+	background-color: var(--material-background);
 
 	.primary-view, .secondary-view {
 		display: flex;
