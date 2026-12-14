@@ -115,6 +115,7 @@ class Reader {
 		this._onRotatePages = options.onRotatePages;
 		this._onDeletePages = options.onDeletePages;
 		this._onToggleContextPane = options.onToggleContextPane;
+		this._onCopyFile = options.onCopyFile;
 		this._onToolbarShiftTab = options.onToolbarShiftTab;
 		this._onIframeTab = options.onIframeTab;
 		this._onBringReaderToFront = options.onBringReaderToFront;
@@ -517,6 +518,7 @@ class Reader {
 						onFindNext={this.findNext.bind(this)}
 						onFindPrevious={this.findPrevious.bind(this)}
 						onToggleContextPane={this._onToggleContextPane}
+						onCopyFile={this._onCopyFile}
 						onChangeTextSelectionAnnotationMode={this.setTextSelectionAnnotationMode.bind(this)}
 						onCloseOverlayPopup={this._handleOverlayPopupClose.bind(this)}
 						onChangeSplitType={(type) => {

@@ -3,7 +3,7 @@ import { Localized, useLocalization } from "@fluent/react";
 import cx from 'classnames';
 import CustomSections from './common/custom-sections';
 import { ReaderContext } from '../reader';
-import { IconColor20 } from './common/icons';
+import { IconColor20, IconCopyFile20, IconCheck20 } from './common/icons';
 
 import IconSidebar from '../../../res/icons/20/sidebar.svg';
 import IconSidebarBottom from '../../../res/icons/20/sidebar-bottom.svg';
@@ -30,9 +30,41 @@ import ProgressRing from './common/progress-ring';
 
 function Toolbar(props) {
 	const pageInputRef = useRef();
+	const copyResetTimerRef = useRef(null);
+	const [copiedFile, setCopiedFile] = useState(false);
 	const { platform } = useContext(ReaderContext);
 
 	const { l10n } = useLocalization();
+
+	useEffect(() => {
+		return () => {
+			if (copyResetTimerRef.current) {
+				clearTimeout(copyResetTimerRef.current);
+			}
+		};
+	}, []);
+
+	async function handleCopyFileClick() {
+		if (!props.onCopyFile) {
+			return;
+		}
+		try {
+			let ok = await props.onCopyFile();
+			if (ok) {
+				setCopiedFile(true);
+				if (copyResetTimerRef.current) {
+					clearTimeout(copyResetTimerRef.current);
+				}
+				copyResetTimerRef.current = setTimeout(() => {
+					setCopiedFile(false);
+					copyResetTimerRef.current = null;
+				}, 1600);
+			}
+		}
+		catch (e) {
+			// Ignore copy errors in UI
+		}
+	}
 
 	useEffect(() => {
 		if (['pdf', 'epub'].includes(props.type)) {
@@ -286,6 +318,15 @@ function Toolbar(props) {
 					tabIndex={-1}
 					onClick={() => props.onToggleAppearancePopup()}
 				><IconFormatText/></button>
+				{platform === 'zotero' && props.onCopyFile && (
+					<button
+						id="copyFile"
+						className={cx('toolbar-button copy-file', { copied: copiedFile })}
+						title={copiedFile ? '已复制文件' : '复制文件（可直接粘贴发送）'}
+						tabIndex={-1}
+						onClick={handleCopyFileClick}
+					>{copiedFile ? <IconCheck20/> : <IconCopyFile20/>}</button>
+				)}
 				<button
 					className={cx('toolbar-button find', { active: props.findPopupOpen })}
 					title={l10n.getString('reader-find-in-document')}

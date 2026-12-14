@@ -123,3 +123,20 @@ export function IconTagCircle({ color }) {
 		</svg>
 	);
 }
+
+export function IconCopyFile20() {
+	return (
+		<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20" fill="none">
+			<rect x="6.75" y="6.75" width="10" height="11.25" rx="1.6" stroke="currentColor" strokeWidth="1.4"/>
+			<path d="M13.25 6.75V4A1.5 1.5 0 0 0 11.75 2.5H4.75A1.5 1.5 0 0 0 3.25 4v8.25a1.5 1.5 0 0 0 1.5 1.5h2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/>
+		</svg>
+	);
+}
+
+export function IconCheck20() {
+	return (
+		<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20" fill="none">
+			<path d="M4.25 10.5L8.25 14.5L16 6.25" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"/>
+		</svg>
+	);
+}

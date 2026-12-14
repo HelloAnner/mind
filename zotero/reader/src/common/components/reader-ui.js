@@ -168,6 +168,7 @@ const ReaderUI = React.forwardRef((props, ref) => {
 						onChangeReadingModeEnabled={props.onChangeReadingModeEnabled}
 						onToggleReadAloud={props.onToggleReadAloud}
 						onToggleFind={props.onToggleFind}
+						onCopyFile={props.onCopyFile}
 						onToggleContextPane={props.onToggleContextPane}
 					/>
 					<div>

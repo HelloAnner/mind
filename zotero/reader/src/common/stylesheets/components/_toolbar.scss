@@ -152,6 +152,15 @@
 		height: 28px;
 		padding: 6px;
 	}
+
+	&.copy-file {
+		transition: color 140ms ease, background-color 140ms ease;
+
+		&.copied {
+			color: var(--accent-green);
+			background-color: color-mix(in srgb, var(--accent-green) 14%, transparent);
+		}
+	}
 }
 
 .toolbar-dropdown-button {

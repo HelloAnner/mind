@@ -737,6 +737,33 @@ class ReaderInstance {
 				Zotero.debug('toggle context pane');
 				this._window.ZoteroContextPane?.togglePane();
 			},
+			onCopyFile: () => {
+				let targetWindow = this._iframeWindow;
+				return new targetWindow.Promise(async (resolve) => {
+					let ok = false;
+					try {
+						let filePath = await this._item?.getFilePathAsync();
+						if (filePath && await IOUtils.exists(filePath)) {
+							if (Zotero.isMac) {
+								let out = await Zotero.Utilities.Internal.subprocess('/usr/bin/osascript', [
+									'-l', 'JavaScript',
+									'-e',
+									'function run(argv) { ObjC.import("AppKit"); const pb = $.NSPasteboard.generalPasteboard; pb.clearContents; const url = $.NSURL.fileURLWithPath($(argv[0])); return pb.writeObjects($.NSArray.arrayWithObject(url)) ? "OK" : "FAIL"; }',
+									'--',
+									filePath
+								]);
+								ok = out.trim() === 'OK';
+							}
+						}
+					}
+					catch (e) {
+						Zotero.logError(e);
+					}
+					if (!Components.utils.isDeadWrapper(targetWindow)) {
+						resolve(ok);
+					}
+				});
+			},
 			onToolbarShiftTab: () => {
 				// Shift-tab from the toolbar focuses the sync button (if reader instance is opened in a tab)
 				if (!this.tabID) return;
