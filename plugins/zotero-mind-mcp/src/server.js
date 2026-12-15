@@ -19,6 +19,9 @@
 	const textDecoder = new TextDecoder('utf-8');
 	const textEncoder = new TextEncoder();
 
+	const MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024; // 16 MB safety cap
+	const WRITE_CHUNK_BYTES = 32 * 1024; // 32 KB chunked binary write to avoid large Array.from spikes
+
 	function readRequestBody(request) {
 		const stream = request.bodyInputStream;
 		if (!stream) return '';
@@ -38,6 +41,9 @@
 					break;
 				}
 				if (n <= 0) break;
+				if (total + n > MAX_REQUEST_BODY_BYTES) {
+					throw new Error(`Request body exceeds ${MAX_REQUEST_BODY_BYTES} bytes limit`);
+				}
 				const arr = binary.readByteArray(n);
 				chunks.push(new Uint8Array(arr));
 				total += arr.length;
@@ -51,6 +57,9 @@
 			return textDecoder.decode(combined);
 		}
 		catch (e) {
+			if (String(e?.message || '').includes('Request body exceeds')) {
+				throw e;
+			}
 			Zotero.debug(`[zotero-mind-mcp] Failed reading request body: ${e.message}`);
 			return '';
 		}
@@ -128,7 +137,11 @@
 		if (bytes.byteLength > 0) {
 			const binOut = Cc['@mozilla.org/binaryoutputstream;1'].createInstance(Ci.nsIBinaryOutputStream);
 			binOut.setOutputStream(response.bodyOutputStream);
-			binOut.writeByteArray(Array.from(bytes));
+			for (let offset = 0; offset < bytes.byteLength; offset += WRITE_CHUNK_BYTES) {
+				const end = Math.min(offset + WRITE_CHUNK_BYTES, bytes.byteLength);
+				const slice = bytes.subarray(offset, end);
+				binOut.writeByteArray(Array.from(slice));
+			}
 		}
 		response.finish();
 	}

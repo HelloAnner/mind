@@ -210,27 +210,29 @@
 		return s.replace(/\n{3,}/g, '\n\n').trim();
 	}
 
+	function computeCollectionPath(col, byID) {
+		let parts = [col.name];
+		let cur = col;
+		let guard = 0;
+		while (cur.parentID && guard++ < 20) {
+			let parent = byID ? byID.get(cur.parentID) : Zotero.Collections.get(cur.parentID);
+			if (!parent) break;
+			parts.unshift(parent.name);
+			cur = parent;
+		}
+		return parts.join('/');
+	}
+
 	function buildCollectionList(libraryID = getUserLibraryID()) {
 		let cols = Zotero.Collections.getByLibrary(libraryID, true) || [];
 		let byID = new Map(cols.map(c => [c.id, c]));
-
-		function getPath(col) {
-			let parts = [col.name];
-			let cur = col;
-			let guard = 0;
-			while (cur.parentID && byID.has(cur.parentID) && guard++ < 20) {
-				cur = byID.get(cur.parentID);
-				parts.unshift(cur.name);
-			}
-			return parts.join('/');
-		}
 
 		return cols.map(c => ({
 			id: c.id,
 			key: c.key,
 			name: c.name,
 			parentKey: c.parentID && byID.has(c.parentID) ? byID.get(c.parentID).key : null,
-			path: getPath(c),
+			path: computeCollectionPath(c, byID),
 			itemCount: c.getChildItems(true).length,
 		})).sort((a, b) => a.path.localeCompare(b.path));
 	}
@@ -238,34 +240,42 @@
 	function resolveCollection(keyOrPath, libraryID = getUserLibraryID()) {
 		if (!keyOrPath) return null;
 		let query = String(keyOrPath).trim();
-		let cols = buildCollectionList(libraryID);
+		if (!query) return null;
+
+		// Fast path: O(1) direct key lookup without scanning library or item counts
+		if (/^[A-Z0-9]{8}$/.test(query)) {
+			let direct = Zotero.Collections.getByLibraryAndKey(libraryID, query);
+			if (direct && !direct.deleted) return direct;
+		}
+
+		let cols = (Zotero.Collections.getByLibrary(libraryID, true) || []).filter(c => c && !c.deleted);
+		let byID = new Map(cols.map(c => [c.id, c]));
+
 		let byKey = cols.find(c => c.key === query);
-		if (byKey) return Zotero.Collections.get(byKey.id);
+		if (byKey) return byKey;
 
 		let lower = query.toLowerCase();
-		let byPath = cols.find(c => c.path.toLowerCase() === lower);
-		if (byPath) return Zotero.Collections.get(byPath.id);
+		let byPath = cols.find(c => computeCollectionPath(c, byID).toLowerCase() === lower);
+		if (byPath) return byPath;
 
 		let byName = cols.filter(c => c.name.toLowerCase() === lower);
-		if (byName.length === 1) return Zotero.Collections.get(byName[0].id);
+		if (byName.length === 1) return byName[0];
 		if (byName.length > 1) {
-			throw new Error(`Ambiguous collection name "${query}". Matches: ${byName.map(c => c.path).join(', ')}`);
+			throw new Error(`Ambiguous collection name "${query}". Matches: ${byName.map(c => computeCollectionPath(c, byID)).join(', ')}`);
 		}
 		throw new Error(`Collection not found: "${query}"`);
 	}
 
 	function serializeCollectionByID(colID, libraryID = getUserLibraryID()) {
-		let cols = buildCollectionList(libraryID);
-		let found = cols.find(c => c.id === colID);
-		if (found) return found;
 		let col = Zotero.Collections.get(colID);
 		if (!col) return null;
+		let parent = col.parentID ? Zotero.Collections.get(col.parentID) : null;
 		return {
 			id: col.id,
 			key: col.key,
 			name: col.name,
-			parentKey: col.parentKey || null,
-			path: col.name,
+			parentKey: parent ? parent.key : (col.parentKey || null),
+			path: computeCollectionPath(col, null),
 			itemCount: col.getChildItems(true).length,
 		};
 	}

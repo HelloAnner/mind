@@ -144,6 +144,7 @@
 			{
 				name: 'kb_reindex',
 				access: 'write',
+				heavy: true,
 				description: 'Trigger incremental scan or reindexing/embedding in Zotero Mind Index.',
 				inputSchema: {
 					type: 'object',
@@ -226,6 +227,7 @@
 			{
 				name: 'get_item_text',
 				access: 'read',
+				isHeavy: (args) => Boolean(args?.reindex),
 				description: 'Read cached full text of a PDF/EPUB item or attachment (defaults to active Reader document).',
 				inputSchema: {
 					type: 'object',
@@ -345,6 +347,7 @@
 			{
 				name: 'import_file',
 				access: 'write',
+				heavy: true,
 				description: 'Import a local PDF/EPUB file on the host Mac into Zotero (optionally into a collection or under a parent item).',
 				inputSchema: {
 					type: 'object',

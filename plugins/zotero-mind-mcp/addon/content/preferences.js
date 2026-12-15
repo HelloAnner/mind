@@ -1,4 +1,4 @@
-/* global Zotero, Cc, Ci, window, setInterval, clearInterval, setTimeout, fetch */
+/* global Zotero, Cc, Ci, window, setInterval, clearInterval, setTimeout, clearTimeout, fetch */
 'use strict';
 
 window.ZoteroMindMCPPrefs = (function () {
@@ -6,9 +6,16 @@ window.ZoteroMindMCPPrefs = (function () {
 	let _doc = null;
 	let _unsubscribe = null;
 	let _pollTimer = null;
+	let _throttleTimer = null;
+	let _pendingRefresh = false;
+	let _lastRefreshAt = 0;
+	let _lastTokenSig = '';
+	let _lastSnippetSig = '';
 	let _initialized = false;
 	let _revealedTokens = new Set();
 	let _lastSnap = null;
+
+	const UI_THROTTLE_MS = 250;
 
 	function $(id) {
 		return _doc ? _doc.getElementById(id) : null;
@@ -71,6 +78,41 @@ window.ZoteroMindMCPPrefs = (function () {
 		if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
 		if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
 		return `${Math.floor(diffSec / 86400)} 天前`;
+	}
+
+	function computeTokenSig(snap) {
+		const toks = (snap.tokens || []).map(t =>
+			`${t.id}:${t.name}:${t.allowWrite}:${t.enabled}:${t.useCount}:${t.lastUsedAt || ''}:${_revealedTokens.has(t.id)}:${t.token.slice(-6)}`
+		);
+		return toks.join('|');
+	}
+
+	function computeSnippetSig(snap) {
+		const hostVal = $('mm-snippet-host')?.value || '';
+		const tokVal = $('mm-snippet-token')?.value || '';
+		const tokList = (snap.tokens || []).map(t => `${t.id}:${t.name}:${t.enabled}:${t.token.slice(-6)}`).join(',');
+		return `${hostVal}|${tokVal}|${snap.config?.requireAuth}|${snap.endpoints?.tailscaleIp}|${snap.endpoints?.tailscaleDns}|${snap.endpoints?.local}|${tokList}`;
+	}
+
+	function scheduleThrottledRefresh() {
+		const now = Date.now();
+		const elapsed = now - _lastRefreshAt;
+		if (elapsed >= UI_THROTTLE_MS && !_throttleTimer) {
+			_lastRefreshAt = now;
+			refreshView(false);
+			return;
+		}
+		_pendingRefresh = true;
+		if (!_throttleTimer) {
+			_throttleTimer = setTimeout(() => {
+				_throttleTimer = null;
+				if (_pendingRefresh) {
+					_pendingRefresh = false;
+					_lastRefreshAt = Date.now();
+					refreshView(false);
+				}
+			}, Math.max(20, UI_THROTTLE_MS - elapsed));
+		}
 	}
 
 	function bindModeLabel(mode) {
@@ -371,8 +413,16 @@ window.ZoteroMindMCPPrefs = (function () {
 
 		$('mm-url-local').textContent = snap.endpoints.local;
 
-		renderSnippet(snap);
-		renderTokens(snap);
+		const snippetSig = computeSnippetSig(snap);
+		if (updateForm || snippetSig !== _lastSnippetSig) {
+			_lastSnippetSig = snippetSig;
+			renderSnippet(snap);
+		}
+		const tokenSig = computeTokenSig(snap);
+		if (updateForm || tokenSig !== _lastTokenSig) {
+			_lastTokenSig = tokenSig;
+			renderTokens(snap);
+		}
 		renderSessions(snap);
 		renderCallLogs(snap);
 	}
@@ -507,6 +557,13 @@ window.ZoteroMindMCPPrefs = (function () {
 			clearInterval(_pollTimer);
 			_pollTimer = null;
 		}
+		if (_throttleTimer) {
+			clearTimeout(_throttleTimer);
+			_throttleTimer = null;
+		}
+		_pendingRefresh = false;
+		_lastTokenSig = '';
+		_lastSnippetSig = '';
 		_initialized = false;
 	}
 
@@ -524,10 +581,10 @@ window.ZoteroMindMCPPrefs = (function () {
 
 		const ctrl = getController();
 		if (ctrl) {
-			_unsubscribe = ctrl.subscribe(() => refreshView(false));
+			_unsubscribe = ctrl.subscribe(() => scheduleThrottledRefresh());
 			ctrl.refreshTailscale().catch(() => {});
 		}
-		_pollTimer = setInterval(() => refreshView(false), 4000);
+		_pollTimer = setInterval(() => scheduleThrottledRefresh(), 4000);
 		_win.addEventListener('unload', cleanup, { once: true });
 	}
 

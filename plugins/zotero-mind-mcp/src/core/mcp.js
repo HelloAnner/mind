@@ -38,11 +38,60 @@
 		};
 	}
 
+	class AsyncSemaphore {
+		constructor(maxConcurrent = 2) {
+			this.max = Math.max(1, Number(maxConcurrent) || 2);
+			this.active = 0;
+			this.queue = [];
+		}
+
+		acquire() {
+			if (this.active < this.max) {
+				this.active++;
+				return Promise.resolve();
+			}
+			return new Promise(resolve => {
+				this.queue.push(resolve);
+			});
+		}
+
+		release() {
+			this.active = Math.max(0, this.active - 1);
+			if (this.queue.length > 0 && this.active < this.max) {
+				this.active++;
+				const next = this.queue.shift();
+				next();
+			}
+		}
+
+		async run(fn) {
+			await this.acquire();
+			try {
+				return await fn();
+			}
+			finally {
+				this.release();
+			}
+		}
+	}
+
+	function yieldToEventLoop() {
+		return new Promise(resolve => {
+			if (typeof setTimeout === 'function') {
+				setTimeout(resolve, 0);
+			}
+			else {
+				resolve();
+			}
+		});
+	}
+
 	class MCPProtocolHandler {
-		constructor({ serverName = 'zotero-mind-mcp', serverVersion = '1.0.0', tools = [], resources = [], sessionManager = null } = {}) {
+		constructor({ serverName = 'zotero-mind-mcp', serverVersion = '1.0.0', tools = [], resources = [], sessionManager = null, maxConcurrentHeavy = 2 } = {}) {
 			this.serverName = serverName;
 			this.serverVersion = serverVersion;
 			this.sessionManager = sessionManager;
+			this._heavySemaphore = new AsyncSemaphore(maxConcurrentHeavy);
 			this._toolsByName = new Map();
 			this._resourcesByUri = new Map();
 			this.setTools(tools);
@@ -126,8 +175,12 @@
 				}
 				const responses = [];
 				let assignedSessionId = null;
-				for (const msg of payload) {
-					const single = await this._handleSingleMessage(msg, ctx);
+				for (let i = 0; i < payload.length; i++) {
+					if (i > 0) {
+						// Cooperatively yield between batch requests so Zotero UI stays responsive
+						await yieldToEventLoop();
+					}
+					const single = await this._handleSingleMessage(payload[i], ctx);
 					if (single.sessionId) {
 						assignedSessionId = single.sessionId;
 					}
@@ -294,7 +347,7 @@
 				}
 				try {
 					const data = await resource.read(ctx);
-					const text = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
+					const text = typeof data === 'string' ? data : JSON.stringify(data);
 					session = this.sessionManager?.touchSession(incomingSessionId, {
 						method: 'resources/read',
 						tool: uri,
@@ -368,15 +421,18 @@
 					});
 					return {
 						response: makeResultResponse(msg.id, {
-							content: [{ type: 'text', text: JSON.stringify({ ok: false, error: denied }, null, 2) }],
+							content: [{ type: 'text', text: JSON.stringify({ ok: false, error: denied }) }],
 							isError: true,
 						}),
 					};
 				}
 
 				try {
-					const result = await tool.handler(args, ctx);
-					const text = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
+					const isHeavy = Boolean(tool.heavy) || (typeof tool.isHeavy === 'function' && tool.isHeavy(args));
+					const result = isHeavy
+						? await this._heavySemaphore.run(() => tool.handler(args, ctx))
+						: await tool.handler(args, ctx);
+					const text = typeof result === 'string' ? result : JSON.stringify(result);
 					session = this.sessionManager?.touchSession(incomingSessionId, {
 						method: 'tools/call',
 						tool: toolName,
@@ -425,7 +481,7 @@
 					});
 					return {
 						response: makeResultResponse(msg.id, {
-							content: [{ type: 'text', text: JSON.stringify({ ok: false, error: errMsg }, null, 2) }],
+							content: [{ type: 'text', text: JSON.stringify({ ok: false, error: errMsg }) }],
 							isError: true,
 						}),
 					};
