@@ -1,0 +1,15 @@
+{
+  "name": "zotero-mind-mcp",
+  "version": "1.0.0",
+  "description": "Remote Streamable HTTP MCP Server for Zotero Mind over Tailscale, exposing full library read/write operations, hybrid knowledge-base search, token management, and live connection monitoring.",
+  "config": {
+    "addonName": "Zotero Mind MCP",
+    "addonID": "zotero-mind-mcp@anner.local"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/core.test.mjs"
+  },
+  "author": "Anner",
+  "license": "MIT"
+}

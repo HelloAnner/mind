@@ -2199,6 +2199,29 @@
 	}
 
 	Zotero.MindBridge = {
+		version: BRIDGE_VERSION,
+		async invoke(method, routePath, { query = null, data = null } = {}) {
+			let m = String(method || 'GET').toUpperCase();
+			let handler = HANDLERS[`${m} ${routePath}`];
+			if (!handler) {
+				throw new Error(`Unknown MindBridge route: ${m} ${routePath}`);
+			}
+			let searchParams = new URLSearchParams();
+			if (query && typeof query === 'object') {
+				for (let [k, v] of Object.entries(query)) {
+					if (v !== undefined && v !== null) {
+						searchParams.set(k, String(v));
+					}
+				}
+			}
+			return await handler({
+				method: m,
+				pathname: routePath,
+				searchParams,
+				data: data && typeof data === 'object' ? data : {},
+				headers: {},
+			});
+		},
 		async startup() {
 			await ensureToken();
 			registerEndpoints();

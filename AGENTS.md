@@ -27,6 +27,8 @@ All runtime data, parsed caches, inverted indexes, vector embeddings, and plugin
   - `cache/inverted.json` — Persisted in-memory inverted index (BM25 v2 integer-ID snapshot) for fast startup.
   - `cache/query-vec-lru.json` — Local LRU cache for recent query embeddings.
   - `cache/part-<docKey>.json` — Transient crash-resume vectorization checkpoints for large documents (auto-deleted once `.vec.f32` finalizes).
+- `~/Zotero/mind-mcp/` — Dedicated directory for the remote Streamable HTTP MCP server plugin (`plugins/zotero-mind-mcp/`), sibling to `mind-index/`:
+  - `config.json` — Local MCP server settings (`0600` permissions: default port `23120`, Tailscale + loopback IP allowlist `bindMode`, global read/write toggle defaulting to full read/write, and per-client Bearer tokens with independent enable/read-only controls).
 
 ## Mandatory Engineering Workflow
 

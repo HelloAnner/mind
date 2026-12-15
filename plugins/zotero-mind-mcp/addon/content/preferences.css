@@ -1,0 +1,481 @@
+.mind-mcp-pane {
+  width: 100%;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  font-size: 13px;
+  color: inherit;
+}
+
+.mm-container {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 6px 8px 28px 8px;
+  max-width: 840px;
+}
+
+.mm-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.mm-title {
+  margin: 0 0 4px 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.mm-subtitle {
+  margin: 0;
+  font-size: 12px;
+  opacity: 0.72;
+  line-height: 1.45;
+  max-width: 540px;
+}
+
+.mm-badge-row,
+.mm-dep-row,
+.mm-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mm-badge {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.mm-badge-ok {
+  background: rgba(34, 154, 78, 0.16);
+  color: #22c55e;
+  border: 1px solid rgba(34, 197, 94, 0.35);
+}
+
+.mm-badge-err {
+  background: rgba(217, 48, 37, 0.16);
+  color: #ef4444;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+}
+
+.mm-badge-neutral {
+  background: rgba(128, 128, 128, 0.14);
+  border: 1px solid rgba(128, 128, 128, 0.25);
+}
+
+.mm-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: rgba(128, 128, 128, 0.12);
+  border: 1px solid rgba(128, 128, 128, 0.22);
+}
+
+.mm-pill::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #9ca3af;
+}
+
+.mm-pill-ok::before {
+  background: #22c55e;
+}
+
+.mm-pill-warn::before {
+  background: #f59e0b;
+}
+
+.mm-alert-err {
+  padding: 9px 12px;
+  border-radius: 7px;
+  font-size: 12px;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.32);
+  color: #ef4444;
+}
+
+.mm-card {
+  border: 1px solid rgba(128, 128, 128, 0.22);
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: rgba(128, 128, 128, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mm-section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mm-section-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.mm-muted {
+  font-size: 11.5px;
+  opacity: 0.7;
+}
+
+.mm-mono {
+  font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+}
+
+.mm-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mm-stat {
+  border: 1px solid rgba(128, 128, 128, 0.18);
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: rgba(128, 128, 128, 0.03);
+}
+
+.mm-stat-label {
+  font-size: 11px;
+  opacity: 0.7;
+  margin-bottom: 3px;
+}
+
+.mm-stat-value {
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mm-endpoint-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mm-endpoint-row {
+  display: grid;
+  grid-template-columns: 88px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(128, 128, 128, 0.06);
+  border: 1px solid rgba(128, 128, 128, 0.14);
+}
+
+.mm-endpoint-tag {
+  font-size: 11.5px;
+  font-weight: 600;
+  opacity: 0.8;
+}
+
+.mm-code-url {
+  font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.mm-snippet-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.mm-code-block {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.18);
+  border: 1px solid rgba(128, 128, 128, 0.2);
+  font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-x: auto;
+  white-space: pre;
+  user-select: text;
+}
+
+@media (prefers-color-scheme: light) {
+  .mm-code-block {
+    background: rgba(15, 23, 42, 0.045);
+  }
+  .mm-badge-ok {
+    color: #15803d;
+  }
+  .mm-badge-err {
+    color: #b91c1c;
+  }
+  .mm-alert-err {
+    color: #b91c1c;
+  }
+}
+
+.mm-form-grid {
+  display: grid;
+  grid-template-columns: 104px 1fr;
+  gap: 10px 12px;
+  align-items: center;
+}
+
+.mm-label {
+  font-size: 12px;
+  font-weight: 500;
+  opacity: 0.85;
+}
+
+.mm-inline-label {
+  font-size: 12px;
+  opacity: 0.8;
+}
+
+.mm-check-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mm-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.mm-input,
+.mm-select {
+  padding: 5px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(128, 128, 128, 0.34);
+  background: rgba(128, 128, 128, 0.06);
+  color: inherit;
+  font-size: 12.5px;
+  min-width: 0;
+}
+
+.mm-input {
+  flex: 1;
+}
+
+.mm-input-sm {
+  flex: 0 0 88px;
+  width: 88px;
+}
+
+.mm-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.mm-btn {
+  appearance: none;
+  padding: 5px 11px;
+  border-radius: 6px;
+  border: 1px solid rgba(128, 128, 128, 0.32);
+  background: rgba(128, 128, 128, 0.1);
+  color: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.mm-btn:hover {
+  background: rgba(128, 128, 128, 0.18);
+}
+
+.mm-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.mm-btn-sm {
+  padding: 3px 9px;
+  font-size: 11.5px;
+}
+
+.mm-btn-primary {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.mm-btn-primary:hover {
+  background: #1d4ed8;
+}
+
+.mm-btn-ghost {
+  background: transparent;
+}
+
+.mm-btn-danger-ghost {
+  background: transparent;
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #ef4444;
+}
+
+.mm-btn-danger-ghost:hover {
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.mm-feedback {
+  font-size: 12px;
+  min-height: 16px;
+}
+
+.mm-feedback-ok {
+  color: #22c55e;
+}
+
+.mm-feedback-err {
+  color: #ef4444;
+}
+
+.mm-add-token-bar {
+  width: 100%;
+}
+
+.mm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mm-empty {
+  padding: 14px;
+  text-align: center;
+  font-size: 12px;
+  opacity: 0.6;
+  border: 1px dashed rgba(128, 128, 128, 0.24);
+  border-radius: 6px;
+}
+
+.mm-row-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 6px;
+  border: 1px solid rgba(128, 128, 128, 0.2);
+  background: rgba(128, 128, 128, 0.03);
+  flex-wrap: wrap;
+}
+
+.mm-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.mm-row-title-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.mm-row-title {
+  font-weight: 600;
+  font-size: 12.5px;
+}
+
+.mm-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(37, 99, 235, 0.14);
+  color: #60a5fa;
+}
+
+.mm-tag-ro {
+  background: rgba(245, 158, 11, 0.15);
+  color: #f59e0b;
+}
+
+.mm-tag-off {
+  background: rgba(128, 128, 128, 0.18);
+  color: #9ca3af;
+}
+
+.mm-tag-active {
+  background: rgba(34, 197, 94, 0.16);
+  color: #22c55e;
+}
+
+.mm-row-meta {
+  font-size: 11.5px;
+  opacity: 0.72;
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mm-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mm-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.mm-log-row {
+  display: grid;
+  grid-template-columns: 64px 120px 1fr 56px 46px;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  background: rgba(128, 128, 128, 0.04);
+}
+
+.mm-log-ok {
+  color: #22c55e;
+  font-weight: 600;
+}
+
+.mm-log-err {
+  color: #ef4444;
+  font-weight: 600;
+}

@@ -1,0 +1,178 @@
+<div id="zotero-prefpane-mind-mcp" class="mind-mcp-pane" onload="window.ZoteroMindMCPPrefs &amp;&amp; window.ZoteroMindMCPPrefs.init(window)">
+  <div class="mm-container">
+    <!-- Header -->
+    <div class="mm-header">
+      <div>
+        <h2 class="mm-title">Mind MCP 远程服务</h2>
+        <p class="mm-subtitle">
+          通过 Tailscale 将本机 Zotero 知识库（混合语义检索 + 完整读写 CRUD + 阅读器控制）以标准 Streamable HTTP MCP 协议开放给其他设备与 AI 客户端。
+        </p>
+      </div>
+      <div class="mm-badge-row">
+        <span id="mm-server-badge" class="mm-badge mm-badge-neutral">未启动</span>
+        <button id="mm-btn-toggle-server" type="button" class="mm-btn mm-btn-sm">启动</button>
+        <button id="mm-btn-restart" type="button" class="mm-btn mm-btn-sm mm-btn-ghost">重启</button>
+        <button id="mm-btn-open-dir" type="button" class="mm-btn mm-btn-sm mm-btn-ghost">打开配置目录</button>
+      </div>
+    </div>
+
+    <!-- Error banner -->
+    <div id="mm-error-banner" class="mm-alert-err" style="display: none;"></div>
+
+    <!-- 1. 运行状态总览 -->
+    <section class="mm-card">
+      <div class="mm-section-head">
+        <h3 class="mm-section-title">运行状态与依赖健康</h3>
+        <div class="mm-dep-row">
+          <span id="mm-dep-bridge" class="mm-pill">MindBridge</span>
+          <span id="mm-dep-index" class="mm-pill">MindIndex</span>
+          <span id="mm-dep-tailscale" class="mm-pill">Tailscale</span>
+        </div>
+      </div>
+
+      <div class="mm-stats-grid">
+        <div class="mm-stat">
+          <div class="mm-stat-label">监听端口 / 范围</div>
+          <div id="mm-stat-listen" class="mm-stat-value mm-mono">—</div>
+        </div>
+        <div class="mm-stat">
+          <div class="mm-stat-label">在线客户端会话</div>
+          <div id="mm-stat-sessions" class="mm-stat-value">0</div>
+        </div>
+        <div class="mm-stat">
+          <div class="mm-stat-label">累计调用 / 失败</div>
+          <div id="mm-stat-calls" class="mm-stat-value mm-mono">0 / 0</div>
+        </div>
+        <div class="mm-stat">
+          <div class="mm-stat-label">开放工具 / 权限</div>
+          <div id="mm-stat-tools" class="mm-stat-value">—</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Tailscale 接入地址与一键配置 -->
+    <section class="mm-card">
+      <div class="mm-section-head">
+        <h3 class="mm-section-title">Tailscale 远程接入与客户端配置</h3>
+        <div class="mm-inline-row">
+          <button id="mm-btn-test-health" type="button" class="mm-btn mm-btn-sm">自检连通</button>
+          <button id="mm-btn-refresh-ts" type="button" class="mm-btn mm-btn-sm mm-btn-ghost">刷新 Tailscale</button>
+        </div>
+      </div>
+
+      <div class="mm-endpoint-list">
+        <div class="mm-endpoint-row">
+          <span class="mm-endpoint-tag">Tailscale IP</span>
+          <code id="mm-url-ts-ip" class="mm-code-url">检测中...</code>
+          <button id="mm-copy-ts-ip" type="button" class="mm-btn mm-btn-sm">复制</button>
+        </div>
+        <div class="mm-endpoint-row">
+          <span class="mm-endpoint-tag">MagicDNS</span>
+          <code id="mm-url-ts-dns" class="mm-code-url">检测中...</code>
+          <button id="mm-copy-ts-dns" type="button" class="mm-btn mm-btn-sm">复制</button>
+        </div>
+        <div class="mm-endpoint-row">
+          <span class="mm-endpoint-tag">本机地址</span>
+          <code id="mm-url-local" class="mm-code-url">http://127.0.0.1:23120/mcp</code>
+          <button id="mm-copy-local" type="button" class="mm-btn mm-btn-sm">复制</button>
+        </div>
+      </div>
+
+      <div class="mm-snippet-controls">
+        <label class="mm-inline-label" for="mm-snippet-host">配置地址</label>
+        <select id="mm-snippet-host" class="mm-select">
+          <option value="tailscaleIp">Tailscale IP（推荐，免 DNS 依赖）</option>
+          <option value="tailscaleDns">Tailscale MagicDNS</option>
+          <option value="local">仅本机（127.0.0.1）</option>
+        </select>
+        <label class="mm-inline-label" for="mm-snippet-token">使用 Token</label>
+        <select id="mm-snippet-token" class="mm-select"></select>
+        <button id="mm-btn-copy-snippet" type="button" class="mm-btn mm-btn-primary mm-btn-sm">一键复制 MCP JSON</button>
+      </div>
+
+      <pre id="mm-snippet-preview" class="mm-code-block"></pre>
+      <div id="mm-connect-feedback" class="mm-feedback"></div>
+    </section>
+
+    <!-- 3. 服务与权限设置 -->
+    <section class="mm-card">
+      <div class="mm-section-head">
+        <h3 class="mm-section-title">服务监听与权限配置</h3>
+        <span id="mm-data-dir" class="mm-mono mm-muted"></span>
+      </div>
+
+      <div class="mm-form-grid">
+        <label class="mm-label">服务开关</label>
+        <div class="mm-inline-row">
+          <label class="mm-check"><input id="mm-enabled" type="checkbox" /> 启动 Zotero 时自动开启 MCP 服务</label>
+        </div>
+
+        <label class="mm-label" for="mm-port">监听端口</label>
+        <div class="mm-inline-row">
+          <input id="mm-port" type="number" min="1024" max="65535" class="mm-input mm-input-sm mm-mono" />
+          <label class="mm-inline-label" for="mm-bind-mode">网络范围</label>
+          <select id="mm-bind-mode" class="mm-select">
+            <option value="tailscale">仅 Tailscale + 本机（推荐，拦截其他局域网 IP）</option>
+            <option value="all">全部网卡（Tailscale + 局域网 + 本机）</option>
+            <option value="loopback">仅本机 127.0.0.1（搭配 tailscale serve）</option>
+          </select>
+        </div>
+
+        <label class="mm-label">访问与读写策略</label>
+        <div class="mm-check-col">
+          <label class="mm-check"><input id="mm-require-auth" type="checkbox" /> 强制 Bearer Token 鉴权（强烈建议开启）</label>
+          <label class="mm-check"><input id="mm-allow-write" type="checkbox" /> 默认开放全部读写能力（允许远程增删改条目、分类、标签、批注、笔记与触发索引）</label>
+        </div>
+
+        <label class="mm-label" for="mm-timeout">会话超时</label>
+        <div class="mm-inline-row">
+          <input id="mm-timeout" type="number" min="1" max="1440" class="mm-input mm-input-sm mm-mono" />
+          <span class="mm-muted">分钟无请求自动清理空闲会话</span>
+        </div>
+      </div>
+
+      <div class="mm-actions">
+        <button id="mm-btn-save" type="button" class="mm-btn mm-btn-primary">保存并应用</button>
+        <span id="mm-save-feedback" class="mm-feedback"></span>
+      </div>
+    </section>
+
+    <!-- 4. 简易 Token 管理 -->
+    <section class="mm-card">
+      <div class="mm-section-head">
+        <h3 class="mm-section-title">访问 Token 管理</h3>
+        <span class="mm-muted">每个 Token 可独立控制启用状态与读写权限，保存在本地 0600 权限配置文件中</span>
+      </div>
+
+      <div class="mm-inline-row mm-add-token-bar">
+        <input id="mm-new-token-name" type="text" class="mm-input" placeholder="输入设备/客户端备注，例如：公司 Mac / 远程 Codex" />
+        <select id="mm-new-token-perm" class="mm-select">
+          <option value="rw">读写权限</option>
+          <option value="ro">仅只读</option>
+        </select>
+        <button id="mm-btn-add-token" type="button" class="mm-btn mm-btn-primary mm-btn-sm">生成新 Token</button>
+      </div>
+
+      <div id="mm-token-list" class="mm-list"></div>
+    </section>
+
+    <!-- 5. 连接状态管理（活跃客户端与调用日志） -->
+    <section class="mm-card">
+      <div class="mm-section-head">
+        <h3 class="mm-section-title">已连接客户端（活跃会话）</h3>
+        <button id="mm-btn-revoke-all" type="button" class="mm-btn mm-btn-sm mm-btn-danger-ghost">断开全部会话</button>
+      </div>
+
+      <div id="mm-session-list" class="mm-list"></div>
+    </section>
+
+    <section class="mm-card">
+      <div class="mm-section-head">
+        <h3 class="mm-section-title">最近 MCP 调用记录</h3>
+        <button id="mm-btn-clear-logs" type="button" class="mm-btn mm-btn-sm mm-btn-ghost">清空记录</button>
+      </div>
+
+      <div id="mm-call-logs" class="mm-log-list"></div>
+    </section>
+  </div>
+</div>
