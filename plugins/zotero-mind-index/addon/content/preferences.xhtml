@@ -1,0 +1,201 @@
+<div id="zotero-prefpane-mind-index" class="mind-index-pane" onload="window.ZoteroMindIndexPrefs &amp;&amp; window.ZoteroMindIndexPrefs.init(window)">
+  <div class="mi-container">
+    <div class="mi-header">
+      <div>
+        <h2 class="mi-title">本地知识库索引与向量化</h2>
+        <p class="mi-subtitle">
+          结构化解析 PDF / EPUB / 网页快照（段落、章节、表格、坐标），构建本地 BM25 倒排 + 千问向量混合检索引擎，并向 MCP 与外部工具开放 HTTP 接口。
+        </p>
+      </div>
+      <div class="mi-badge-row">
+        <span id="mi-server-badge" class="mi-badge mi-badge-neutral">HTTP 未启动</span>
+        <button id="mi-btn-open-dir" type="button" class="mi-btn mi-btn-ghost">打开索引目录</button>
+      </div>
+    </div>
+
+    <!-- 1. 实时状态与索引队列 -->
+    <section class="mi-card">
+      <div class="mi-section-head">
+        <h3 class="mi-section-title">索引状态与任务队列</h3>
+        <span id="mi-data-dir" class="mi-mono mi-muted"></span>
+      </div>
+
+      <div class="mi-stats-grid">
+        <div class="mi-stat">
+          <div class="mi-stat-label">库内附件</div>
+          <div id="mi-stat-lib" class="mi-stat-value">0</div>
+        </div>
+        <div class="mi-stat">
+          <div class="mi-stat-label">已解析（BM25）</div>
+          <div id="mi-stat-parsed" class="mi-stat-value">0</div>
+        </div>
+        <div class="mi-stat">
+          <div class="mi-stat-label">已向量化</div>
+          <div id="mi-stat-embedded" class="mi-stat-value">0</div>
+        </div>
+        <div class="mi-stat">
+          <div class="mi-stat-label">总块数 / 向量内存</div>
+          <div id="mi-stat-chunks" class="mi-stat-value">0 / 0 MB</div>
+        </div>
+      </div>
+
+      <div class="mi-progress-wrap">
+        <div class="mi-progress-meta">
+          <span id="mi-queue-summary">队列空闲</span>
+          <span id="mi-queue-percent" class="mi-mono">0%</span>
+        </div>
+        <div class="mi-progress-track">
+          <div id="mi-progress-bar" class="mi-progress-bar" style="width: 0%;"></div>
+        </div>
+        <div id="mi-active-jobs" class="mi-active-jobs"></div>
+      </div>
+
+      <div id="mi-circuit-banner" class="mi-failed-box" style="display: none;">
+        <div class="mi-failed-head">
+          <strong id="mi-circuit-msg">队列已触发保护熔断并自动暂停</strong>
+        </div>
+      </div>
+
+      <div id="mi-registry-metrics" class="mi-muted mi-mono"></div>
+
+      <div class="mi-actions">
+        <button id="mi-btn-scan" type="button" class="mi-btn mi-btn-primary">增量扫描并索引</button>
+        <button id="mi-btn-embed-missing" type="button" class="mi-btn">补全缺失向量</button>
+        <button id="mi-btn-rebuild" type="button" class="mi-btn">全量重建</button>
+        <button id="mi-btn-pause" type="button" class="mi-btn">暂停队列</button>
+        <button id="mi-btn-retry" type="button" class="mi-btn">重试失败</button>
+        <button id="mi-btn-clear-queue" type="button" class="mi-btn mi-btn-ghost">清空待处理</button>
+      </div>
+
+      <div id="mi-failed-box" class="mi-failed-box" style="display: none;">
+        <div class="mi-failed-head">
+          <strong id="mi-failed-title">失败任务</strong>
+          <button id="mi-btn-clear-failed" type="button" class="mi-btn mi-btn-sm mi-btn-ghost">清空记录</button>
+        </div>
+        <div id="mi-failed-list" class="mi-failed-list"></div>
+      </div>
+    </section>
+
+    <!-- 2. 千问向量化与自动化配置 -->
+    <section class="mi-card">
+      <div class="mi-section-head">
+        <h3 class="mi-section-title">千问（DashScope）向量化配置</h3>
+        <span id="mi-embed-status" class="mi-muted"></span>
+      </div>
+
+      <div class="mi-form-grid">
+        <label class="mi-label" for="mi-endpoint">API Endpoint</label>
+        <input id="mi-endpoint" type="text" class="mi-input mi-mono" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings" />
+
+        <label class="mi-label" for="mi-apikey">API Key</label>
+        <div class="mi-inline-row">
+          <input id="mi-apikey" type="password" class="mi-input mi-mono" placeholder="sk-..." />
+          <button id="mi-btn-toggle-key" type="button" class="mi-btn mi-btn-sm">显示</button>
+          <button id="mi-btn-test-api" type="button" class="mi-btn mi-btn-sm">测试连接</button>
+        </div>
+
+        <label class="mi-label" for="mi-model">向量模型</label>
+        <div class="mi-inline-row">
+          <input id="mi-model" type="text" class="mi-input mi-mono" placeholder="text-embedding-v4" />
+          <label class="mi-inline-label" for="mi-dimensions">维度</label>
+          <select id="mi-dimensions" class="mi-select">
+            <option value="1024">1024（推荐，高精度）</option>
+            <option value="2048">2048</option>
+            <option value="1536">1536</option>
+            <option value="768">768</option>
+            <option value="512">512（轻量）</option>
+            <option value="256">256</option>
+          </select>
+        </div>
+
+        <label class="mi-label" for="mi-batch">批量 / 并发</label>
+        <div class="mi-inline-row">
+          <label class="mi-inline-label" for="mi-batch">每批条数 (1-10)</label>
+          <input id="mi-batch" type="number" min="1" max="10" class="mi-input mi-input-sm" />
+          <label class="mi-inline-label" for="mi-concurrency">队列并发 (1-8)</label>
+          <input id="mi-concurrency" type="number" min="1" max="8" class="mi-input mi-input-sm" />
+        </div>
+
+        <label class="mi-label">索引范围</label>
+        <div class="mi-inline-row">
+          <label class="mi-check"><input id="mi-ft-pdf" type="checkbox" /> PDF（默认）</label>
+          <label class="mi-check"><input id="mi-ft-annotations" type="checkbox" /> 批注与高亮（关联原文坐标）</label>
+          <label class="mi-check"><input id="mi-ft-notes" type="checkbox" /> 笔记与思考</label>
+          <label class="mi-check"><input id="mi-ft-epub" type="checkbox" /> EPUB</label>
+          <label class="mi-check"><input id="mi-ft-snapshot" type="checkbox" /> 网页快照</label>
+        </div>
+
+        <label class="mi-label">自动化策略</label>
+        <div class="mi-check-row">
+          <label class="mi-check"><input id="mi-auto-index" type="checkbox" /> 监听文档 / 批注 / 笔记的新增与内容变更，自动入队（仅内容哈希变化时触发）</label>
+          <label class="mi-check"><input id="mi-auto-embed" type="checkbox" /> 队列中自动调用千问 API 向量化（带索引关系表去重与断点续传）</label>
+          <label class="mi-check"><input id="mi-scan-startup" type="checkbox" /> 每次启动 Zotero 时自动扫描未索引历史文档（默认关闭，防意外扣费）</label>
+        </div>
+
+        <label class="mi-label">混合检索权重</label>
+        <div class="mi-inline-row">
+          <label class="mi-inline-label" for="mi-default-mode">默认模式</label>
+          <select id="mi-default-mode" class="mi-select">
+            <option value="hybrid">混合检索（BM25 + 向量 RRF）</option>
+            <option value="lexical">仅倒排（BM25）</option>
+            <option value="vector">仅向量（Vector）</option>
+          </select>
+          <label class="mi-inline-label" for="mi-w-lex">BM25</label>
+          <input id="mi-w-lex" type="number" min="0" max="1" step="0.05" class="mi-input mi-input-sm" />
+          <label class="mi-inline-label" for="mi-w-vec">向量</label>
+          <input id="mi-w-vec" type="number" min="0" max="1" step="0.05" class="mi-input mi-input-sm" />
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. 对外 HTTP 接口配置 -->
+    <section class="mi-card">
+      <div class="mi-section-head">
+        <h3 class="mi-section-title">对外 HTTP 服务（MCP / CLI / 插件调用）</h3>
+        <span id="mi-http-url" class="mi-mono mi-muted"></span>
+      </div>
+
+      <div class="mi-form-grid">
+        <label class="mi-label">服务监听</label>
+        <div class="mi-inline-row">
+          <label class="mi-check"><input id="mi-http-enabled" type="checkbox" /> 启用本地 HTTP 接口（127.0.0.1）</label>
+          <label class="mi-inline-label" for="mi-http-port">端口</label>
+          <input id="mi-http-port" type="number" min="1024" max="65535" class="mi-input mi-input-sm mi-mono" />
+        </div>
+
+        <label class="mi-label">访问鉴权</label>
+        <div class="mi-inline-row">
+          <label class="mi-check"><input id="mi-require-auth" type="checkbox" /> 启用 Token 校验</label>
+          <input id="mi-auth-token" type="text" class="mi-input mi-mono" placeholder="启用鉴权后留空将自动生成" />
+          <button id="mi-btn-gen-token" type="button" class="mi-btn mi-btn-sm">生成</button>
+        </div>
+      </div>
+
+      <div class="mi-save-row">
+        <button id="mi-btn-save" type="button" class="mi-btn mi-btn-primary">保存配置并应用</button>
+        <button id="mi-btn-clear-vectors" type="button" class="mi-btn mi-btn-danger">清空已存向量</button>
+        <span id="mi-save-feedback" class="mi-feedback"></span>
+      </div>
+    </section>
+
+    <!-- 4. 快速检索验证 -->
+    <section class="mi-card">
+      <div class="mi-section-head">
+        <h3 class="mi-section-title">快速检索验证</h3>
+        <span id="mi-search-meta" class="mi-muted"></span>
+      </div>
+
+      <div class="mi-inline-row">
+        <input id="mi-search-query" type="text" class="mi-input" placeholder="输入关键词或语义问题，例如：倒排索引与向量混合检索原理..." />
+        <select id="mi-search-mode" class="mi-select">
+          <option value="hybrid">混合 Hybrid</option>
+          <option value="lexical">倒排 BM25</option>
+          <option value="vector">向量 Vector</option>
+        </select>
+        <button id="mi-btn-search" type="button" class="mi-btn mi-btn-primary">检索测试</button>
+      </div>
+
+      <div id="mi-search-results" class="mi-search-results"></div>
+    </section>
+  </div>
+</div>

@@ -13,6 +13,21 @@ This repository (`/Volumes/d/Users/anner/mind`, symlinked at `~/mind`) is a pers
 - `scripts/build-plugins.mjs` — Incremental builder and profile sync script for all plugins under `plugins/`.
 - `.gitignore` — Excludes `node_modules/`, build outputs, `zotero/app/xulrunner/`, and large submodule PDF test fixtures. Keep tracked contents strictly valuable source code.
 
+## Local Data Directory Convention (`~/Zotero`)
+
+All runtime data, parsed caches, inverted indexes, vector embeddings, and plugin-specific persistent files MUST live under the user's single Zotero data directory `~/Zotero/` (resolved dynamically inside Zotero via `Zotero.DataDirectory.dir`, never scattered across `~/.local/share/` or ad-hoc home directories):
+
+- `~/Zotero/zotero.sqlite` & `~/Zotero/storage/` — Managed exclusively by Zotero itself (synced via Zotero Cloud / WebDAV). **Never modify `zotero.sqlite` directly or write arbitrary files into `~/Zotero/storage/`.**
+- `~/Zotero/mind-index/` — Dedicated directory for the local knowledge-base indexing & vectorization plugin (`plugins/zotero-mind-index/`), sibling to `storage/`, `cache/`, `styles/`, and `translators/` so it stays inside `~/Zotero/` without interfering with Zotero Cloud / WebDAV attachment sync:
+  - `config.json` — Local plugin settings (configurable HTTP port default `23121`, Qwen DashScope endpoint, model `text-embedding-v4`, `1024` vector dimensions, API key with `0600` permissions, file/note/annotation scope, rate-limit, and event-driven auto-index toggles).
+  - `registry.json` — Index relationship & deduplication ledger (`attKey` / `ann:<attKey>` / `note:<noteKey>` ↔ `itemKey` ↔ `sourceHash` MD5 ↔ `contentHash` SHA-256 ↔ `embedModel`/`embedDim`/vector artifact + API usage & reuse metrics) preventing duplicate paid re-vectorization.
+  - `manifest.json` — Document metadata & chunk summary index (titles, authors, collections, tags, RLE chunk types, sync state).
+  - `docs/<docKey>.chunks.json` — Per-document structured chunks (PDF paragraphs, headings, Markdown tables, lists, code, section path, page index, PDF `rects`; PDF annotations linked to `linkedChunkIndex` + `linkedOriginalSnippet`; Zotero notes linked to `linkedAttKey`).
+  - `docs/<docKey>.vec.f32` — Per-document L2-normalized `Float32Array` binary embeddings (zero-parse fast load).
+  - `cache/inverted.json` — Persisted in-memory inverted index (BM25 v2 integer-ID snapshot) for fast startup.
+  - `cache/query-vec-lru.json` — Local LRU cache for recent query embeddings.
+  - `cache/part-<docKey>.json` — Transient crash-resume vectorization checkpoints for large documents (auto-deleted once `.vec.f32` finalizes).
+
 ## Mandatory Engineering Workflow
 
 ### 1. Pre-Build & Pre-Install Checks (Required)
