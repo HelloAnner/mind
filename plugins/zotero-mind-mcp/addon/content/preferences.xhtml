@@ -5,14 +5,15 @@
       <div>
         <h2 class="mm-title">Mind MCP 远程服务</h2>
         <p class="mm-subtitle">
-          通过 Tailscale 将本机 Zotero 知识库（混合语义检索 + 完整读写 CRUD + 阅读器控制）以标准 Streamable HTTP MCP 协议开放给其他设备与 AI 客户端。
+          以 LLM Wiki（编译式 Markdown 知识库）+ 完整 Zotero 读写 CRUD 的形式，通过 Tailscale 以标准 Streamable HTTP MCP 协议开放给其他设备与 AI 客户端。
         </p>
       </div>
       <div class="mm-badge-row">
         <span id="mm-server-badge" class="mm-badge mm-badge-neutral">未启动</span>
         <button id="mm-btn-toggle-server" type="button" class="mm-btn mm-btn-sm">启动</button>
         <button id="mm-btn-restart" type="button" class="mm-btn mm-btn-sm mm-btn-ghost">重启</button>
-        <button id="mm-btn-open-dir" type="button" class="mm-btn mm-btn-sm mm-btn-ghost">打开配置目录</button>
+        <button id="mm-btn-open-wiki" type="button" class="mm-btn mm-btn-sm mm-btn-ghost">打开 Wiki 目录</button>
+        <button id="mm-btn-open-dir" type="button" class="mm-btn mm-btn-sm mm-btn-ghost">配置目录</button>
       </div>
     </div>
 
@@ -25,7 +26,7 @@
         <h3 class="mm-section-title">运行状态与依赖健康</h3>
         <div class="mm-dep-row">
           <span id="mm-dep-bridge" class="mm-pill">MindBridge</span>
-          <span id="mm-dep-index" class="mm-pill">MindIndex</span>
+          <span id="mm-dep-wiki" class="mm-pill">LLM Wiki</span>
           <span id="mm-dep-tailscale" class="mm-pill">Tailscale</span>
         </div>
       </div>
@@ -121,7 +122,12 @@
         <label class="mm-label">访问与读写策略</label>
         <div class="mm-check-col">
           <label class="mm-check"><input id="mm-require-auth" type="checkbox" /> 强制 Bearer Token 鉴权（强烈建议开启）</label>
-          <label class="mm-check"><input id="mm-allow-write" type="checkbox" /> 默认开放全部读写能力（允许远程增删改条目、分类、标签、批注、笔记与触发索引）</label>
+          <label class="mm-check"><input id="mm-allow-write" type="checkbox" /> 默认开放全部读写能力（允许远程读写 LLM Wiki 页面、增删改条目、分类、标签、批注与笔记）</label>
+        </div>
+
+        <label class="mm-label" for="mm-wiki-dir">LLM Wiki 目录</label>
+        <div class="mm-inline-row">
+          <input id="mm-wiki-dir" type="text" class="mm-input mm-mono" placeholder="留空默认 ~/Zotero/mind-wiki（可填任意绝对路径如 Obsidian 目录）" />
         </div>
 
         <label class="mm-label" for="mm-timeout">会话超时</label>

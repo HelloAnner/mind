@@ -28,7 +28,8 @@ All runtime data, parsed caches, inverted indexes, vector embeddings, and plugin
   - `cache/query-vec-lru.json` — Local LRU cache for recent query embeddings.
   - `cache/part-<docKey>.json` — Transient crash-resume vectorization checkpoints for large documents (auto-deleted once `.vec.f32` finalizes).
 - `~/Zotero/mind-mcp/` — Dedicated directory for the remote Streamable HTTP MCP server plugin (`plugins/zotero-mind-mcp/`), sibling to `mind-index/`:
-  - `config.json` — Local MCP server settings (`0600` permissions: default port `23120`, Tailscale + loopback IP allowlist `bindMode`, global read/write toggle defaulting to full read/write, and per-client Bearer tokens with independent enable/read-only controls).
+  - `config.json` — Local MCP server settings (`0600` permissions: default port `23120`, Tailscale + loopback IP allowlist `bindMode`, global read/write toggle defaulting to full read/write, optional custom `wikiDir`, and per-client Bearer tokens with independent enable/read-only controls).
+- `~/Zotero/mind-wiki/` — Default compiled LLM Wiki directory managed by `plugins/zotero-mind-mcp/` (`SCHEMA.md`, `index.md`, `log.md`, `sources/`, `concepts/`, `entities/`, `syntheses/`). Pure Markdown with YAML frontmatter and `[[wikilinks]]`; Zotero library remains the immutable raw source layer.
 
 ## Mandatory Engineering Workflow
 

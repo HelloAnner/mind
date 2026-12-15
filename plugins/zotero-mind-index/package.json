@@ -4,7 +4,8 @@
   "description": "Local structured PDF/EPUB/Snapshot indexing, BM25 inverted index, Qwen embedding vectorization (1024-dim), hybrid search, and configurable HTTP API for MCP & agents.",
   "config": {
     "addonName": "Zotero Mind Index",
-    "addonID": "zotero-mind-index@anner.local"
+    "addonID": "zotero-mind-index@anner.local",
+    "disabled": true
   },
   "scripts": {
     "build": "node build.mjs",

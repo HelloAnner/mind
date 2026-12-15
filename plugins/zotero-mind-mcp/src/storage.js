@@ -14,6 +14,7 @@
 			requireAuth: true,
 			allowWrite: true,
 			sessionTimeoutMin: 30,
+			wikiDir: '', // Empty => defaults to ~/Zotero/mind-wiki
 			tokens: [
 				auth.normalizeTokenEntry({
 					id: 'tok_default',
@@ -57,6 +58,7 @@
 						requireAuth: parsed.requireAuth !== undefined ? Boolean(parsed.requireAuth) : defaults.requireAuth,
 						allowWrite: parsed.allowWrite !== undefined ? Boolean(parsed.allowWrite) : defaults.allowWrite,
 						sessionTimeoutMin: Math.max(1, Math.min(1440, parseInt(parsed.sessionTimeoutMin, 10) || defaults.sessionTimeoutMin)),
+						wikiDir: typeof parsed.wikiDir === 'string' ? parsed.wikiDir.trim() : '',
 						tokens,
 					};
 				}

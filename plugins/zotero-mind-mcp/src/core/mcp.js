@@ -294,7 +294,7 @@
 							name: this.serverName,
 							version: this.serverVersion,
 						},
-						instructions: 'Zotero Mind MCP Server — provides hybrid semantic/BM25 knowledge-base search (kb_*) and full read/write Zotero library management (items, collections, tags, annotations, notes, reader).',
+						instructions: 'Zotero Mind MCP Server — LLM Wiki + full read/write Zotero library. Start queries by calling wiki_read_index (and wiki_search / wiki_read_page) on the compiled Markdown wiki before falling back to raw Zotero fulltext (get_item_text). To ingest new Zotero sources into the wiki, call wiki_list_uncompiled, inspect raw items/annotations/notes/text, compile structured Markdown pages with [[wikilinks]] via wiki_write_page, and periodically verify health with wiki_lint.',
 					}),
 				};
 			}

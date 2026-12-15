@@ -1,7 +1,7 @@
 {
   "name": "zotero-mind-mcp",
   "version": "1.0.0",
-  "description": "Remote Streamable HTTP MCP Server for Zotero Mind over Tailscale, exposing full library read/write operations, hybrid knowledge-base search, token management, and live connection monitoring.",
+  "description": "Remote Streamable HTTP MCP Server for Zotero Mind over Tailscale, combining an LLM Wiki (compiled interlinked Markdown knowledge base) with full Zotero library read/write CRUD, token management, and connection monitoring.",
   "config": {
     "addonName": "Zotero Mind MCP",
     "addonID": "zotero-mind-mcp@anner.local"

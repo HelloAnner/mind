@@ -121,7 +121,20 @@ function discoverPlugins() {
 	return fs.readdirSync(PLUGINS_DIR)
 		.sort()
 		.map(name => path.join(PLUGINS_DIR, name))
-		.filter(dir => fs.statSync(dir).isDirectory() && fs.existsSync(path.join(dir, 'package.json')));
+		.filter(dir => {
+			if (!fs.statSync(dir).isDirectory()) return false;
+			const pkgPath = path.join(dir, 'package.json');
+			if (!fs.existsSync(pkgPath)) return false;
+			try {
+				const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+				if (pkg.config?.disabled) {
+					console.log(`==> [plugins] ${path.basename(dir)} is marked disabled, skipping.`);
+					return false;
+				}
+			}
+			catch (_) {}
+			return true;
+		});
 }
 
 function buildAllPlugins({ force = false } = {}) {

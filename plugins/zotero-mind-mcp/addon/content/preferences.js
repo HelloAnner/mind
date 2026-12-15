@@ -129,6 +129,7 @@ window.ZoteroMindMCPPrefs = (function () {
 		$('mm-require-auth').checked = Boolean(cfg.requireAuth);
 		$('mm-allow-write').checked = Boolean(cfg.allowWrite);
 		$('mm-timeout').value = String(cfg.sessionTimeoutMin || 30);
+		$('mm-wiki-dir').value = cfg.wikiDir || '';
 	}
 
 	function buildClientSnippet(snap) {
@@ -387,9 +388,11 @@ window.ZoteroMindMCPPrefs = (function () {
 		depBridge.className = 'mm-pill ' + (snap.dependencies.mindBridge ? 'mm-pill-ok' : 'mm-pill-warn');
 		depBridge.textContent = snap.dependencies.mindBridge ? 'MindBridge 就绪' : 'MindBridge 未加载';
 
-		const depIndex = $('mm-dep-index');
-		depIndex.className = 'mm-pill ' + (snap.dependencies.mindIndex ? 'mm-pill-ok' : 'mm-pill-warn');
-		depIndex.textContent = snap.dependencies.mindIndex ? 'MindIndex 就绪' : 'MindIndex 未加载';
+		const depWiki = $('mm-dep-wiki');
+		depWiki.className = 'mm-pill ' + (snap.dependencies.wikiReady ? 'mm-pill-ok' : 'mm-pill-warn');
+		depWiki.textContent = snap.dependencies.wikiReady
+			? `LLM Wiki (${snap.wiki?.contentPages || 0} 页)`
+			: 'LLM Wiki 未就绪';
 
 		const depTs = $('mm-dep-tailscale');
 		depTs.className = 'mm-pill ' + (snap.tailscale.online ? 'mm-pill-ok' : 'mm-pill-warn');
@@ -440,6 +443,12 @@ window.ZoteroMindMCPPrefs = (function () {
 			await ctrl.restartServer();
 			setFeedback('mm-save-feedback', 'MCP 服务已重启', 'ok');
 			refreshView(true);
+		});
+
+		$('mm-btn-open-wiki').addEventListener('click', () => {
+			if (ctrl.wikiStore?.wikiDir) {
+				Zotero.File.reveal(ctrl.wikiStore.wikiDir);
+			}
 		});
 
 		$('mm-btn-open-dir').addEventListener('click', () => {
@@ -514,6 +523,7 @@ window.ZoteroMindMCPPrefs = (function () {
 					requireAuth: $('mm-require-auth').checked,
 					allowWrite: $('mm-allow-write').checked,
 					sessionTimeoutMin: parseInt($('mm-timeout').value, 10) || 30,
+					wikiDir: $('mm-wiki-dir').value.trim(),
 				});
 				setFeedback('mm-save-feedback', '配置已保存并生效', 'ok');
 				refreshView(true);

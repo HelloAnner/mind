@@ -11,170 +11,313 @@
 		return await Zotero.MindBridge.invoke(method, routePath, { query, data });
 	}
 
-	function requireMindIndex() {
-		if (!Zotero.MindIndex) {
-			throw new Error('zotero-mind-index plugin is not loaded.');
+	function requireWikiStore(controller) {
+		const store = controller?.wikiStore || Zotero.MindMCP?.wikiStore;
+		if (!store) {
+			throw new Error('Mind Wiki store is not initialized.');
 		}
-		return Zotero.MindIndex;
+		return store;
 	}
 
-	function buildTools() {
+	async function listZoteroTopLevelItems(limit = 500) {
+		const libraryID = Zotero.Libraries.userLibraryID;
+		const s = new Zotero.Search({ libraryID });
+		s.addCondition('deleted', 'false');
+		const ids = await s.search();
+		const items = await Zotero.Items.getAsync(ids);
+		const out = [];
+		for (const it of items) {
+			if (!it || it.deleted || !it.isRegularItem()) continue;
+			out.push({
+				key: it.key,
+				itemType: it.itemType,
+				title: it.getField('title') || '(Untitled)',
+				dateModified: it.dateModified || '',
+				dateAdded: it.dateAdded || '',
+				tags: it.getTags().map(t => t.tag),
+			});
+		}
+		out.sort((a, b) => (b.dateModified || '').localeCompare(a.dateModified || ''));
+		return out.slice(0, limit);
+	}
+
+	function buildTools(controller) {
+		const wikiCore = root.ZoteroMindMCPCore.wiki;
 		return [
 			// ================================================================
-			// A. Knowledge Base Hybrid / Semantic Index (zotero-mind-index)
+			// A. LLM Wiki — Compiled Interlinked Markdown Knowledge Base
 			// ================================================================
 			{
-				name: 'kb_search',
+				name: 'wiki_status',
 				access: 'read',
-				description: 'Hybrid BM25 + Qwen Vector semantic search across all indexed PDFs, annotations, notes, EPUBs, and snapshots in Zotero Mind Index.',
+				description: 'Get LLM Wiki overview: directory path, compiled page counts (sources/concepts/entities/syntheses), compiled Zotero sources count, and total Zotero library items.',
+				inputSchema: { type: 'object', properties: {} },
+				async handler() {
+					const store = requireWikiStore(controller);
+					const summary = await store.getStatusSummary();
+					let libraryItems = 0;
+					let uncompiledCount = null;
+					try {
+						const allItems = await listZoteroTopLevelItems(2000);
+						libraryItems = allItems.length;
+						const compiledSet = new Set(summary.compiledZoteroKeys);
+						uncompiledCount = allItems.filter(it => !compiledSet.has(it.key)).length;
+					}
+					catch (_) {}
+					return {
+						ok: true,
+						wikiDir: summary.wikiDir,
+						totalFiles: summary.totalFiles,
+						contentPages: summary.contentPages,
+						counts: summary.counts,
+						compiledSourcesCount: summary.compiledSourcesCount,
+						libraryRegularItems: libraryItems,
+						uncompiledSourcesCount: uncompiledCount,
+					};
+				},
+			},
+			{
+				name: 'wiki_read_index',
+				access: 'read',
+				description: 'Read the LLM Wiki master catalog (index.md) and optionally SCHEMA.md. Always call this first when answering questions from the knowledge base.',
 				inputSchema: {
 					type: 'object',
 					properties: {
-						query: { type: 'string', description: 'Search query in Chinese or English.' },
-						mode: { type: 'string', enum: ['hybrid', 'lexical', 'vector'], description: 'Retrieval mode (default: hybrid).' },
-						topK: { type: 'integer', minimum: 1, maximum: 50, description: 'Number of results to return (default: 10).' },
-						groupByDoc: { type: 'boolean', description: 'Group matching chunks by document.' },
-						collections: { type: 'array', items: { type: 'string' }, description: 'Filter by collection keys or names.' },
-						tags: { type: 'array', items: { type: 'string' }, description: 'Filter by tags.' },
-						itemKeys: { type: 'array', items: { type: 'string' }, description: 'Restrict search to specific Zotero item keys.' },
-						attKeys: { type: 'array', items: { type: 'string' }, description: 'Restrict search to specific attachment keys.' },
-						blockTypes: { type: 'array', items: { type: 'string' }, description: 'Filter by block types (paragraph, heading, table, list, code, annotation, note).' },
+						includeSchema: { type: 'boolean', description: 'Also return SCHEMA.md conventions (default: false).' },
+						includeRecentLog: { type: 'boolean', description: 'Also return tail of log.md (default: false).' },
+					},
+				},
+				async handler(args) {
+					const store = requireWikiStore(controller);
+					const idx = await store.readRawFile('index.md');
+					const result = {
+						ok: true,
+						wikiDir: store.wikiDir,
+						index: idx ? idx.content : '',
+					};
+					if (args?.includeSchema) {
+						const schema = await store.readRawFile('SCHEMA.md');
+						result.schema = schema ? schema.content : '';
+					}
+					if (args?.includeRecentLog) {
+						const log = await store.readRawFile('log.md');
+						const text = log ? log.content : '';
+						result.recentLog = text.length > 4000 ? text.slice(-4000) : text;
+					}
+					return result;
+				},
+			},
+			{
+				name: 'wiki_list_pages',
+				access: 'read',
+				description: 'List compiled Markdown pages in the LLM Wiki with category, frontmatter tags, zotero_key, outgoing [[wikilinks]], and incoming backlink counts.',
+				inputSchema: {
+					type: 'object',
+					properties: {
+						category: { type: 'string', enum: ['sources', 'concepts', 'entities', 'syntheses', 'meta'], description: 'Optional category filter.' },
+						tag: { type: 'string', description: 'Optional frontmatter tag filter.' },
+						limit: { type: 'integer', minimum: 1, maximum: 500, description: 'Max pages (default: 200).' },
+					},
+				},
+				async handler(args) {
+					const store = requireWikiStore(controller);
+					const pages = await store.loadAllPages();
+					const max = Math.max(1, Math.min(500, Number(args?.limit) || 200));
+					const filtered = pages.filter(p => {
+						if (args?.category && p.category !== args.category) return false;
+						if (args?.tag) {
+							const tags = Array.isArray(p.frontmatter?.tags) ? p.frontmatter.tags.map(t => String(t).toLowerCase()) : [];
+							if (!tags.includes(String(args.tag).toLowerCase())) return false;
+						}
+						return true;
+					});
+					return {
+						ok: true,
+						total: filtered.length,
+						pages: filtered.slice(0, max).map(p => ({
+							path: p.path,
+							title: p.title,
+							category: p.category,
+							summary: p.summary,
+							zoteroKey: p.frontmatter?.zotero_key || null,
+							tags: Array.isArray(p.frontmatter?.tags) ? p.frontmatter.tags : [],
+							linksCount: (p.links || []).length,
+							backlinksCount: (p.backlinks || []).length,
+							mtimeMs: p.mtimeMs,
+						})),
+					};
+				},
+			},
+			{
+				name: 'wiki_read_page',
+				access: 'read',
+				description: 'Read a wiki Markdown page by relative path (e.g. "concepts/agent-hub.md", "sources/ABCD1234.md", "SCHEMA.md", "log.md"), including parsed frontmatter, outgoing links, and backlinks.',
+				inputSchema: {
+					type: 'object',
+					properties: {
+						path: { type: 'string', description: 'Relative path inside the wiki (e.g. "concepts/llm-wiki.md").' },
+					},
+					required: ['path'],
+				},
+				async handler(args) {
+					const store = requireWikiStore(controller);
+					return await store.readPage(args.path);
+				},
+			},
+			{
+				name: 'wiki_search',
+				access: 'read',
+				description: 'Instant local full-text, title, path, and tag search across all compiled Markdown wiki pages (zero embedding API cost).',
+				inputSchema: {
+					type: 'object',
+					properties: {
+						query: { type: 'string', description: 'Keywords to search across wiki titles, paths, tags, and content.' },
+						category: { type: 'string', enum: ['sources', 'concepts', 'entities', 'syntheses'], description: 'Optional category filter.' },
+						tag: { type: 'string', description: 'Optional frontmatter tag filter.' },
+						limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Max matches (default: 20).' },
 					},
 					required: ['query'],
 				},
 				async handler(args) {
-					const idx = requireMindIndex();
-					return await idx.search({
+					const store = requireWikiStore(controller);
+					const pages = await store.loadAllPages();
+					const hits = wikiCore.searchPages(pages, {
 						query: args.query,
-						mode: args.mode,
-						topK: args.topK,
-						groupByDoc: Boolean(args.groupByDoc),
-						filters: {
-							collections: args.collections,
-							tags: args.tags,
-							itemKeys: args.itemKeys,
-							attKeys: args.attKeys,
-							blockTypes: args.blockTypes,
-						},
+						category: args.category || null,
+						tag: args.tag || null,
+						limit: args.limit || 20,
+					});
+					return { ok: true, query: args.query, total: hits.length, hits };
+				},
+			},
+			{
+				name: 'wiki_write_page',
+				access: 'write',
+				description: 'Create or update a Markdown page in the LLM Wiki (e.g. sources/<slug>.md, concepts/<slug>.md, entities/<slug>.md, syntheses/<slug>.md). Automatically updates index.md and appends to log.md unless disabled.',
+				inputSchema: {
+					type: 'object',
+					properties: {
+						path: { type: 'string', description: 'Relative Markdown path (e.g. "concepts/llm-wiki.md" or "sources/ABCD1234-paper.md").' },
+						content: { type: 'string', description: 'Full Markdown content including YAML frontmatter and [[wikilinks]].' },
+						summary: { type: 'string', description: 'One-line catalog summary for index.md (auto-extracted if omitted).' },
+						autoUpdateIndex: { type: 'boolean', description: 'Automatically upsert entry into index.md (default: true).' },
+						logAction: { type: 'string', enum: ['ingest', 'query', 'update', 'lint', 'none'], description: 'Log action type to append to log.md (default: update; use "none" to skip).' },
+						logDetails: { type: 'string', description: 'Optional short note for log.md.' },
+					},
+					required: ['path', 'content'],
+				},
+				async handler(args) {
+					const store = requireWikiStore(controller);
+					return await store.writePage({
+						path: args.path,
+						content: args.content,
+						summary: args.summary || '',
+						autoUpdateIndex: args.autoUpdateIndex !== false,
+						logAction: args.logAction === 'none' ? null : (args.logAction || 'update'),
+						logDetails: args.logDetails || '',
 					});
 				},
 			},
 			{
-				name: 'kb_status',
+				name: 'wiki_append_log',
+				access: 'write',
+				description: 'Append a chronological ingest / query / update / lint entry to log.md.',
+				inputSchema: {
+					type: 'object',
+					properties: {
+						action: { type: 'string', enum: ['ingest', 'query', 'update', 'lint'], description: 'Operation type.' },
+						title: { type: 'string', description: 'Short log entry heading.' },
+						details: { type: 'string', description: 'Brief summary of what changed, contradictions flagged, or insights found.' },
+						pagesTouched: { type: 'array', items: { type: 'string' }, description: 'Relative wiki paths touched.' },
+					},
+					required: ['action', 'title'],
+				},
+				async handler(args) {
+					const store = requireWikiStore(controller);
+					return await store.appendLog(args);
+				},
+			},
+			{
+				name: 'wiki_delete_page',
+				access: 'write',
+				destructive: true,
+				description: 'Delete a compiled Markdown page from the LLM Wiki and remove its entry from index.md.',
+				inputSchema: {
+					type: 'object',
+					properties: {
+						path: { type: 'string', description: 'Relative path of the page to delete.' },
+					},
+					required: ['path'],
+				},
+				async handler(args) {
+					const store = requireWikiStore(controller);
+					return await store.deletePage(args.path);
+				},
+			},
+			{
+				name: 'wiki_list_uncompiled',
 				access: 'read',
-				description: 'Get Zotero Mind Index knowledge-base status: indexed documents, chunks, vector memory, embedding config, and indexing queue snapshot.',
+				description: 'Find Zotero library items that have not yet been compiled into wiki/sources/*.md (matched via zotero_key frontmatter), sorted by most recently modified.',
+				inputSchema: {
+					type: 'object',
+					properties: {
+						collection: { type: 'string', description: 'Optional collection key or path to scope uncompiled items.' },
+						limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Max items to return (default: 30).' },
+					},
+				},
+				async handler(args) {
+					const store = requireWikiStore(controller);
+					const summary = await store.getStatusSummary();
+					const compiledSet = new Set(summary.compiledZoteroKeys);
+					const limit = Math.max(1, Math.min(200, Number(args?.limit) || 30));
+
+					let candidates;
+					if (args?.collection) {
+						const res = await callBridge('POST', '/mind/items/search', {
+							data: { collection: args.collection, limit: 200 },
+						});
+						candidates = (res.items || []).map(it => ({
+							key: it.key,
+							itemType: it.itemType,
+							title: it.title,
+							dateModified: it.dateModified || '',
+							collections: it.collections || [],
+							tags: it.tags || [],
+						}));
+					}
+					else {
+						candidates = await listZoteroTopLevelItems(500);
+					}
+
+					const uncompiled = candidates.filter(it => !compiledSet.has(it.key));
+					return {
+						ok: true,
+						compiledSourcesCount: compiledSet.size,
+						totalScanned: candidates.length,
+						uncompiledCount: uncompiled.length,
+						items: uncompiled.slice(0, limit),
+					};
+				},
+			},
+			{
+				name: 'wiki_lint',
+				access: 'read',
+				description: 'Run a structural health check on the LLM Wiki: detects broken [[wikilinks]], orphan pages (no backlinks), pages missing from index.md, stale index.md links, and deleted Zotero source keys.',
 				inputSchema: { type: 'object', properties: {} },
 				async handler() {
-					const idx = requireMindIndex();
-					return await idx.getStatus();
-				},
-			},
-			{
-				name: 'kb_list_docs',
-				access: 'read',
-				description: 'List documents indexed in Zotero Mind Index.',
-				inputSchema: {
-					type: 'object',
-					properties: {
-						status: { type: 'string', description: 'Optional status filter (e.g. embedded, parsed, failed).' },
-						sourceKind: { type: 'string', enum: ['attachment', 'annotations', 'note'], description: 'Filter by source kind.' },
-						limit: { type: 'integer', minimum: 1, maximum: 500, description: 'Max entries (default: 100).' },
-						offset: { type: 'integer', minimum: 0, description: 'Pagination offset (default: 0).' },
-					},
-				},
-				async handler(args) {
-					const idx = requireMindIndex();
-					return idx.listIndexedDocs({
-						status: args.status || null,
-						sourceKind: args.sourceKind || null,
-						limit: args.limit || 100,
-						offset: args.offset || 0,
-					});
-				},
-			},
-			{
-				name: 'kb_get_doc_outline',
-				access: 'read',
-				description: 'Get the structured section heading tree / outline of an indexed document.',
-				inputSchema: {
-					type: 'object',
-					properties: {
-						docKey: { type: 'string', description: 'Indexed document key (attachment key, ann:<attKey>, or note:<noteKey>).' },
-					},
-					required: ['docKey'],
-				},
-				async handler(args) {
-					const idx = requireMindIndex();
-					const res = await idx.getDocumentOutline(args.docKey);
-					if (!res) throw new Error(`Document not found in index: ${args.docKey}`);
-					return res;
-				},
-			},
-			{
-				name: 'kb_get_doc_chunks',
-				access: 'read',
-				description: 'Read structured chunks (paragraphs, tables, headings, code, annotations) from an indexed document, with optional sliding window context.',
-				inputSchema: {
-					type: 'object',
-					properties: {
-						docKey: { type: 'string', description: 'Indexed document key (attachment key, ann:<attKey>, or note:<noteKey>).' },
-						chunkIndex: { type: 'integer', minimum: 0, description: 'Target chunk index to center around.' },
-						window: { type: 'integer', minimum: 0, maximum: 20, description: 'Context chunks before/after chunkIndex.' },
-						page: { type: 'integer', minimum: 1, description: 'Filter by 1-based page number.' },
-						type: { type: 'string', description: 'Filter by chunk type.' },
-						offset: { type: 'integer', minimum: 0, description: 'Pagination offset.' },
-						limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Max chunks (default: 50).' },
-					},
-					required: ['docKey'],
-				},
-				async handler(args) {
-					const idx = requireMindIndex();
-					const res = await idx.getDocumentChunks(args.docKey, {
-						chunkIndex: args.chunkIndex !== undefined ? Number(args.chunkIndex) : null,
-						window: args.window !== undefined ? Number(args.window) : 0,
-						page: args.page !== undefined ? Number(args.page) : null,
-						type: args.type || null,
-						offset: args.offset !== undefined ? Number(args.offset) : 0,
-						limit: args.limit !== undefined ? Number(args.limit) : 50,
-					});
-					if (!res) throw new Error(`Document not found in index: ${args.docKey}`);
-					return res;
-				},
-			},
-			{
-				name: 'kb_reindex',
-				access: 'write',
-				heavy: true,
-				description: 'Trigger incremental scan or reindexing/embedding in Zotero Mind Index.',
-				inputSchema: {
-					type: 'object',
-					properties: {
-						scope: { type: 'string', enum: ['missing', 'embed-missing', 'all', 'doc'], description: 'Reindex scope (default: missing).' },
-						docKey: { type: 'string', description: 'Specific document key when scope is "doc".' },
-						force: { type: 'boolean', description: 'Force re-parse / re-embed even if hash matches.' },
-					},
-				},
-				async handler(args) {
-					const idx = requireMindIndex();
-					return await idx.triggerReindex(args || {});
-				},
-			},
-			{
-				name: 'kb_locate',
-				access: 'write',
-				description: 'Open and jump the Zotero Reader on the host Mac directly to an indexed chunk or page.',
-				inputSchema: {
-					type: 'object',
-					properties: {
-						docKey: { type: 'string', description: 'Indexed document key or attachment key.' },
-						chunkIndex: { type: 'integer', minimum: 0, description: 'Chunk index to locate.' },
-						page: { type: 'integer', minimum: 1, description: 'Optional 1-based page number.' },
-					},
-					required: ['docKey'],
-				},
-				async handler(args) {
-					const idx = requireMindIndex();
-					return await idx.locateInReader(args);
+					const store = requireWikiStore(controller);
+					const pages = await store.loadAllPages({ forceRefresh: true });
+					const idx = await store.readRawFile('index.md');
+					let knownKeys = null;
+					try {
+						const allItems = await listZoteroTopLevelItems(5000);
+						knownKeys = new Set(allItems.map(it => it.key));
+					}
+					catch (_) {}
+					return {
+						ok: true,
+						...wikiCore.lintPages(pages, idx ? idx.content : '', knownKeys),
+					};
 				},
 			},
 
@@ -758,8 +901,41 @@
 		];
 	}
 
-	function buildResources() {
+	function buildResources(controller) {
 		return [
+			{
+				uri: 'zotero://wiki/schema',
+				name: 'LLM Wiki Schema & Conventions',
+				description: 'Operating contract (SCHEMA.md) describing how to ingest Zotero sources, maintain [[wikilinks]], and lint the wiki.',
+				mimeType: 'text/markdown',
+				async read() {
+					const store = requireWikiStore(controller);
+					const f = await store.readRawFile('SCHEMA.md');
+					return f ? f.content : '';
+				},
+			},
+			{
+				uri: 'zotero://wiki/index',
+				name: 'LLM Wiki Master Index',
+				description: 'Content-oriented catalog (index.md) of all compiled sources, concepts, entities, and syntheses.',
+				mimeType: 'text/markdown',
+				async read() {
+					const store = requireWikiStore(controller);
+					const f = await store.readRawFile('index.md');
+					return f ? f.content : '';
+				},
+			},
+			{
+				uri: 'zotero://wiki/log',
+				name: 'LLM Wiki Activity Log',
+				description: 'Chronological append-only ledger (log.md) of wiki ingest, query, update, and lint operations.',
+				mimeType: 'text/markdown',
+				async read() {
+					const store = requireWikiStore(controller);
+					const f = await store.readRawFile('log.md');
+					return f ? f.content : '';
+				},
+			},
 			{
 				uri: 'zotero://context',
 				name: 'Active Zotero Context',
@@ -776,16 +952,6 @@
 				mimeType: 'application/json',
 				async read() {
 					return await callBridge('GET', '/mind/collections');
-				},
-			},
-			{
-				uri: 'zotero://index/status',
-				name: 'Knowledge Base Index Status',
-				description: 'Current Zotero Mind Index stats, indexed documents, and queue status.',
-				mimeType: 'application/json',
-				async read() {
-					const idx = requireMindIndex();
-					return await idx.getStatus();
 				},
 			},
 		];

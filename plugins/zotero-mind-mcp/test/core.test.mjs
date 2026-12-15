@@ -7,6 +7,7 @@ const ip = require('../src/core/ip.js');
 const auth = require('../src/core/auth.js');
 const { SessionManager } = require('../src/core/sessions.js');
 const { MCPProtocolHandler } = require('../src/core/mcp.js');
+const wiki = require('../src/core/wiki.js');
 
 test('IP allowlist matches loopback and Tailscale IPv4/IPv6 accurately', () => {
 	assert.equal(ip.isLoopbackIP('127.0.0.1'), true);
@@ -235,4 +236,85 @@ test('Heavy tools respect concurrency limit and batch requests complete cleanly'
 	assert.equal(batchRes.body.length, 2);
 	assert.equal(batchRes.body[0].result.content[0].text, '{"v":"a"}');
 	assert.equal(batchRes.body[1].result.content[0].text, '{"v":"b"}');
+});
+
+test('LLM Wiki core: path safety, frontmatter, wikilinks graph, index upsert, search, and lint', () => {
+	assert.equal(wiki.normalizeRelativePath('concepts/llm-wiki'), 'concepts/llm-wiki.md');
+	assert.equal(wiki.normalizeRelativePath('/sources/ABCD1234.md'), 'sources/ABCD1234.md');
+	assert.throws(() => wiki.normalizeRelativePath('../secret.md'), /Unsafe/);
+	assert.throws(() => wiki.normalizeRelativePath('concepts/../../etc/passwd'), /Unsafe/);
+
+	const srcContent = `---
+title: Karpathy LLM Wiki
+zotero_key: ABCD1234
+tags: [llm-wiki, second-brain]
+---
+# Karpathy LLM Wiki
+
+RAG re-derives knowledge on every query; see [[concepts/compiled-wiki]] and [[entities/missing-node]].
+`;
+	const conceptContent = `---
+title: Compiled Wiki
+tags: [architecture]
+---
+# Compiled Wiki
+
+Links back to [[sources/karpathy]].
+`;
+
+	const parsed = wiki.parseFrontmatter(srcContent);
+	assert.equal(parsed.frontmatter.zotero_key, 'ABCD1234');
+	assert.deepEqual(parsed.frontmatter.tags, ['llm-wiki', 'second-brain']);
+	assert.deepEqual(wiki.extractWikilinks(srcContent), ['concepts/compiled-wiki', 'entities/missing-node']);
+
+	let idx = wiki.upsertIndexEntry(wiki.DEFAULT_INDEX_MD, {
+		relPath: 'sources/karpathy.md',
+		title: 'Karpathy LLM Wiki',
+		summary: 'Compiled knowledge base over raw sources',
+	});
+	idx = wiki.upsertIndexEntry(idx, {
+		relPath: 'concepts/compiled-wiki.md',
+		title: 'Compiled Wiki',
+		summary: 'Incremental synthesis',
+	});
+	assert.match(idx, /\[\[sources\/karpathy\|Karpathy LLM Wiki\]\]/);
+	assert.match(idx, /\[\[concepts\/compiled-wiki\|Compiled Wiki\]\]/);
+
+	const pages = [
+		{
+			path: 'sources/karpathy.md',
+			category: 'sources',
+			title: wiki.extractTitle(srcContent, 'sources/karpathy.md'),
+			summary: wiki.extractSummary(srcContent),
+			frontmatter: parsed.frontmatter,
+			links: wiki.extractWikilinks(srcContent),
+			content: srcContent,
+		},
+		{
+			path: 'concepts/compiled-wiki.md',
+			category: 'concepts',
+			title: wiki.extractTitle(conceptContent, 'concepts/compiled-wiki.md'),
+			summary: wiki.extractSummary(conceptContent),
+			frontmatter: wiki.parseFrontmatter(conceptContent).frontmatter,
+			links: wiki.extractWikilinks(conceptContent),
+			content: conceptContent,
+		},
+	];
+
+	const hits = wiki.searchPages(pages, { query: 'Karpathy second-brain' });
+	assert.ok(hits.length >= 1);
+	assert.equal(hits[0].path, 'sources/karpathy.md');
+	if (hits.length > 1) {
+		assert.ok(hits[0].score > hits[1].score);
+	}
+
+	const lint = wiki.lintPages(pages, idx, new Set(['ABCD1234']));
+	assert.equal(lint.brokenLinks.length, 1);
+	assert.equal(lint.brokenLinks[0].target, 'entities/missing-node');
+	assert.equal(lint.unindexedPages.length, 0);
+	assert.equal(lint.orphanPages.length, 0);
+	assert.equal(lint.staleZoteroKeys.length, 0);
+
+	const removedIdx = wiki.removeIndexEntry(idx, 'sources/karpathy.md');
+	assert.doesNotMatch(removedIdx, /sources\/karpathy/);
 });

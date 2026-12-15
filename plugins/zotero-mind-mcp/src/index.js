@@ -9,6 +9,8 @@
 			this.rootURI = null;
 
 			this.storage = null;
+			this.wikiStore = null;
+			this.wikiStats = { wikiDir: null, totalFiles: 0, contentPages: 0, compiledSourcesCount: 0, counts: { sources: 0, concepts: 0, entities: 0, syntheses: 0 } };
 			this.config = null;
 			this.sessions = null;
 			this.protocol = null;
@@ -41,17 +43,24 @@
 			await this.storage.init();
 			this.config = await this.storage.loadConfig();
 
+			this.wikiStore = new mods.wikiStore.WikiStore();
+			await this.wikiStore.init(this.config.wikiDir || null);
+			await this.refreshWikiStats();
+
 			this.sessions = new core.sessions.SessionManager({
 				maxLogs: 60,
 				sessionTimeoutMs: (this.config.sessionTimeoutMin || 30) * 60 * 1000,
-				onChange: () => this._notifyListeners(),
+				onChange: () => {
+					this.refreshWikiStats().catch(() => {});
+					this._notifyListeners();
+				},
 			});
 
 			this.protocol = new core.mcp.MCPProtocolHandler({
 				serverName: 'zotero-mind-mcp',
 				serverVersion: this.version,
-				tools: mods.tools.buildTools(),
-				resources: mods.tools.buildResources(),
+				tools: mods.tools.buildTools(this),
+				resources: mods.tools.buildResources(this),
 				sessionManager: this.sessions,
 			});
 
@@ -132,6 +141,15 @@
 			return this.tailscale;
 		}
 
+		async refreshWikiStats() {
+			if (!this.wikiStore) return this.wikiStats;
+			try {
+				this.wikiStats = await this.wikiStore.getStatusSummary();
+			}
+			catch (_) {}
+			return this.wikiStats;
+		}
+
 		markTokenUsed(tokenId) {
 			if (!this.config || !Array.isArray(this.config.tokens)) return;
 			const entry = this.config.tokens.find(t => t.id === tokenId);
@@ -164,8 +182,17 @@
 				this.config.sessionTimeoutMin = Math.max(1, Math.min(1440, parseInt(patch.sessionTimeoutMin, 10) || 30));
 				this.sessions.setTimeoutMinutes(this.config.sessionTimeoutMin);
 			}
+			const prevWikiDir = this.config.wikiDir || '';
+			if (patch.wikiDir !== undefined) {
+				this.config.wikiDir = String(patch.wikiDir || '').trim();
+			}
 
 			await this.storage.saveConfig(this.config);
+
+			if (prevWikiDir !== (this.config.wikiDir || '')) {
+				await this.wikiStore.init(this.config.wikiDir || null);
+				await this.refreshWikiStats();
+			}
 
 			const needRestart = prevEnabled !== this.config.enabled
 				|| prevPort !== this.config.port
@@ -285,8 +312,9 @@
 				tailscale: ts,
 				dependencies: {
 					mindBridge: Boolean(Zotero.MindBridge && typeof Zotero.MindBridge.invoke === 'function'),
-					mindIndex: Boolean(Zotero.MindIndex),
+					wikiReady: Boolean(this.wikiStore && this.wikiStore.wikiDir),
 				},
+				wiki: this.wikiStats,
 				toolsCount: this.protocol ? this.protocol.getToolCount() : 0,
 				config: {
 					enabled: Boolean(this.config?.enabled),
@@ -295,6 +323,7 @@
 					requireAuth: Boolean(this.config?.requireAuth),
 					allowWrite: Boolean(this.config?.allowWrite),
 					sessionTimeoutMin: this.config?.sessionTimeoutMin || 30,
+					wikiDir: this.config?.wikiDir || '',
 				},
 				tokens: (this.config?.tokens || []).map(t => ({
 					...t,
