@@ -440,12 +440,17 @@
 	background: transparent;
 	transition: background-color 110ms ease, border-color 110ms ease, box-shadow 110ms ease, opacity 120ms ease;
 
-	&:hover {
+	&:hover,
+	&.is-context-open {
 		background: var(--zws-card-hover);
 
 		.zws-doc-actions {
 			opacity: 1;
 		}
+	}
+
+	&.is-context-open {
+		border-color: rgba(37, 99, 235, 0.25);
 	}
 
 	&.is-active {
@@ -573,7 +578,7 @@
 // Sibling Collection Panel ("同级目录")
 .zws-sibling-breadcrumb {
 	display: flex;
-	align-items: center;
+	align-items: flex-start;
 	gap: 6px;
 	color: var(--zws-text);
 }
@@ -581,6 +586,7 @@
 .zws-sibling-folder-icon {
 	width: 14px;
 	height: 14px;
+	margin-top: 2px;
 	flex-shrink: 0;
 	color: var(--zws-accent);
 	display: inline-flex;
@@ -591,15 +597,203 @@
 	}
 }
 
-.zws-sibling-folder-name {
+.zws-crumb-trail {
 	flex: 1;
 	min-width: 0;
-	font-size: 12px;
-	font-weight: 600;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 2px 1px;
 	line-height: 1.35;
+}
+
+.zws-crumb-btn {
+	-moz-appearance: none;
+	appearance: none;
+	border: none;
+	background: transparent;
+	padding: 1px 4px;
+	border-radius: 5px;
+	font-size: 12px;
+	font-weight: 550;
+	line-height: 1.35;
+	color: var(--zws-text-secondary);
+	cursor: pointer;
+	max-width: 100%;
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
+	transition: background-color 110ms ease, color 110ms ease;
+
+	&:hover {
+		background: var(--zws-accent-soft);
+		color: var(--zws-accent);
+	}
+}
+
+.zws-crumb-sep {
+	font-size: 11px;
+	color: var(--zws-text-muted);
+	padding: 0 1px;
+	opacity: 0.7;
+}
+
+.zws-crumb-current {
+	padding: 1px 3px;
+	font-size: 12px;
+	font-weight: 600;
+	line-height: 1.35;
+	color: var(--zws-text);
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.zws-sibling-meta-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	margin-top: 1px;
+}
+
+.zws-back-current-btn {
+	-moz-appearance: none;
+	appearance: none;
+	border: 1px solid rgba(37, 99, 235, 0.22);
+	background: var(--zws-accent-soft);
+	color: var(--zws-accent);
+	font-size: 10px;
+	font-weight: 600;
+	line-height: 1.2;
+	padding: 2px 6px;
+	border-radius: 99px;
+	cursor: pointer;
+	flex-shrink: 0;
+	transition: background-color 110ms ease, border-color 110ms ease;
+
+	&:hover {
+		background: rgba(37, 99, 235, 0.16);
+		border-color: rgba(37, 99, 235, 0.35);
+	}
+}
+
+.zws-folder-list {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.zws-folder-row {
+	-moz-appearance: none;
+	appearance: none;
+	border: 1px solid transparent;
+	background: transparent;
+	width: 100%;
+	padding: 6px 8px;
+	border-radius: 8px;
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	text-align: left;
+	color: var(--zws-text);
+	cursor: pointer;
+	transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+
+	&:hover {
+		background: var(--zws-card-hover);
+
+		.zws-folder-row-chevron {
+			opacity: 0.85;
+			transform: translateX(1px);
+		}
+	}
+
+	&.is-contains-active {
+		background: var(--zws-card-active);
+		border-color: rgba(37, 99, 235, 0.18);
+
+		.zws-folder-row-name {
+			font-weight: 600;
+			color: var(--zws-text);
+		}
+	}
+}
+
+.zws-folder-row-icon {
+	width: 15px;
+	height: 15px;
+	flex-shrink: 0;
+	color: var(--zws-accent);
+	opacity: 0.88;
+	display: inline-flex;
+
+	svg {
+		width: 100%;
+		height: 100%;
+	}
+}
+
+.zws-folder-row-name {
+	flex: 1;
+	min-width: 0;
+	font-size: 12.2px;
+	font-weight: 500;
+	line-height: 1.35;
+	color: var(--zws-text-secondary);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.zws-folder-active-dot {
+	width: 5px;
+	height: 5px;
+	border-radius: 99px;
+	background: var(--zws-accent);
+	flex-shrink: 0;
+}
+
+.zws-folder-row-count {
+	font-family: ui-monospace, "SF Mono", Menlo, monospace;
+	font-size: 10px;
+	font-weight: 500;
+	line-height: 1;
+	padding: 2px 5px;
+	border-radius: 99px;
+	background: rgba(15, 23, 42, 0.055);
+	color: var(--zws-text-muted);
+	flex-shrink: 0;
+
+	@media (prefers-color-scheme: dark) {
+		background: rgba(255, 255, 255, 0.08);
+	}
+}
+
+.zws-folder-row-chevron {
+	width: 12px;
+	height: 12px;
+	flex-shrink: 0;
+	color: var(--zws-text-muted);
+	opacity: 0.5;
+	display: inline-flex;
+	transition: opacity 110ms ease, transform 110ms ease;
+
+	svg {
+		width: 100%;
+		height: 100%;
+	}
+}
+
+.zws-section-label {
+	padding: 6px 8px 2px;
+	font-size: 10.5px;
+	font-weight: 600;
+	letter-spacing: 0.02em;
+	color: var(--zws-text-muted);
+	border-top: 1px solid var(--zws-border);
+	margin-top: 2px;
 }
 
 .zws-col-pills {

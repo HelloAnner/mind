@@ -1,4 +1,4 @@
-/* global Zotero, ZoteroPane, Zotero_Tabs, ZoteroGlobalSearch, Components */
+/* global Zotero, ZoteroPane, Zotero_Tabs, ZoteroGlobalSearch, Components, Services */
 'use strict';
 
 /**
@@ -158,6 +158,9 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	let _width = DEFAULT_WIDTH;
 	let _activePanel = 'reading'; // 'reading' | 'siblings' | 'outline' | 'added' | 'recent'
 	let _selectedSiblingColID = null;
+	let _browseColID = null; // null (auto-follow) | '__root__' (library root) | collection.id
+	let _browseLibraryID = null;
+	let _lastActiveDocItemID = null;
 	let _recentDocs = [];
 	let _dismissedRecentIDs = new Set();
 	let _lastRecordedActiveItemID = null;
@@ -497,17 +500,73 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		}
 	}
 
-	function getCollectionBreadcrumb(col) {
-		if (!col) return '';
-		let names = [];
+	function getCollectionTrail(col) {
+		if (!col) return [];
+		let trail = [];
+		let seen = new Set();
 		let cur = col;
 		let guard = 0;
-		while (cur && guard < 8) {
-			names.unshift(cur.name || '(未命名目录)');
+		while (cur && guard < 12 && !seen.has(cur.id)) {
+			seen.add(cur.id);
+			trail.unshift(cur);
 			cur = cur.parentID ? Zotero.Collections.get(cur.parentID) : null;
 			guard++;
 		}
-		return names.join(' / ');
+		return trail;
+	}
+
+	function getCollectionBreadcrumb(col) {
+		if (!col) return '';
+		return getCollectionTrail(col).map(c => c.name || '(未命名目录)').join(' / ');
+	}
+
+	function getLibraryDisplayName(libraryID, { short = false } = {}) {
+		try {
+			let lib = libraryID ? Zotero.Libraries.get(libraryID) : null;
+			if (lib?.name && lib.libraryType !== 'user') {
+				return lib.name;
+			}
+		}
+		catch (_) {}
+		return short ? '书库' : '我的书库';
+	}
+
+	function getCollectionReadableStats(col, activeHomeColIDSet) {
+		let seenCols = new Set();
+		let seenAttIDs = new Set();
+		let directAttIDs = new Set();
+		let directSubCount = 0;
+		let containsActiveDoc = false;
+
+		function walk(c, isRoot) {
+			if (!c || c.deleted || seenCols.has(c.id)) return;
+			seenCols.add(c.id);
+			if (activeHomeColIDSet && activeHomeColIDSet.has(c.id)) {
+				containsActiveDoc = true;
+			}
+			let items = [];
+			try { items = c.getChildItems(false, false) || []; } catch (_) {}
+			for (let it of items) {
+				let att = extractReadableAttachment(it);
+				if (!att) continue;
+				seenAttIDs.add(att.id);
+				if (isRoot) directAttIDs.add(att.id);
+			}
+			let children = [];
+			try { children = c.getChildCollections(false, false) || []; } catch (_) {}
+			if (isRoot) directSubCount = children.length;
+			for (let child of children) {
+				walk(child, false);
+			}
+		}
+
+		walk(col, true);
+		return {
+			subCount: directSubCount,
+			directDocCount: directAttIDs.size,
+			totalDocCount: seenAttIDs.size,
+			containsActiveDoc,
+		};
 	}
 
 	function getDocFullPath(itemID, fallbackTitle = '') {
@@ -570,18 +629,26 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			if (e.itemID) openByItemID.set(e.itemID, { entry: e, index: idx + 1 });
 		});
 
-		let colIDs = [];
-		let source = 'none';
+		let activeHomeColIDs = [];
+		let activeLibraryID = Zotero.Libraries.userLibraryID;
 		if (active?.itemID) {
 			let att = Zotero.Items.get(active.itemID);
 			let parent = att?.parentItem && !att.parentItem.deleted ? att.parentItem : null;
 			let owner = parent || att;
+			if (owner?.libraryID) activeLibraryID = owner.libraryID;
 			try {
-				colIDs = owner?.getCollections?.() || [];
+				activeHomeColIDs = owner?.getCollections?.() || [];
 			}
 			catch (_) {
-				colIDs = [];
+				activeHomeColIDs = [];
 			}
+		}
+		let activeHomeColIDSet = new Set(activeHomeColIDs);
+
+		let colIDs = [];
+		let source = 'none';
+		if (active?.itemID) {
+			colIDs = activeHomeColIDs;
 			source = 'active-doc';
 		}
 		else {
@@ -592,12 +659,14 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			catch (_) {}
 			if (selCol?.id) {
 				colIDs = [selCol.id];
+				activeLibraryID = selCol.libraryID || activeLibraryID;
 				source = 'library-selection';
 			}
 			else if (entries[0]?.itemID) {
 				let att = Zotero.Items.get(entries[0].itemID);
 				let parent = att?.parentItem && !att.parentItem.deleted ? att.parentItem : null;
 				let owner = parent || att;
+				if (owner?.libraryID) activeLibraryID = owner.libraryID;
 				try {
 					colIDs = owner?.getCollections?.() || [];
 				}
@@ -610,24 +679,82 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 
 		let collections = colIDs
 			.map(id => Zotero.Collections.get(id))
-			.filter(Boolean);
+			.filter(c => c && !c.deleted);
 
+		let mode = 'none'; // 'collection' | 'root' | 'unfiled' | 'none'
 		let currentCol = null;
-		if (collections.length) {
-			if (_selectedSiblingColID && collections.some(c => c.id === _selectedSiblingColID)) {
-				currentCol = collections.find(c => c.id === _selectedSiblingColID);
+		let libraryID = activeLibraryID;
+
+		if (_browseColID === '__root__') {
+			mode = 'root';
+			libraryID = _browseLibraryID || activeLibraryID;
+		}
+		else if (typeof _browseColID === 'number') {
+			let browsed = Zotero.Collections.get(_browseColID);
+			if (browsed && !browsed.deleted) {
+				mode = 'collection';
+				currentCol = browsed;
+				libraryID = browsed.libraryID || activeLibraryID;
 			}
 			else {
-				let selColID = null;
-				try { selColID = window.ZoteroPane?.getSelectedCollection?.()?.id || null; } catch (_) {}
-				currentCol = (selColID && collections.find(c => c.id === selColID)) || collections[0];
+				_browseColID = null;
 			}
 		}
+
+		if (mode === 'none') {
+			if (collections.length) {
+				if (_selectedSiblingColID && collections.some(c => c.id === _selectedSiblingColID)) {
+					currentCol = collections.find(c => c.id === _selectedSiblingColID);
+				}
+				else {
+					let selColID = null;
+					try { selColID = window.ZoteroPane?.getSelectedCollection?.()?.id || null; } catch (_) {}
+					currentCol = (selColID && collections.find(c => c.id === selColID)) || collections[0];
+				}
+				mode = 'collection';
+				libraryID = currentCol.libraryID || activeLibraryID;
+			}
+			else if (source === 'active-doc' || source === 'fallback-doc') {
+				mode = 'unfiled';
+			}
+			else {
+				mode = 'root';
+				libraryID = Zotero.Libraries.userLibraryID;
+			}
+		}
+
+		let rawSubfolders = [];
+		try {
+			if (mode === 'collection' && currentCol) {
+				rawSubfolders = Zotero.Collections.getByParent(currentCol.id, false, false) || [];
+			}
+			else if (mode === 'root') {
+				rawSubfolders = Zotero.Collections.getByLibrary(libraryID, false, false) || [];
+			}
+		}
+		catch (_) {
+			rawSubfolders = [];
+		}
+
+		let subfolders = rawSubfolders
+			.filter(c => c && !c.deleted)
+			.map(c => {
+				let stats = getCollectionReadableStats(c, activeHomeColIDSet);
+				return {
+					id: c.id,
+					name: c.name || '(未命名目录)',
+					breadcrumb: getCollectionBreadcrumb(c),
+					subCount: stats.subCount,
+					directDocCount: stats.directDocCount,
+					totalDocCount: stats.totalDocCount,
+					containsActiveDoc: stats.containsActiveDoc,
+				};
+			});
 
 		let docs = [];
 		let seenAttIDs = new Set();
 
-		if (currentCol) {
+		if (mode === 'collection' && currentCol) {
 			let childItems = [];
 			try {
 				childItems = currentCol.getChildItems(false, false) || [];
@@ -643,6 +770,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				let openInfo = openByItemID.get(att.id) || null;
 				docs.push({
 					itemID: att.id,
+					ownerID: owner.id,
 					title: owner.getField?.('title') || att.getField?.('title') || '(无标题)',
 					format: att.attachmentContentType === 'application/epub+zip' ? 'EPUB' : 'PDF',
 					openTab: openInfo?.entry || null,
@@ -651,17 +779,20 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				});
 			}
 		}
-		else if (source === 'active-doc' || source === 'fallback-doc') {
-			// Unfiled document at library root: show other unfiled readable docs
+		else if (mode === 'unfiled' || (mode === 'root' && libraryID === Zotero.Libraries.userLibraryID)) {
+			// Unfiled readable documents at library root
 			for (let doc of _unfiledReadableDocs) {
 				if (!doc.itemID || seenAttIDs.has(doc.itemID)) continue;
 				let it = Zotero.Items.get(doc.itemID);
 				if (!it || it.deleted) continue;
+				let parent = it.parentItem && !it.parentItem.deleted ? it.parentItem : null;
+				let owner = parent || it;
 				seenAttIDs.add(doc.itemID);
 				let openInfo = openByItemID.get(doc.itemID) || null;
 				docs.push({
 					itemID: doc.itemID,
-					title: it.parentItem?.getField('title') || it.getField('title') || doc.title,
+					ownerID: owner.id,
+					title: parent?.getField('title') || it.getField('title') || doc.title,
 					format: doc.format,
 					openTab: openInfo?.entry || null,
 					openIndex: openInfo?.index || null,
@@ -672,11 +803,36 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 
 		docs.sort((a, b) => (a.title || '').localeCompare(b.title || '', 'zh-Hans-CN', { numeric: true, sensitivity: 'base' }));
 
+		let isBrowsingOther = false;
+		if (active?.itemID) {
+			if (mode === 'collection' && currentCol) {
+				isBrowsingOther = !activeHomeColIDSet.has(currentCol.id);
+			}
+			else if (mode === 'root') {
+				isBrowsingOther = true;
+			}
+			else if (mode === 'unfiled') {
+				isBrowsingOther = activeHomeColIDs.length > 0;
+			}
+		}
+
+		let trail = currentCol ? getCollectionTrail(currentCol) : [];
+		let libName = getLibraryDisplayName(libraryID, { short: false });
+
 		return {
 			source,
+			mode,
+			libraryID,
+			libraryName: libName,
+			libraryShortName: getLibraryDisplayName(libraryID, { short: true }),
 			collections,
 			currentCol,
-			breadcrumb: currentCol ? getCollectionBreadcrumb(currentCol) : (source !== 'none' ? '未分类文档' : ''),
+			trail,
+			subfolders,
+			isBrowsingOther,
+			breadcrumb: currentCol
+				? getCollectionBreadcrumb(currentCol)
+				: (mode === 'root' ? libName : (mode === 'unfiled' ? '未分类文档' : '')),
 			docs,
 		};
 	}
@@ -747,7 +903,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		let libActive = isLibraryActive();
 		let activeEntry = entries.find(e => e.active) || null;
 		let outlineCount = activeEntry?.outline?.length ? flattenOutline(activeEntry.outline, 200).length : 0;
-		let siblingCount = siblingCtx?.docs?.length || 0;
+		let siblingCount = siblingCtx?.docs?.length || siblingCtx?.subfolders?.length || 0;
 
 		_navEl.replaceChildren(
 			h('button', {
@@ -825,7 +981,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	}
 
 	function renderSiblingsPanel(siblingCtx) {
-		if (!siblingCtx || (!siblingCtx.currentCol && !siblingCtx.docs.length)) {
+		if (!siblingCtx || (siblingCtx.mode === 'none' && !siblingCtx.subfolders.length && !siblingCtx.docs.length)) {
 			_panelBodyEl.replaceChildren(
 				h('div', { className: 'zws-empty-state' },
 					h('div', { className: 'zws-empty-title' }, '暂无关联的书库目录'),
@@ -835,21 +991,94 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			return;
 		}
 
+		let crumbNodes = [];
+		if (siblingCtx.mode === 'root') {
+			crumbNodes.push(
+				h('span', { className: 'zws-crumb-current', title: siblingCtx.libraryName }, siblingCtx.libraryName)
+			);
+		}
+		else {
+			crumbNodes.push(
+				h('button', {
+					type: 'button',
+					className: 'zws-crumb-btn',
+					title: `返回「${siblingCtx.libraryName}」根目录查看全部分类`,
+					dataset: { action: 'browse-root', libraryId: siblingCtx.libraryID },
+				}, siblingCtx.libraryShortName)
+			);
+			if (siblingCtx.mode === 'unfiled') {
+				crumbNodes.push(h('span', { className: 'zws-crumb-sep' }, '/'));
+				crumbNodes.push(h('span', { className: 'zws-crumb-current' }, '未分类文档'));
+			}
+			else if (siblingCtx.trail.length) {
+				siblingCtx.trail.forEach((col, idx) => {
+					let isLast = idx === siblingCtx.trail.length - 1;
+					let name = col.name || '(未命名目录)';
+					crumbNodes.push(h('span', { className: 'zws-crumb-sep' }, '/'));
+					if (isLast) {
+						crumbNodes.push(h('span', { className: 'zws-crumb-current', title: name }, name));
+					}
+					else {
+						crumbNodes.push(
+							h('button', {
+								type: 'button',
+								className: 'zws-crumb-btn',
+								title: `返回「${getCollectionBreadcrumb(col)}」`,
+								dataset: { action: 'browse-col', colId: col.id },
+							}, name)
+						);
+					}
+				});
+			}
+		}
+
+		let metaParts = [];
+		if (siblingCtx.subfolders.length > 0) {
+			metaParts.push(`${siblingCtx.subfolders.length} 个目录`);
+		}
+		if (siblingCtx.docs.length > 0) {
+			metaParts.push(`${siblingCtx.docs.length} 篇文档`);
+		}
+		if (!metaParts.length) {
+			metaParts.push('空目录');
+		}
+		else if (siblingCtx.subfolders.length > 0 && !siblingCtx.docs.length) {
+			metaParts.push('点击进入查看');
+		}
+		else if (!siblingCtx.subfolders.length && siblingCtx.docs.length > 0) {
+			metaParts.push('点击加入正在阅读');
+		}
+
 		let headerChildren = [
-			h('div', { className: 'zws-sibling-breadcrumb', title: siblingCtx.currentCol ? `我的书库 / ${siblingCtx.breadcrumb}` : '我的书库 / 未分类文档' },
-				h('span', { className: 'zws-sibling-folder-icon' }, createSvgIcon('folder')),
-				h('span', { className: 'zws-sibling-folder-name' }, siblingCtx.breadcrumb)
+			h('div', {
+				className: 'zws-sibling-breadcrumb',
+				title: siblingCtx.currentCol
+					? `${siblingCtx.libraryName} / ${siblingCtx.breadcrumb}`
+					: (siblingCtx.mode === 'root' ? siblingCtx.libraryName : `${siblingCtx.libraryName} / 未分类文档`),
+			},
+				h('span', { className: 'zws-sibling-folder-icon' }, createSvgIcon(siblingCtx.mode === 'root' ? 'library' : 'folder')),
+				h('div', { className: 'zws-crumb-trail' }, ...crumbNodes)
 			),
-			h('div', { className: 'zws-outline-doc-meta' }, `${siblingCtx.docs.length} 篇文档 · 点击加入正在阅读`),
+			h('div', { className: 'zws-sibling-meta-row' },
+				h('span', { className: 'zws-outline-doc-meta' }, metaParts.join(' · ')),
+				siblingCtx.isBrowsingOther
+					? h('button', {
+						type: 'button',
+						className: 'zws-back-current-btn',
+						title: '回到当前阅读文档所在的目录',
+						dataset: { action: 'browse-reset' },
+					}, '回到当前')
+					: null
+			),
 		];
 
-		if (siblingCtx.collections.length > 1) {
+		if (!siblingCtx.isBrowsingOther && siblingCtx.collections.length > 1) {
 			headerChildren.push(
 				h('div', { className: 'zws-col-pills' },
 					siblingCtx.collections.map(c => h('button', {
 						type: 'button',
 						className: `zws-col-pill${siblingCtx.currentCol?.id === c.id ? ' is-active' : ''}`,
-						title: `我的书库 / ${getCollectionBreadcrumb(c)}`,
+						title: `${siblingCtx.libraryName} / ${getCollectionBreadcrumb(c)}`,
 						dataset: { action: 'sibling-col', colId: c.id },
 					}, c.name))
 				)
@@ -858,61 +1087,116 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 
 		let header = h('div', { className: 'zws-outline-doc-header' }, ...headerChildren);
 
-		if (!siblingCtx.docs.length) {
+		if (!siblingCtx.subfolders.length && !siblingCtx.docs.length) {
 			_panelBodyEl.replaceChildren(
 				header,
 				h('div', { className: 'zws-empty-state' },
-					h('div', { className: 'zws-empty-title' }, '该目录下暂无可阅读文档'),
-					h('div', { className: 'zws-empty-sub' }, '仅列出包含 PDF / EPUB 附件的条目')
+					h('div', { className: 'zws-empty-title' }, '该目录下暂无内容'),
+					h('div', { className: 'zws-empty-sub' }, '没有子目录，也没有包含 PDF / EPUB 附件的文档')
 				)
 			);
 			return;
 		}
 
-		let list = h('div', { className: 'zws-reading-list' });
-		for (let doc of siblingCtx.docs) {
-			let formatCls = doc.format === 'EPUB' ? 'is-epub' : 'is-pdf';
-			let metaNodes = [];
-			if (doc.isActive) {
-				metaNodes.push(h('span', { className: 'zws-pin-tag' }, '当前'));
-			}
-			else if (doc.openTab) {
-				metaNodes.push(h('span', { className: 'zws-open-tag' }, '正在阅读'));
-			}
-			let infoParts = [doc.format];
-			if (doc.openIndex && doc.openIndex <= 9) {
-				infoParts.push(`⌘${doc.openIndex}`);
-			}
-			metaNodes.push(h('span', null, infoParts.join(' · ')));
+		let bodyNodes = [header];
 
-			list.appendChild(
-				h('div', {
-					className: `zws-doc-card${doc.isActive ? ' is-active' : ''}`,
-				},
-					h('div', {
-						className: 'zws-doc-row',
-						title: getDocFullPath(doc.itemID, doc.title),
+		if (siblingCtx.subfolders.length > 0) {
+			let folderList = h('div', { className: 'zws-folder-list' });
+			for (let sf of siblingCtx.subfolders) {
+				let tipParts = [`${siblingCtx.libraryName} / ${sf.breadcrumb}`];
+				let detailParts = [];
+				if (sf.subCount > 0) detailParts.push(`${sf.subCount} 个子目录`);
+				if (sf.totalDocCount > 0) detailParts.push(`${sf.totalDocCount} 篇文档`);
+				if (detailParts.length) tipParts.push(detailParts.join(' · '));
+
+				let badgeText = sf.totalDocCount > 0
+					? String(sf.totalDocCount)
+					: (sf.subCount > 0 ? `${sf.subCount} 目录` : '');
+
+				folderList.appendChild(
+					h('button', {
+						type: 'button',
+						className: `zws-folder-row${sf.containsActiveDoc ? ' is-contains-active' : ''}`,
+						title: tipParts.join('\n'),
 						dataset: {
-							action: 'open-sibling',
-							itemId: doc.itemID,
-							tabId: doc.openTab?.tabID || '',
+							action: 'browse-col',
+							colId: sf.id,
 						},
 					},
-						h('span', { className: `zws-doc-icon ${formatCls}` }, createSvgIcon(doc.format === 'EPUB' ? 'epub' : 'pdf')),
-						h('div', { className: 'zws-doc-body' },
-							h('div', { className: 'zws-doc-title' }, doc.title),
-							h('div', { className: 'zws-doc-meta' }, ...metaNodes)
-						)
+						h('span', { className: 'zws-folder-row-icon' }, createSvgIcon('folder')),
+						h('span', { className: 'zws-folder-row-name' }, sf.name),
+						sf.containsActiveDoc ? h('span', { className: 'zws-folder-active-dot', title: '当前正在阅读的文档在此目录下' }) : null,
+						badgeText ? h('span', { className: 'zws-folder-row-count' }, badgeText) : null,
+						h('span', { className: 'zws-folder-row-chevron' }, createSvgIcon('chevronRight'))
 					)
-				)
-			);
+				);
+			}
+			bodyNodes.push(folderList);
 		}
 
-		_panelBodyEl.replaceChildren(header, list);
+		let list = null;
+		if (siblingCtx.docs.length > 0) {
+			if (siblingCtx.subfolders.length > 0) {
+				bodyNodes.push(
+					h('div', { className: 'zws-section-label' },
+						siblingCtx.mode === 'root' ? '未分类文档' : '当前目录文档'
+					)
+				);
+			}
+			list = h('div', { className: 'zws-reading-list' });
+			let colIdStr = siblingCtx.currentCol ? String(siblingCtx.currentCol.id) : '';
+			for (let doc of siblingCtx.docs) {
+				let formatCls = doc.format === 'EPUB' ? 'is-epub' : 'is-pdf';
+				let metaNodes = [];
+				if (doc.isActive) {
+					metaNodes.push(h('span', { className: 'zws-pin-tag' }, '当前'));
+				}
+				else if (doc.openTab) {
+					metaNodes.push(h('span', { className: 'zws-open-tag' }, '正在阅读'));
+				}
+				let infoParts = [doc.format];
+				if (doc.openIndex && doc.openIndex <= 9) {
+					infoParts.push(`⌘${doc.openIndex}`);
+				}
+				metaNodes.push(h('span', null, infoParts.join(' · ')));
 
-		let activeSibling = list.querySelector('.zws-doc-card.is-active');
-		if (activeSibling) {
-			try { activeSibling.scrollIntoView({ block: 'nearest' }); } catch (_) {}
+				list.appendChild(
+					h('div', {
+						className: `zws-doc-card${doc.isActive ? ' is-active' : ''}`,
+						dataset: {
+							itemId: doc.itemID,
+							colId: colIdStr,
+						},
+					},
+						h('div', {
+							className: 'zws-doc-row',
+							title: getDocFullPath(doc.itemID, doc.title),
+							dataset: {
+								action: 'open-sibling',
+								itemId: doc.itemID,
+								tabId: doc.openTab?.tabID || '',
+								colId: colIdStr,
+							},
+						},
+							h('span', { className: `zws-doc-icon ${formatCls}` }, createSvgIcon(doc.format === 'EPUB' ? 'epub' : 'pdf')),
+							h('div', { className: 'zws-doc-body' },
+								h('div', { className: 'zws-doc-title' }, doc.title),
+								h('div', { className: 'zws-doc-meta' }, ...metaNodes)
+							)
+						)
+					)
+				);
+			}
+			bodyNodes.push(list);
+		}
+
+		_panelBodyEl.replaceChildren(...bodyNodes);
+
+		if (list) {
+			let activeSibling = list.querySelector('.zws-doc-card.is-active');
+			if (activeSibling) {
+				try { activeSibling.scrollIntoView({ block: 'nearest' }); } catch (_) {}
+			}
 		}
 	}
 
@@ -1176,6 +1460,26 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		if (active?.itemID) {
 			let switchedDoc = active.itemID !== _lastRecordedActiveItemID;
 			_lastRecordedActiveItemID = active.itemID;
+			if (active.itemID !== _lastActiveDocItemID) {
+				_lastActiveDocItemID = active.itemID;
+				if (_browseColID !== null) {
+					let att = Zotero.Items.get(active.itemID);
+					let owner = (att?.parentItem && !att.parentItem.deleted) ? att.parentItem : att;
+					let ownerCols = [];
+					try { ownerCols = owner?.getCollections?.() || []; } catch (_) {}
+					if (typeof _browseColID === 'number' && ownerCols.includes(_browseColID)) {
+						_selectedSiblingColID = _browseColID;
+						_browseColID = null;
+					}
+					else if (_browseColID === '__root__' && ownerCols.length === 0) {
+						// Opened an unfiled doc directly from library root: stay at root
+					}
+					else {
+						// Switched to a document outside the manually browsed folder: follow active doc
+						_browseColID = null;
+					}
+				}
+			}
 			recordRecentDoc({
 				itemID: active.itemID,
 				title: active.title,
@@ -1424,6 +1728,223 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		});
 	}
 
+	async function removeDocumentFromCollection(itemId, colId) {
+		try {
+			let att = Zotero.Items.get(itemId);
+			if (!att || att.deleted) return;
+			let parent = att.parentItem && !att.parentItem.deleted ? att.parentItem : null;
+			let owner = parent || att;
+			let col = Zotero.Collections.get(colId);
+			if (!col || col.deleted) return;
+			if (!owner.inCollection?.(colId)) return;
+
+			let editable = Zotero.Libraries.get(owner.libraryID)?.editable !== false;
+			if (!editable) return;
+
+			await Zotero.DB.executeTransaction(async () => {
+				if (Zotero.UndoHistory?.stageAction) {
+					Zotero.UndoHistory.stageAction('undo-action-remove-from-collection', { count: 1 });
+				}
+				owner.removeFromCollection(colId);
+				await owner.save({ skipDateModifiedUpdate: true });
+			});
+			scheduleLibraryRefresh(80);
+			scheduleRender(0);
+		}
+		catch (err) {
+			Zotero.logError(err);
+		}
+	}
+
+	async function deleteDocumentItem(itemId) {
+		try {
+			let att = Zotero.Items.get(itemId);
+			if (!att || att.deleted) return;
+			let parent = att.parentItem && !att.parentItem.deleted ? att.parentItem : null;
+			let owner = parent || att;
+			let editable = Zotero.Libraries.get(owner.libraryID)?.editable !== false;
+			if (!editable) return;
+
+			let docTitle = owner.getField?.('title') || att.getField?.('title') || '(无标题)';
+			let confirmed = Services.prompt.confirm(
+				window,
+				'移至回收站',
+				`确定要删除「${docTitle}」吗？\n\n该文章将被移至 Zotero 回收站，可在回收站中恢复。`
+			);
+			if (!confirmed) return;
+
+			// Collect all attachment IDs belonging to this item so we clean tabs & caches cleanly
+			let removedAttIDs = new Set([att.id]);
+			if (parent) {
+				for (let aid of (parent.getAttachments?.() || [])) {
+					removedAttIDs.add(aid);
+				}
+			}
+
+			// Close any open reader tabs (including pinned ones) for this document
+			let openEntries = getReaderTabEntries();
+			for (let entry of openEntries) {
+				if (entry.itemID && removedAttIDs.has(entry.itemID)) {
+					if (entry.pinned && window.Zotero_Tabs?.setPinned) {
+						try { Zotero_Tabs.setPinned(entry.tabID, false); } catch (_) {}
+					}
+					if (window.Zotero_Tabs?.close) {
+						try { Zotero_Tabs.close(entry.tabID); } catch (_) {}
+					}
+				}
+			}
+
+			await Zotero.Items.trashTx([owner.id]);
+
+			// Immediately purge from in-memory sidebar lists
+			_recentDocs = _recentDocs.filter(x => !removedAttIDs.has(x.itemID));
+			_fallbackRecentDocs = _fallbackRecentDocs.filter(x => !removedAttIDs.has(x.itemID));
+			_recentlyAddedDocs = _recentlyAddedDocs.filter(x => !removedAttIDs.has(x.itemID));
+			_unfiledReadableDocs = _unfiledReadableDocs.filter(x => !removedAttIDs.has(x.itemID));
+			saveRecentDocs();
+
+			scheduleLibraryRefresh(80);
+			scheduleRender(0);
+		}
+		catch (err) {
+			Zotero.logError(err);
+		}
+	}
+
+	function setupContextMenu() {
+		_panelBodyEl.addEventListener('contextmenu', (e) => {
+			let row = e.target.closest('.zws-doc-row');
+			let card = e.target.closest('.zws-doc-card');
+			if (!row && !card) return;
+
+			let rawItemId = row?.dataset.itemId || card?.dataset.itemId || '';
+			let itemId = parseInt(rawItemId, 10);
+			if (Number.isNaN(itemId)) return;
+
+			let att = Zotero.Items.get(itemId);
+			if (!att || att.deleted) return;
+
+			e.preventDefault();
+			e.stopPropagation();
+
+			let parent = att.parentItem && !att.parentItem.deleted ? att.parentItem : null;
+			let owner = parent || att;
+			let editable = Zotero.Libraries.get(owner.libraryID)?.editable !== false;
+
+			let openEntries = getReaderTabEntries();
+			let openEntry = openEntries.find(x => x.itemID === itemId) || null;
+
+			let rawColId = row?.dataset.colId || card?.dataset.colId || '';
+			let colId = rawColId ? parseInt(rawColId, 10) : NaN;
+			let col = !Number.isNaN(colId) ? Zotero.Collections.get(colId) : null;
+			let inThisCol = !!(col && !col.deleted && owner.inCollection?.(col.id));
+
+			let popupHost = document.getElementById('mainPopupSet')
+				|| document.querySelector('popupset')
+				|| document.documentElement;
+			let popup = document.createXULElement('menupopup');
+			popupHost.appendChild(popup);
+
+			if (card) card.classList.add('is-context-open');
+			popup.addEventListener('popuphidden', (ev) => {
+				if (ev.target === popup) {
+					if (card) card.classList.remove('is-context-open');
+					popup.remove();
+				}
+			});
+
+			const addMenuItem = (label, onCommand, { disabled = false } = {}) => {
+				let mi = document.createXULElement('menuitem');
+				mi.setAttribute('label', label);
+				if (disabled) mi.setAttribute('disabled', 'true');
+				mi.addEventListener('command', onCommand);
+				popup.appendChild(mi);
+				return mi;
+			};
+
+			// 1. Open / Switch to doc
+			addMenuItem(openEntry ? '切换到该文档' : '打开阅读', async () => {
+				if (openEntry && window.Zotero_Tabs) {
+					Zotero_Tabs.select(openEntry.tabID);
+					return;
+				}
+				try {
+					let reader = await Zotero.Reader.open(itemId);
+					if (reader?.tabID) Zotero_Tabs.select(reader.tabID);
+				}
+				catch (err) {
+					Zotero.logError(err);
+				}
+			});
+
+			// 2. Show in Library
+			addMenuItem('在书库中显示', () => {
+				try {
+					ZoteroPane.selectItem(owner.id);
+				}
+				catch (err) {
+					Zotero.logError(err);
+				}
+			});
+
+			// 3. Reveal file in Finder
+			let filePath = null;
+			try { filePath = att.getFilePath?.() || null; } catch (_) {}
+			if (filePath) {
+				addMenuItem('在访达中显示文件', () => {
+					try {
+						ZoteroPane.showAttachmentInFilesystem(att.id);
+					}
+					catch (err) {
+						Zotero.logError(err);
+					}
+				});
+			}
+
+			// 4. Close reading tab (if open)
+			if (openEntry) {
+				addMenuItem('关闭阅读标签', () => {
+					recordRecentDoc({
+						itemID: openEntry.itemID,
+						title: openEntry.title,
+						format: openEntry.format,
+						lastPage: openEntry.currentPage,
+					});
+					if (openEntry.pinned && window.Zotero_Tabs?.setPinned) {
+						try { Zotero_Tabs.setPinned(openEntry.tabID, false); } catch (_) {}
+					}
+					if (window.Zotero_Tabs?.close) {
+						Zotero_Tabs.close(openEntry.tabID);
+					}
+				});
+			}
+
+			// 5. Remove from Recently Read (when in Recent panel)
+			if (_activePanel === 'recent') {
+				addMenuItem('从最近阅读清除', () => {
+					dismissRecentDoc(itemId);
+					scheduleRender(0);
+				});
+			}
+
+			popup.appendChild(document.createXULElement('menuseparator'));
+
+			// 6. Remove from current collection (when browsing a collection in 同级目录)
+			if (_activePanel === 'siblings' && inThisCol) {
+				addMenuItem(`从「${col.name}」移除`, () => {
+					void removeDocumentFromCollection(itemId, col.id);
+				}, { disabled: !editable });
+			}
+
+			// 7. Delete (move to Trash)
+			addMenuItem('删除文章（移至回收站）', () => {
+				void deleteDocumentItem(itemId);
+			}, { disabled: !editable });
+
+			popup.openPopupAtScreen(e.screenX, e.screenY, true);
+		});
+	}
+
 	function mountDOM() {
 		_sidebarEl = document.getElementById('zotero-workspace-sidebar');
 		_resizerEl = document.getElementById('zotero-workspace-resizer');
@@ -1497,8 +2018,35 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				let colId = parseInt(actionEl.dataset.colId, 10);
 				if (!Number.isNaN(colId)) {
 					_selectedSiblingColID = colId;
+					_browseColID = null;
+					if (_panelBodyEl) _panelBodyEl.scrollTop = 0;
 					scheduleRender(0);
 				}
+				return;
+			}
+			if (action === 'browse-col') {
+				let colId = parseInt(actionEl.dataset.colId, 10);
+				if (!Number.isNaN(colId)) {
+					_browseColID = colId;
+					let col = Zotero.Collections.get(colId);
+					if (col?.libraryID) _browseLibraryID = col.libraryID;
+					if (_panelBodyEl) _panelBodyEl.scrollTop = 0;
+					scheduleRender(0);
+				}
+				return;
+			}
+			if (action === 'browse-root') {
+				let libId = parseInt(actionEl.dataset.libraryId, 10);
+				_browseLibraryID = !Number.isNaN(libId) ? libId : Zotero.Libraries.userLibraryID;
+				_browseColID = '__root__';
+				if (_panelBodyEl) _panelBodyEl.scrollTop = 0;
+				scheduleRender(0);
+				return;
+			}
+			if (action === 'browse-reset') {
+				_browseColID = null;
+				if (_panelBodyEl) _panelBodyEl.scrollTop = 0;
+				scheduleRender(0);
 				return;
 			}
 			if (action === 'open-sibling') {
@@ -1602,6 +2150,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 
 		setupResizer();
 		setupDragReorder();
+		setupContextMenu();
 		_sidebarEl.dataset.mounted = 'true';
 		return true;
 	}
@@ -1633,11 +2182,11 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 								}));
 								if (hasDocChange) scheduleLibraryRefresh(450);
 							}
-							else if (type === 'collection-item') {
-								scheduleLibraryRefresh(450);
+							else if (type === 'collection-item' || type === 'collection') {
+								scheduleLibraryRefresh(350);
 							}
 						},
-					}, ['item', 'collection-item'], 'workspace-sidebar');
+					}, ['item', 'collection-item', 'collection'], 'workspace-sidebar');
 					window.addEventListener('unload', () => {
 						if (_notifierID) {
 							try { Zotero.Notifier.unregisterObserver(_notifierID); } catch (_) {}
