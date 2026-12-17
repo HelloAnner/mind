@@ -30,6 +30,11 @@ All runtime data, parsed caches, inverted indexes, vector embeddings, and plugin
 - `~/Zotero/mind-mcp/` — Dedicated directory for the remote Streamable HTTP MCP server plugin (`plugins/zotero-mind-mcp/`), sibling to `mind-index/`:
   - `config.json` — Local MCP server settings (`0600` permissions: default port `23120`, Tailscale + loopback IP allowlist `bindMode`, global read/write toggle defaulting to full read/write, optional custom `wikiDir`, and per-client Bearer tokens with independent enable/read-only controls).
 - `~/Zotero/mind-wiki/` — Default compiled LLM Wiki directory managed by `plugins/zotero-mind-mcp/` (`SCHEMA.md`, `index.md`, `log.md`, `sources/`, `concepts/`, `entities/`, `syntheses/`). Pure Markdown with YAML frontmatter and `[[wikilinks]]`; Zotero library remains the immutable raw source layer.
+- `~/Zotero/mind-vocab/` — Hierarchical English reading vocabulary book & permanent neural TTS audio library managed by `plugins/zotero-pdf-translate/`, sibling to `storage/` and `mind-index/`:
+  - `index.json` — Global multi-document vocabulary catalog (`docKey`, `title`, `count`, `updatedAt`).
+  - `docs/<docKey>.json` — Per-document vocabulary entries (`word`, `phonetic`, `translation`, `sentence`, `pageIndex`, `pageLabel`, `rects`, `occurrences[]`, `wordAudio`, `sentenceAudio`, `voiceId`, `lookupCount`).
+  - `audio/words/<voiceId>/<2-char-shard>/<hash>.mp3` — Permanent neural TTS audio files for individual words (never evicted).
+  - `audio/sentences/<voiceId>/<2-char-shard>/<hash>.mp3` — Permanent neural TTS audio files for example sentences and selected-text read-aloud (never evicted).
 
 ## Mandatory Engineering Workflow
 

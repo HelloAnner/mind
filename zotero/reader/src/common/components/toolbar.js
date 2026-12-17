@@ -3,7 +3,7 @@ import { Localized, useLocalization } from "@fluent/react";
 import cx from 'classnames';
 import CustomSections from './common/custom-sections';
 import { ReaderContext } from '../reader';
-import { IconColor20, IconCopyFile20, IconCheck20 } from './common/icons';
+import { IconColor20, IconCopyFile20, IconCheck20, IconVocab20 } from './common/icons';
 
 import IconSidebar from '../../../res/icons/20/sidebar.svg';
 import IconSidebarBottom from '../../../res/icons/20/sidebar-bottom.svg';
@@ -303,6 +303,16 @@ function Toolbar(props) {
 			</div>
 			<div className="end">
 				<CustomSections type="Toolbar"/>
+				{props.type === 'pdf' && (
+					<button
+						id="vocabSidebarToggle"
+						className={cx('toolbar-button vocab-sidebar-toggle', { active: props.vocabSidebarOpen })}
+						title="词汇表"
+						tabIndex={-1}
+						aria-pressed={props.vocabSidebarOpen}
+						onClick={() => props.onToggleVocabSidebar(!props.vocabSidebarOpen)}
+					><IconVocab20/></button>
+				)}
 				<button
 					id="annotationsSidebarToggle"
 					className={cx('toolbar-button annotations-sidebar-toggle', { active: props.annotationsSidebarOpen })}

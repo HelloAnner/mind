@@ -140,3 +140,14 @@ export function IconCheck20() {
 		</svg>
 	);
 }
+
+export function IconVocab20() {
+	return (
+		<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20" fill="none">
+			<path d="M4.25 3.25h9.5a2 2 0 0 1 2 2v10.5a1 1 0 0 1-1 1h-9.5a1.75 1.75 0 0 1-1.75-1.75V5a1.75 1.75 0 0 1 1.75-1.75Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round"/>
+			<path d="M3.5 14.75a1.5 1.5 0 0 1 1.5-1.5h10.75" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"/>
+			<path d="M7.5 10.75L9.5 6l2 4.75" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round"/>
+			<path d="M8.15 9.35h2.7" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"/>
+		</svg>
+	);
+}

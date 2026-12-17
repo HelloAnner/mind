@@ -11,6 +11,7 @@ import {
   getSelectedVoice,
   getTTSState,
   hasReadableText,
+  isSingleWordText,
   subscribeTTSStatus,
   toggleSpeakText,
 } from "./tts";
@@ -309,7 +310,9 @@ export function buildReaderPopup(
                       addon.data.translate.selectedText ||
                       annotation?.text ||
                       "";
-                    void toggleSpeakText(text);
+                    void toggleSpeakText(text, {
+                      category: isSingleWordText(text) ? "word" : "sentence",
+                    });
                   },
                 },
               ],
@@ -346,7 +349,10 @@ export function buildReaderPopup(
                         addon.data.translate.selectedText ||
                         annotation?.text ||
                         "";
-                      void toggleSpeakText(text, { forceRestart: true });
+                      void toggleSpeakText(text, {
+                        forceRestart: true,
+                        category: isSingleWordText(text) ? "word" : "sentence",
+                      });
                     }
                   },
                 },

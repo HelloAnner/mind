@@ -3,7 +3,9 @@ import { LocalizationProvider, ReactLocalization } from "@fluent/react";
 import Toolbar from './toolbar';
 import Sidebar from './sidebar/sidebar';
 import AnnotationsSidebar from './sidebar/annotations-sidebar';
+import VocabSidebar from './sidebar/vocab-sidebar';
 import SelectionPopup from './view-popup/selection-popup';
+import WordLookupPopup from './view-popup/word-lookup-popup';
 import FindPopup from './view-popup/find-popup';
 import AnnotationPopup from './view-popup/annotation-popup';
 import AnnotationsView from './sidebar/annotations-view';
@@ -61,6 +63,12 @@ function View(props) {
 					onAddAnnotation={props.onAddAnnotation}
 					onUpdateAnnotations={props.onUpdateAnnotations}
 					onChangeTextSelectionAnnotationMode={props.onChangeTextSelectionAnnotationMode}
+				/>
+			}
+			{state[name + 'ViewWordLookupPopup'] &&
+				<WordLookupPopup
+					params={state[name + 'ViewWordLookupPopup']}
+					onDismiss={props.onDismissWordLookupPopup}
 				/>
 			}
 			{state[name + 'ViewAnnotationPopup']
@@ -133,6 +141,7 @@ const ReaderUI = React.forwardRef((props, ref) => {
 						percentage={viewStats.percentage || ''}
 						sidebarOpen={state.sidebarOpen}
 						annotationsSidebarOpen={state.annotationsSidebarOpen}
+						vocabSidebarOpen={state.vocabSidebarOpen}
 						enableZoomOut={viewStats.canZoomOut}
 						enableZoomIn={viewStats.canZoomIn}
 						enableZoomReset={viewStats.canZoomReset}
@@ -154,6 +163,7 @@ const ReaderUI = React.forwardRef((props, ref) => {
 						showReadAloudToggle={props.enableReadAloud}
 						onToggleSidebar={props.onToggleSidebar}
 						onToggleAnnotationsSidebar={props.onToggleAnnotationsSidebar}
+						onToggleVocabSidebar={props.onToggleVocabSidebar}
 						onZoomIn={props.onZoomIn}
 						onZoomOut={props.onZoomOut}
 						onZoomReset={props.onZoomReset}
@@ -213,34 +223,42 @@ const ReaderUI = React.forwardRef((props, ref) => {
 					<SplitViewResizer onResize={props.onResizeSplitView}/>
 					{state.splitType && <View {...props} primary={false} state={state} />}
 				</div>
-				{state.annotationsSidebarOpen === true &&
+				{(state.annotationsSidebarOpen === true || state.vocabSidebarOpen === true) &&
 					<Fragment>
 						<SidebarResizer side="right" onResize={props.onResizeAnnotationsSidebar}/>
-						<AnnotationsSidebar
-							filter={state.filter}
-							annotationsCount={state.annotations.length}
-							visibleCount={state.annotations.filter(x => !x._hidden).length}
-							onChangeFilter={props.onChangeFilter}
-							annotationsView={
-								<AnnotationsView
-									ref={annotationsViewRef}
-									type={props.type}
-									readOnly={state.readOnly}
-									filter={state.filter}
-									annotations={state.annotations}
-									selectedIDs={state.selectedAnnotationIDs}
-									authorName="test"
-									onSelectAnnotations={props.onSelectAnnotations}
-									onUpdateAnnotations={props.onUpdateAnnotations}
-									onSetDataTransferAnnotations={props.onSetDataTransferAnnotations}
-									onOpenTagsPopup={props.onOpenTagsPopup}
-									onOpenPageLabelPopup={props.onOpenPageLabelPopup}
-									onOpenAnnotationContextMenu={props.onOpenAnnotationContextMenu}
-									onOpenSelectorContextMenu={props.onOpenSelectorContextMenu}
-									onChangeFilter={props.onChangeFilter}
-								/>
-							}
-						/>
+						{state.vocabSidebarOpen === true ? (
+							<VocabSidebar
+								entries={state.vocabEntries}
+								onLocateEntry={props.onLocateVocabEntry}
+								onDeleteEntry={props.onDeleteVocabEntry}
+							/>
+						) : (
+							<AnnotationsSidebar
+								filter={state.filter}
+								annotationsCount={state.annotations.length}
+								visibleCount={state.annotations.filter(x => !x._hidden).length}
+								onChangeFilter={props.onChangeFilter}
+								annotationsView={
+									<AnnotationsView
+										ref={annotationsViewRef}
+										type={props.type}
+										readOnly={state.readOnly}
+										filter={state.filter}
+										annotations={state.annotations}
+										selectedIDs={state.selectedAnnotationIDs}
+										authorName="test"
+										onSelectAnnotations={props.onSelectAnnotations}
+										onUpdateAnnotations={props.onUpdateAnnotations}
+										onSetDataTransferAnnotations={props.onSetDataTransferAnnotations}
+										onOpenTagsPopup={props.onOpenTagsPopup}
+										onOpenPageLabelPopup={props.onOpenPageLabelPopup}
+										onOpenAnnotationContextMenu={props.onOpenAnnotationContextMenu}
+										onOpenSelectorContextMenu={props.onOpenSelectorContextMenu}
+										onChangeFilter={props.onChangeFilter}
+									/>
+								}
+							/>
+						)}
 					</Fragment>
 				}
 				{state.contextMenu && <ContextMenu params={state.contextMenu} onClose={props.onCloseContextMenu}/>}

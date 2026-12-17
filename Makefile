@@ -121,6 +121,8 @@ install: build stop
 		ditto "$(STAGE_APP)" "$(INSTALL_APP)"; \
 	fi
 	@touch "$(INSTALL_APP)"
+	@echo "==> Syncing local plugins into Zotero profile..."
+	@node scripts/build-plugins.mjs --install
 	@$(MAKE) --no-print-directory install-cli
 	@echo "==> Launching $(INSTALL_APP)..."
 	open -a "$(INSTALL_APP)"
@@ -134,6 +136,8 @@ install-fast: build-fast stop
 		ditto "$(STAGE_APP)" "$(INSTALL_APP)"; \
 	fi
 	@touch "$(INSTALL_APP)"
+	@echo "==> Syncing local plugins into Zotero profile..."
+	@node scripts/build-plugins.mjs --install
 	@$(MAKE) --no-print-directory install-cli
 	@echo "==> Launching $(INSTALL_APP)..."
 	open -a "$(INSTALL_APP)"

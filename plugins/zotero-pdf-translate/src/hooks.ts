@@ -10,11 +10,21 @@ import {
 } from "./modules/tabpanel";
 import { buildReaderPopup, updateReaderPopup } from "./modules/popup";
 import {
+  getAudioInfo,
   getTTSState,
+  prefetchSpeech,
+  speakText,
   stopTTS,
   subscribeTTSStatus,
   toggleSpeakText,
 } from "./modules/tts";
+import {
+  deleteWord,
+  flushAllVocab,
+  getDocVocab,
+  lookupWord,
+  subscribeVocab,
+} from "./modules/vocab";
 import { registerNotify } from "./modules/notify";
 import { registerReaderInitializer } from "./modules/reader";
 import { getPref } from "./utils/prefs";
@@ -69,9 +79,19 @@ async function onStartup() {
 
   (Zotero as any).TranslateTTS = {
     toggleSpeakText,
+    speakText,
+    prefetchSpeech,
+    getAudioInfo,
     stopTTS,
     subscribeTTSStatus,
     getTTSState,
+  };
+
+  (Zotero as any).TranslateVocab = {
+    getDocVocab,
+    lookupWord,
+    deleteWord,
+    subscribeVocab,
   };
 
   await Promise.all(
@@ -124,6 +144,7 @@ async function onMainWindowUnload(win: Window): Promise<void> {
 
 function onShutdown(): void {
   stopTTS();
+  void flushAllVocab();
   ztoolkit.unregisterAll();
   Zotero.getMainWindows().forEach((win) => {
     onMainWindowUnload(win);
@@ -131,6 +152,7 @@ function onShutdown(): void {
   // Remove addon object
   addon.data.alive = false;
   delete (Zotero as any).TranslateTTS;
+  delete (Zotero as any).TranslateVocab;
   // @ts-ignore - Plugin instance is not typed
   delete Zotero[config.addonInstance];
 }

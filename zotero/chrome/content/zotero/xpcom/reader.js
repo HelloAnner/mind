@@ -93,6 +93,10 @@ class ReaderInstance {
 		this._globalSearchToggleHandler = null;
 		this._ttsToggleHandler = null;
 		this._ttsUnsubscribe = null;
+		this._vocabLoadHandler = null;
+		this._vocabLookupHandler = null;
+		this._vocabDeleteHandler = null;
+		this._vocabUnsubscribe = null;
 		this._workspaceShortcutHandler = null;
 		this._pendingWriteStateTimeout = null;
 		this._pendingWriteStateFunction = null;
@@ -314,11 +318,119 @@ class ReaderInstance {
 			let detail = event.detail?.wrappedJSObject || event.detail || {};
 			let text = typeof detail.text === 'string' ? detail.text : '';
 			let sourceId = typeof detail.id === 'string' ? detail.id : null;
+			let category = detail.category === 'word' || detail.category === 'sentence'
+				? detail.category
+				: undefined;
 			if (text && Zotero.TranslateTTS?.toggleSpeakText) {
-				Zotero.TranslateTTS.toggleSpeakText(text, { sourceId });
+				Zotero.TranslateTTS.toggleSpeakText(text, { sourceId, category });
 			}
 		};
 		this._iframeWindow.addEventListener('zotero-mind-tts-toggle', this._ttsToggleHandler);
+
+		if (this._vocabLoadHandler) {
+			this._iframeWindow.removeEventListener('zotero-mind-vocab-load', this._vocabLoadHandler);
+		}
+		if (this._vocabLookupHandler) {
+			this._iframeWindow.removeEventListener('zotero-mind-vocab-lookup', this._vocabLookupHandler);
+		}
+		if (this._vocabDeleteHandler) {
+			this._iframeWindow.removeEventListener('zotero-mind-vocab-delete', this._vocabDeleteHandler);
+		}
+		if (this._vocabUnsubscribe) {
+			try { this._vocabUnsubscribe(); } catch {}
+			this._vocabUnsubscribe = null;
+		}
+		const dispatchVocabUpdated = (entries) => {
+			if (!this._iframeWindow || this._isUninitialized) return;
+			try {
+				let detail = Components.utils.cloneInto(
+					{ entries: Array.isArray(entries) ? entries : [] },
+					this._iframeWindow
+				);
+				this._iframeWindow.dispatchEvent(new this._iframeWindow.CustomEvent('zotero-mind-vocab-updated', { detail }));
+			}
+			catch {}
+		};
+		const ensureVocabSubscribed = () => {
+			if (this._vocabUnsubscribe || !Zotero.TranslateVocab?.subscribeVocab || !this._item?.key) return;
+			this._vocabUnsubscribe = Zotero.TranslateVocab.subscribeVocab(this._item.key, (entries) => {
+				dispatchVocabUpdated(entries);
+			});
+		};
+		ensureVocabSubscribed();
+		this._vocabLoadHandler = async () => {
+			if (!this._item?.key) {
+				return;
+			}
+			// During Zotero startup, restored PDF tabs may open slightly before plugins finish onStartup()
+			for (let i = 0; i < 20 && !Zotero.TranslateVocab?.getDocVocab; i++) {
+				if (this._isUninitialized) return;
+				await new Promise(resolve => setTimeout(resolve, 150));
+			}
+			if (this._isUninitialized || !Zotero.TranslateVocab?.getDocVocab) {
+				return;
+			}
+			ensureVocabSubscribed();
+			try {
+				let entries = await Zotero.TranslateVocab.getDocVocab(this._item.key, this._title);
+				dispatchVocabUpdated(entries);
+			}
+			catch (e) {
+				Zotero.logError(e);
+			}
+		};
+		this._vocabLookupHandler = async (event) => {
+			ensureTTSSubscribed();
+			ensureVocabSubscribed();
+			let detail = event.detail?.wrappedJSObject || event.detail || {};
+			let requestId = detail.requestId || null;
+			let word = typeof detail.word === 'string' ? detail.word : '';
+			if (!word || !Zotero.TranslateVocab?.lookupWord || !this._item?.key) {
+				return;
+			}
+			try {
+				let rawRects = Array.isArray(detail.rects)
+					? Array.from(detail.rects, r => Array.from(r, Number))
+					: [];
+				let entry = await Zotero.TranslateVocab.lookupWord({
+					docKey: this._item.key,
+					docTitle: this._title || '',
+					itemId: this._item.id,
+					word,
+					sentence: typeof detail.sentence === 'string' ? detail.sentence : '',
+					pageIndex: Number.isInteger(detail.pageIndex) ? detail.pageIndex : 0,
+					pageLabel: typeof detail.pageLabel === 'string' ? detail.pageLabel : '',
+					rects: rawRects,
+					autoSpeak: detail.autoSpeak !== false,
+				});
+				if (!this._iframeWindow || this._isUninitialized) return;
+				let resDetail = Components.utils.cloneInto(
+					{ requestId, entry: entry || null },
+					this._iframeWindow
+				);
+				this._iframeWindow.dispatchEvent(new this._iframeWindow.CustomEvent('zotero-mind-vocab-lookup-result', { detail: resDetail }));
+			}
+			catch (e) {
+				Zotero.logError(e);
+			}
+		};
+		this._vocabDeleteHandler = async (event) => {
+			ensureVocabSubscribed();
+			let detail = event.detail?.wrappedJSObject || event.detail || {};
+			let wordId = typeof detail.wordId === 'string' ? detail.wordId : '';
+			if (!wordId || !Zotero.TranslateVocab?.deleteWord || !this._item?.key) {
+				return;
+			}
+			try {
+				await Zotero.TranslateVocab.deleteWord(this._item.key, wordId);
+			}
+			catch (e) {
+				Zotero.logError(e);
+			}
+		};
+		this._iframeWindow.addEventListener('zotero-mind-vocab-load', this._vocabLoadHandler);
+		this._iframeWindow.addEventListener('zotero-mind-vocab-lookup', this._vocabLookupHandler);
+		this._iframeWindow.addEventListener('zotero-mind-vocab-delete', this._vocabDeleteHandler);
 
 		if (this._workspaceShortcutHandler) {
 			this._iframeWindow.removeEventListener('zotero-workspace-shortcut', this._workspaceShortcutHandler);
@@ -970,6 +1082,34 @@ class ReaderInstance {
 			}
 			catch {}
 			this._ttsUnsubscribe = null;
+		}
+		if (this._vocabLoadHandler && this._iframeWindow) {
+			try {
+				this._iframeWindow.removeEventListener('zotero-mind-vocab-load', this._vocabLoadHandler);
+			}
+			catch {}
+			this._vocabLoadHandler = null;
+		}
+		if (this._vocabLookupHandler && this._iframeWindow) {
+			try {
+				this._iframeWindow.removeEventListener('zotero-mind-vocab-lookup', this._vocabLookupHandler);
+			}
+			catch {}
+			this._vocabLookupHandler = null;
+		}
+		if (this._vocabDeleteHandler && this._iframeWindow) {
+			try {
+				this._iframeWindow.removeEventListener('zotero-mind-vocab-delete', this._vocabDeleteHandler);
+			}
+			catch {}
+			this._vocabDeleteHandler = null;
+		}
+		if (this._vocabUnsubscribe) {
+			try {
+				this._vocabUnsubscribe();
+			}
+			catch {}
+			this._vocabUnsubscribe = null;
 		}
 		if (this._workspaceShortcutHandler && this._iframeWindow) {
 			try {

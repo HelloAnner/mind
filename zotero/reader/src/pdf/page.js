@@ -392,6 +392,56 @@ export default class Page {
 		}
 	}
 
+	_pushVocabUnderlines(items) {
+		let vocabUnderlines = this._layer._getPageVocabUnderlines?.(this._pageIndex);
+		if (!vocabUnderlines?.length) {
+			return;
+		}
+		let chars = this._layer._pdfPages[this._pageIndex]?.chars;
+		let dark = this._layer._themeColorScheme === 'dark';
+		let stroke = dark ? '#60a5fa' : '#2563eb';
+		let opacity = dark ? 0.72 : 0.58;
+		let strokeWidth = Math.max(1, round(1.15 * this._scale));
+		let dash = `${round(2.6 * this._scale)} ${round(1.8 * this._scale)}`;
+		let offset = 0.6 * this._scale;
+
+		for (let vocab of vocabUnderlines) {
+			for (let pdfRect of vocab.rects) {
+				let viewRect = this._getViewRect(pdfRect);
+				let rotation = chars
+					? this._getTextRotation(chars, pdfRect)
+					: normalizeDegrees(getRotationDegrees(this._transform));
+				let [x1, y1, x2, y2] = viewRect;
+				let d;
+				if (rotation === 90) {
+					let x = round(x2 + offset);
+					d = `M${x} ${round(y2)}L${x} ${round(y1)}`;
+				}
+				else if (rotation === 180) {
+					let y = round(y1 - offset);
+					d = `M${round(x1)} ${y}L${round(x2)} ${y}`;
+				}
+				else if (rotation === 270) {
+					let x = round(x1 - offset);
+					d = `M${x} ${round(y2)}L${x} ${round(y1)}`;
+				}
+				else {
+					let y = round(y2 + offset);
+					d = `M${round(x1)} ${y}L${round(x2)} ${y}`;
+				}
+				items.push({
+					kind: 'path',
+					d,
+					stroke,
+					strokeWidth,
+					dash,
+					cap: 'round',
+					opacity
+				});
+			}
+		}
+	}
+
 	_pushOverlays(items) {
 		let pageData = this._layer._pdfPages[this._pageIndex];
 		if (!pageData) {
@@ -757,6 +807,7 @@ export default class Page {
 		}
 
 		this._pushCommentIcons(items, annotations);
+		this._pushVocabUnderlines(items);
 		this._pushOverlays(items);
 		this._pushHover(items);
 		this._pushFindResults(items);

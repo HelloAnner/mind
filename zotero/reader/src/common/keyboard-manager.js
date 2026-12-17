@@ -174,6 +174,15 @@ export class KeyboardManager {
 				this._reader._updateState({ labelPopup: null });
 				setTimeout(() => this._reader._lastView.focus());
 			}
+			// Close word lookup popup
+			else if (
+				this._reader._state.primaryViewWordLookupPopup
+				|| this._reader._state.secondaryViewWordLookupPopup
+			) {
+				event.preventDefault();
+				this._reader.dismissWordLookupPopup();
+				setTimeout(() => this._reader._lastView.focus());
+			}
 			// Close both overlay popups
 			else if (
 				this._reader._state.primaryViewOverlayPopup

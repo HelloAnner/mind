@@ -226,14 +226,23 @@ class Reader {
 		});
 
 		let savedAnnotationsSidebarOpen = false;
+		let savedVocabSidebarOpen = false;
 		let savedAnnotationsSidebarWidth = 280;
 		try {
 			savedAnnotationsSidebarOpen = window.localStorage?.getItem('zotero.reader.annotationsSidebarOpen') === 'true';
+			savedVocabSidebarOpen = window.localStorage?.getItem('zotero.reader.vocabSidebarOpen') === 'true';
 			let parsedWidth = parseInt(window.localStorage?.getItem('zotero.reader.annotationsSidebarWidth'), 10);
 			if (parsedWidth >= 180 && parsedWidth <= 1000) {
 				savedAnnotationsSidebarWidth = parsedWidth;
 			}
 		} catch (e) {}
+		if (this._type !== 'pdf') {
+			savedVocabSidebarOpen = false;
+		}
+		if (savedVocabSidebarOpen && savedAnnotationsSidebarOpen) {
+			savedAnnotationsSidebarOpen = false;
+		}
+		this._wordLookupSeq = 0;
 
 		let initialSidebarView = options.sidebarView !== undefined ? options.sidebarView : 'outline';
 		if (initialSidebarView === 'annotations') {
@@ -279,6 +288,8 @@ class Reader {
 			sidebarWidth: options.sidebarWidth !== undefined ? options.sidebarWidth : 240,
 			sidebarView: initialSidebarView,
 			annotationsSidebarOpen: options.annotationsSidebarOpen !== undefined ? options.annotationsSidebarOpen : savedAnnotationsSidebarOpen,
+			vocabSidebarOpen: options.annotationsSidebarOpen ? false : savedVocabSidebarOpen,
+			vocabEntries: [],
 			annotationsSidebarWidth: options.annotationsSidebarWidth !== undefined ? options.annotationsSidebarWidth : savedAnnotationsSidebarWidth,
 			contextPaneOpen: options.contextPaneOpen !== undefined ? options.contextPaneOpen : false,
 			bottomPlaceholderHeight: options.bottomPlaceholderHeight || null,
@@ -310,6 +321,7 @@ class Reader {
 			primaryViewStats: {},
 			primaryViewAnnotationPopup: null,
 			primaryViewSelectionPopup: null,
+			primaryViewWordLookupPopup: null,
 			primaryViewOverlayPopup: null,
 			primaryViewFindState: {
 				popupOpen: false,
@@ -325,6 +337,7 @@ class Reader {
 			secondaryViewStats: {},
 			secondaryViewAnnotationPopup: null,
 			secondaryViewSelectionPopup: null,
+			secondaryViewWordLookupPopup: null,
 			secondaryViewOverlayPopup: null,
 			secondaryViewFindState: {
 				popupOpen: false,
@@ -451,6 +464,12 @@ class Reader {
 						onToggleAnnotationsSidebar={(open) => {
 							this.toggleAnnotationsSidebar(open);
 						}}
+						onToggleVocabSidebar={(open) => {
+							this.toggleVocabSidebar(open);
+						}}
+						onLocateVocabEntry={this.locateVocabEntry.bind(this)}
+						onDeleteVocabEntry={this.deleteVocabEntry.bind(this)}
+						onDismissWordLookupPopup={this.dismissWordLookupPopup.bind(this)}
 						onResizeAnnotationsSidebar={(width) => {
 							this.setAnnotationsSidebarWidth(width);
 						}}
@@ -562,6 +581,68 @@ class Reader {
 		}
 
 		this._updateState(this._state, true);
+
+		if (this._type === 'pdf' && !this._preview) {
+			window.addEventListener('zotero-mind-vocab-updated', (event) => {
+				let entries = Array.isArray(event.detail?.entries) ? event.detail.entries : [];
+				let patch = { vocabEntries: entries };
+				for (let key of ['primaryViewWordLookupPopup', 'secondaryViewWordLookupPopup']) {
+					let popup = this._state[key];
+					if (popup) {
+						let match = entries.find(e => e.id === popup.wordId);
+						if (match && (match.translation || match.phonetic)) {
+							patch[key] = {
+								...popup,
+								translation: match.translation || popup.translation,
+								phonetic: match.phonetic || popup.phonetic,
+								loading: match.translation ? false : popup.loading,
+							};
+						}
+					}
+				}
+				this._updateState(patch);
+				this._primaryView?.setVocabEntries?.(entries);
+				this._secondaryView?.setVocabEntries?.(entries);
+			});
+
+			window.addEventListener('zotero-mind-vocab-lookup-result', (event) => {
+				let detail = event.detail || {};
+				let { requestId, entry } = detail;
+				if (!requestId) return;
+				let patch = {};
+				let changed = false;
+				for (let key of ['primaryViewWordLookupPopup', 'secondaryViewWordLookupPopup']) {
+					let popup = this._state[key];
+					if (popup && popup.requestId === requestId) {
+						patch[key] = {
+							...popup,
+							translation: entry?.translation || popup.translation || '',
+							phonetic: entry?.phonetic || popup.phonetic || '',
+							loading: false,
+						};
+						changed = true;
+					}
+				}
+				if (changed) {
+					this._updateState(patch);
+				}
+			});
+
+			window.addEventListener('pointerdown', (event) => {
+				if (
+					(this._state.primaryViewWordLookupPopup || this._state.secondaryViewWordLookupPopup)
+					&& !event.target?.closest?.('.word-lookup-popup')
+				) {
+					this.dismissWordLookupPopup();
+				}
+			}, true);
+
+			window.addEventListener('blur', () => {
+				this.dismissWordLookupPopup();
+			});
+
+			window.dispatchEvent(new CustomEvent('zotero-mind-vocab-load'));
+		}
 
 		// window.addEventListener("wheel", event => {
 		// 	const delta = Math.sign(event.deltaY);
@@ -790,8 +871,15 @@ class Reader {
 			this._activeSecondaryView?.setSidebarOpen(this._state.sidebarOpen);
 		}
 
-		if (init || this._state.annotationsSidebarOpen !== previousState.annotationsSidebarOpen) {
-			document.body.classList.toggle('annotations-sidebar-open', this._state.annotationsSidebarOpen);
+		if (
+			init
+			|| this._state.annotationsSidebarOpen !== previousState.annotationsSidebarOpen
+			|| this._state.vocabSidebarOpen !== previousState.vocabSidebarOpen
+		) {
+			document.body.classList.toggle(
+				'annotations-sidebar-open',
+				!!(this._state.annotationsSidebarOpen || this._state.vocabSidebarOpen)
+			);
 		}
 
 		if (init || this._state.splitType !== previousState.splitType) {
@@ -2079,7 +2167,11 @@ class Reader {
 		};
 
 		let onSetSelectionPopup = (selectionPopup) => {
-			this._updateState({ [primary ? 'primaryViewSelectionPopup' : 'secondaryViewSelectionPopup']: selectionPopup });
+			let patch = { [primary ? 'primaryViewSelectionPopup' : 'secondaryViewSelectionPopup']: selectionPopup };
+			if (selectionPopup) {
+				patch[primary ? 'primaryViewWordLookupPopup' : 'secondaryViewWordLookupPopup'] = null;
+			}
+			this._updateState(patch);
 		};
 
 		let onSetAnnotationPopup = (annotationPopup) => {
@@ -2245,6 +2337,7 @@ class Reader {
 				...common,
 				password: this._password,
 				pageLabels: this._state.pageLabels,
+				vocabEntries: this._state.vocabEntries,
 				createSDTIntegration: this._sdtDocumentSession
 					? ({ documentData, search }) => new PDFSDTIntegration({
 						session: this._sdtDocumentSession,
@@ -2252,6 +2345,8 @@ class Reader {
 						search,
 					})
 					: null,
+				onWordClick: (hit) => this._handleWordClick(primary, hit),
+				onDismissWordLookupPopup: () => this.dismissWordLookupPopup(),
 				onRequestPassword,
 				onSetThumbnails,
 				onSetPageLabels,
@@ -2750,10 +2845,101 @@ class Reader {
 		if (open === undefined) {
 			open = !this._state.annotationsSidebarOpen;
 		}
+		let nextOpen = !!open;
+		let patch = { annotationsSidebarOpen: nextOpen };
+		if (nextOpen && this._state.vocabSidebarOpen) {
+			patch.vocabSidebarOpen = false;
+			try {
+				window.localStorage?.setItem('zotero.reader.vocabSidebarOpen', 'false');
+			} catch (e) {}
+		}
 		try {
-			window.localStorage?.setItem('zotero.reader.annotationsSidebarOpen', String(!!open));
+			window.localStorage?.setItem('zotero.reader.annotationsSidebarOpen', String(nextOpen));
 		} catch (e) {}
-		this._updateState({ annotationsSidebarOpen: !!open });
+		this._updateState(patch);
+	}
+
+	toggleVocabSidebar(open) {
+		if (this._type !== 'pdf') {
+			return;
+		}
+		if (open === undefined) {
+			open = !this._state.vocabSidebarOpen;
+		}
+		let nextOpen = !!open;
+		let patch = { vocabSidebarOpen: nextOpen };
+		if (nextOpen && this._state.annotationsSidebarOpen) {
+			patch.annotationsSidebarOpen = false;
+			try {
+				window.localStorage?.setItem('zotero.reader.annotationsSidebarOpen', 'false');
+			} catch (e) {}
+		}
+		try {
+			window.localStorage?.setItem('zotero.reader.vocabSidebarOpen', String(nextOpen));
+		} catch (e) {}
+		this._updateState(patch);
+	}
+
+	dismissWordLookupPopup() {
+		if (this._state.primaryViewWordLookupPopup || this._state.secondaryViewWordLookupPopup) {
+			this._updateState({
+				primaryViewWordLookupPopup: null,
+				secondaryViewWordLookupPopup: null,
+			});
+		}
+	}
+
+	_handleWordClick(primary, hit) {
+		if (!hit || !hit.word || !hit.position || !hit.rect) {
+			return;
+		}
+		let requestId = `wl-${++this._wordLookupSeq}`;
+		let existing = this._state.vocabEntries.find(e => e.id === hit.id);
+		let popup = {
+			requestId,
+			word: hit.word,
+			wordId: hit.id,
+			translation: existing?.translation || '',
+			phonetic: existing?.phonetic || '',
+			loading: !existing?.translation,
+			rect: hit.rect,
+			position: hit.position,
+		};
+		this._updateState({
+			primaryViewWordLookupPopup: primary ? popup : null,
+			secondaryViewWordLookupPopup: primary ? null : popup,
+		});
+		window.dispatchEvent(new CustomEvent('zotero-mind-vocab-lookup', {
+			detail: {
+				requestId,
+				word: hit.word,
+				sentence: hit.sentence || '',
+				pageIndex: hit.position.pageIndex,
+				pageLabel: hit.pageLabel || '',
+				rects: hit.position.rects,
+				autoSpeak: true,
+			},
+		}));
+	}
+
+	locateVocabEntry(entry) {
+		if (!entry || typeof entry.pageIndex !== 'number' || !Array.isArray(entry.rects) || !entry.rects.length) {
+			return;
+		}
+		let targetView = this._lastView?.navigateToVocabPosition
+			? this._lastView
+			: this._primaryView;
+		targetView?.navigateToVocabPosition?.({
+			pageIndex: entry.pageIndex,
+			rects: entry.rects,
+		});
+	}
+
+	deleteVocabEntry(wordId) {
+		if (!wordId) return;
+		window.dispatchEvent(new CustomEvent('zotero-mind-vocab-delete', {
+			detail: { wordId },
+		}));
 	}
 
 	setAnnotationsSidebarWidth(width) {

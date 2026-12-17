@@ -44,6 +44,15 @@ export const TTS_VOICES: TTSVoiceOption[] = [
 export const TTS_RATES = [1.0, 0.85, 1.15] as const;
 
 export type TTSStatus = "idle" | "loading" | "playing";
+export type TTSAudioCategory = "word" | "sentence";
+
+export interface TTSAudioInfo {
+  category: TTSAudioCategory;
+  voiceId: string;
+  hash: string;
+  relPath: string;
+  fullPath: string;
+}
 
 type StatusListener = (
   status: TTSStatus,
@@ -51,21 +60,44 @@ type StatusListener = (
   activeSourceId: string | null,
 ) => void;
 
+interface EdgeTtsCandidate {
+  command: string;
+  prefixArgs: string[];
+  label: string;
+}
+
 const MAX_TEXT_LENGTH = 4000;
-const SYNTH_TIMEOUT_MS = 12000;
-const MAX_CACHE_ENTRIES = 1000;
+// Generous per-attempt synthesis timeout; never degrade to mechanical local TTS
+const SYNTH_ATTEMPT_TIMEOUT_MS = 120000;
+const SYNTH_MAX_ATTEMPTS = 3;
+const MAX_BG_CONCURRENCY = 2;
 
 let activeAudio: HTMLAudioElement | null = null;
 let activeBlobUrl: string | null = null;
-let activeProc: any = null;
 let currentStatus: TTSStatus = "idle";
 let currentActiveKey: string | null = null;
 let currentActiveSourceId: string | null = null;
 let runGeneration = 0;
-let cachedEdgeBin: { command: string; prefixArgs: string[] } | null | undefined =
-  undefined;
-let cachedSayVoices: Set<string> | null = null;
-let pruningInProgress = false;
+
+let cachedWorkingCandidate: EdgeTtsCandidate | null = null;
+let cachedAllCandidates: EdgeTtsCandidate[] | null = null;
+
+// O(1) in-memory caches so repeat playback skips filesystem stat/mkdir overhead
+const knownAudioPaths = new Set<string>();
+const createdDirs = new Set<string>();
+// Deduplicate concurrent syntheses for the exact same audio key
+const inFlightSynth = new Map<string, Promise<string | null>>();
+
+// Low-priority background prefetch queue (for example sentences, etc.)
+interface PrefetchJob {
+  text: string;
+  category: TTSAudioCategory;
+  voice: TTSVoiceOption;
+  resolve: (relPath: string | null) => void;
+}
+const bgQueue: PrefetchJob[] = [];
+let bgActiveCount = 0;
+
 const listeners = new Set<StatusListener>();
 
 function emitStatus(
@@ -176,6 +208,11 @@ export function hasEnglishText(raw: string): boolean {
   return latinCount >= 2 && latinCount / letters.length >= 0.35;
 }
 
+export function isSingleWordText(raw: string): boolean {
+  const cleaned = normalizeReadableText(raw);
+  return /^[A-Za-z][A-Za-z'-]{0,48}$/.test(cleaned);
+}
+
 function fnv1aHex(input: string): string {
   let h1 = 0x811c9dc5;
   let h2 = 0x811c9dc5;
@@ -189,109 +226,153 @@ function fnv1aHex(input: string): string {
   return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
 }
 
-async function getCacheDir(): Promise<string> {
-  const dir = Zotero.isMac
-    ? PathUtils.join(
-        Services.dirsvc.get("Home", Ci.nsIFile).path,
-        "Library",
-        "Caches",
-        "zotero-mind-tts",
-      )
-    : PathUtils.join(
-        Services.dirsvc.get("TmpD", Ci.nsIFile).path,
-        "zotero-mind-tts",
-      );
-  await IOUtils.makeDirectory(dir, { ignoreExisting: true, createAncestors: true });
-  return dir;
+export function getVocabRootDir(): string {
+  const dataDir =
+    Zotero.DataDirectory?.dir ||
+    PathUtils.join(Services.dirsvc.get("Home", Ci.nsIFile).path, "Zotero");
+  return PathUtils.join(dataDir, "mind-vocab");
 }
 
-async function touchCacheEntry(cachePath: string): Promise<void> {
-  try {
-    await IOUtils.setModificationTime(cachePath);
-  } catch (_) {}
+function getAudioRootDir(): string {
+  return PathUtils.join(getVocabRootDir(), "audio");
 }
 
-async function pruneCacheLRU(cacheDir: string): Promise<void> {
-  if (pruningInProgress) {
+async function ensureDir(dir: string): Promise<void> {
+  if (createdDirs.has(dir)) {
     return;
   }
-  pruningInProgress = true;
-  try {
-    const children = await IOUtils.getChildren(cacheDir);
-    const mp3Paths: string[] = [];
-    const now = Date.now();
-
-    for (const filePath of children) {
-      if (filePath.endsWith(".mp3")) {
-        mp3Paths.push(filePath);
-      } else if (filePath.includes(".tmp.")) {
-        try {
-          const st = await IOUtils.stat(filePath);
-          if (now - (st.lastModified ?? 0) > 10 * 60 * 1000) {
-            await IOUtils.remove(filePath, { ignoreAbsent: true });
-          }
-        } catch (_) {}
-      }
-    }
-
-    if (mp3Paths.length <= MAX_CACHE_ENTRIES) {
-      return;
-    }
-
-    const entries: Array<{ path: string; lastModified: number }> = [];
-    for (const filePath of mp3Paths) {
-      try {
-        const st = await IOUtils.stat(filePath);
-        entries.push({ path: filePath, lastModified: st.lastModified ?? 0 });
-      } catch (_) {}
-    }
-
-    if (entries.length <= MAX_CACHE_ENTRIES) {
-      return;
-    }
-
-    // Evict least-recently-used entries (oldest modification time first)
-    entries.sort((a, b) => a.lastModified - b.lastModified);
-    const evictCount = entries.length - MAX_CACHE_ENTRIES;
-    for (let i = 0; i < evictCount; i++) {
-      await IOUtils.remove(entries[i].path, { ignoreAbsent: true });
-    }
-    Zotero.debug(`Translate TTS: evicted ${evictCount} oldest cached audio file(s) (LRU cap=${MAX_CACHE_ENTRIES})`);
-  } catch (e) {
-    Zotero.debug(`Translate TTS: LRU prune error: ${String(e)}`);
-  } finally {
-    pruningInProgress = false;
-  }
+  await IOUtils.makeDirectory(dir, { ignoreExisting: true, createAncestors: true });
+  createdDirs.add(dir);
 }
 
-async function resolveEdgeTtsBinary(): Promise<{
-  command: string;
-  prefixArgs: string[];
-} | null> {
-  if (cachedEdgeBin !== undefined) {
-    return cachedEdgeBin;
+function resolveVoice(cleaned: string, voiceId?: string): TTSVoiceOption {
+  if (voiceId) {
+    if (voiceId === CHINESE_TTS_VOICE.id) {
+      return CHINESE_TTS_VOICE;
+    }
+    const found = TTS_VOICES.find((v) => v.id === voiceId);
+    if (found) {
+      return found;
+    }
   }
+  const lang = detectTextLanguage(cleaned);
+  return lang === "zh" ? CHINESE_TTS_VOICE : getSelectedVoice();
+}
+
+export function getAudioInfo(
+  rawText: string,
+  options: { category?: TTSAudioCategory; voiceId?: string } = {},
+): TTSAudioInfo | null {
+  const cleaned = normalizeReadableText(rawText);
+  if (!cleaned) return null;
+  const category: TTSAudioCategory =
+    options.category || (isSingleWordText(cleaned) ? "word" : "sentence");
+  const voice = resolveVoice(cleaned, options.voiceId);
+  const hashInput = category === "word" ? cleaned.toLowerCase() : cleaned;
+  const hash = fnv1aHex(hashInput);
+  const shard = hash.slice(0, 2);
+  const bucket = category === "word" ? "words" : "sentences";
+  const relPath = `${bucket}/${voice.id}/${shard}/${hash}.mp3`;
+  const fullPath = PathUtils.join(
+    getAudioRootDir(),
+    bucket,
+    voice.id,
+    shard,
+    `${hash}.mp3`,
+  );
+  return {
+    category,
+    voiceId: voice.id,
+    hash,
+    relPath,
+    fullPath,
+  };
+}
+
+async function resolveEdgeTtsCandidates(): Promise<EdgeTtsCandidate[]> {
+  if (cachedWorkingCandidate) {
+    return [
+      cachedWorkingCandidate,
+      ...(cachedAllCandidates || []).filter((c) => c !== cachedWorkingCandidate),
+    ];
+  }
+  if (cachedAllCandidates) {
+    return cachedAllCandidates;
+  }
+
   const homeDir = Services.dirsvc.get("Home", Ci.nsIFile).path;
-  const candidates: Array<{ command: string; prefixArgs: string[] }> = [
+  const rawCandidates: EdgeTtsCandidate[] = [
     {
       command: PathUtils.join(homeDir, ".local", "bin", "edge-tts"),
       prefixArgs: [],
+      label: "~/.local/bin/edge-tts",
     },
-    { command: "/opt/homebrew/bin/edge-tts", prefixArgs: [] },
-    { command: "/usr/local/bin/edge-tts", prefixArgs: [] },
-    { command: "/opt/homebrew/bin/uvx", prefixArgs: ["edge-tts"] },
-    { command: "/usr/local/bin/uvx", prefixArgs: ["edge-tts"] },
+    {
+      command: PathUtils.join(
+        homeDir,
+        ".local",
+        "share",
+        "uv",
+        "tools",
+        "edge-tts",
+        "bin",
+        "edge-tts",
+      ),
+      prefixArgs: [],
+      label: "uv-tool edge-tts",
+    },
+    {
+      command: "/opt/homebrew/bin/edge-tts",
+      prefixArgs: [],
+      label: "homebrew edge-tts",
+    },
+    {
+      command: "/usr/local/bin/edge-tts",
+      prefixArgs: [],
+      label: "usr-local edge-tts",
+    },
+    // uvx --offline starts in ~0.2s (avoids 5s+ PyPI metadata query on every run)
+    {
+      command: "/opt/homebrew/bin/uvx",
+      prefixArgs: ["--offline", "edge-tts"],
+      label: "homebrew uvx --offline",
+    },
+    {
+      command: "/usr/local/bin/uvx",
+      prefixArgs: ["--offline", "edge-tts"],
+      label: "usr-local uvx --offline",
+    },
+    // Online uvx fallback (e.g. first run before wheel is cached locally)
+    {
+      command: "/opt/homebrew/bin/uvx",
+      prefixArgs: ["edge-tts"],
+      label: "homebrew uvx",
+    },
+    {
+      command: "/usr/local/bin/uvx",
+      prefixArgs: ["edge-tts"],
+      label: "usr-local uvx",
+    },
   ];
-  for (const c of candidates) {
-    try {
-      if (await IOUtils.exists(c.command)) {
-        cachedEdgeBin = c;
-        return c;
+
+  const existing: EdgeTtsCandidate[] = [];
+  const existsCache = new Map<string, boolean>();
+  for (const c of rawCandidates) {
+    let ok = existsCache.get(c.command);
+    if (ok === undefined) {
+      try {
+        ok = await IOUtils.exists(c.command);
+      } catch (_) {
+        ok = false;
       }
-    } catch (_) {}
+      existsCache.set(c.command, ok);
+    }
+    if (ok) {
+      existing.push(c);
+    }
   }
-  cachedEdgeBin = null;
-  return null;
+  cachedAllCandidates = existing;
+  return existing;
 }
 
 function getSubprocess() {
@@ -300,29 +381,25 @@ function getSubprocess() {
   ).Subprocess;
 }
 
-async function synthesizeWithEdgeTts(
+async function runEdgeTtsOnce(
+  candidate: EdgeTtsCandidate,
   text: string,
-  voice: TTSVoiceOption,
-  cachePath: string,
-  generation: number,
-): Promise<boolean> {
-  const bin = await resolveEdgeTtsBinary();
-  if (!bin) {
-    return false;
-  }
-
-  const tmpPath = `${cachePath}.tmp.${Date.now()}`;
+  voiceId: string,
+  destPath: string,
+): Promise<{ ok: boolean; stderr: string }> {
+  const tmpPath = `${destPath}.tmp.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
   const Subprocess = getSubprocess();
   let proc: any = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let stderr = "";
 
   try {
     proc = await Subprocess.call({
-      command: bin.command,
+      command: candidate.command,
       arguments: [
-        ...bin.prefixArgs,
+        ...candidate.prefixArgs,
         "--voice",
-        voice.id,
+        voiceId,
         "--text",
         text,
         "--write-media",
@@ -330,44 +407,185 @@ async function synthesizeWithEdgeTts(
       ],
       stderr: "pipe",
     });
-    activeProc = proc;
+
+    const stderrPromise = (async () => {
+      try {
+        let chunk: string;
+        while ((chunk = await proc.stderr.readString())) {
+          stderr += chunk;
+          if (stderr.length > 2048) {
+            stderr = stderr.slice(-2048);
+          }
+        }
+      } catch (_) {}
+    })();
 
     const result = await new Promise<{ exitCode: number }>((resolve, reject) => {
       timer = setTimeout(() => {
         try {
           proc?.kill();
         } catch (_) {}
-        reject(new Error("edge-tts synthesis timeout"));
-      }, SYNTH_TIMEOUT_MS);
+        reject(new Error(`edge-tts timeout after ${SYNTH_ATTEMPT_TIMEOUT_MS}ms`));
+      }, SYNTH_ATTEMPT_TIMEOUT_MS);
       proc.wait().then(resolve, reject);
     });
 
     if (timer) clearTimeout(timer);
-    if (activeProc === proc) activeProc = null;
-
-    if (generation !== runGeneration) {
-      await IOUtils.remove(tmpPath, { ignoreAbsent: true });
-      return false;
-    }
+    await stderrPromise;
 
     if (result.exitCode === 0 && (await IOUtils.exists(tmpPath))) {
       const stat = await IOUtils.stat(tmpPath);
       if ((stat.size ?? 0) > 256) {
-        await IOUtils.move(tmpPath, cachePath);
-        return true;
+        await IOUtils.move(tmpPath, destPath);
+        knownAudioPaths.add(destPath);
+        cachedWorkingCandidate = candidate;
+        return { ok: true, stderr };
       }
     }
     await IOUtils.remove(tmpPath, { ignoreAbsent: true });
-    return false;
+    return { ok: false, stderr: stderr || `exitCode=${result.exitCode}` };
   } catch (e) {
     if (timer) clearTimeout(timer);
-    if (activeProc === proc) activeProc = null;
     try {
       await IOUtils.remove(tmpPath, { ignoreAbsent: true });
     } catch (_) {}
-    Zotero.debug(`Translate TTS: edge-tts failed (${String(e)}), falling back to macOS say`);
-    return false;
+    return { ok: false, stderr: `${stderr} ${String(e)}`.trim() };
   }
+}
+
+async function ensureAudioFile(
+  cleanedText: string,
+  voice: TTSVoiceOption,
+  category: TTSAudioCategory,
+): Promise<TTSAudioInfo | null> {
+  const info = getAudioInfo(cleanedText, { category, voiceId: voice.id });
+  if (!info) return null;
+
+  // Fast O(1) hit in memory
+  if (knownAudioPaths.has(info.fullPath)) {
+    try {
+      if (await IOUtils.exists(info.fullPath)) {
+        return info;
+      }
+      knownAudioPaths.delete(info.fullPath);
+    } catch (_) {
+      knownAudioPaths.delete(info.fullPath);
+    }
+  }
+
+  // Check permanent disk storage under ~/Zotero/mind-vocab/audio/
+  try {
+    if (await IOUtils.exists(info.fullPath)) {
+      const st = await IOUtils.stat(info.fullPath);
+      if ((st.size ?? 0) > 256) {
+        knownAudioPaths.add(info.fullPath);
+        return info;
+      }
+    }
+  } catch (_) {}
+
+  const inflightKey = info.fullPath;
+  const existingPromise = inFlightSynth.get(inflightKey);
+  if (existingPromise) {
+    const resolved = await existingPromise;
+    return resolved ? info : null;
+  }
+
+  const synthPromise = (async (): Promise<string | null> => {
+    const parentDir = PathUtils.parent(info.fullPath);
+    if (parentDir) {
+      await ensureDir(parentDir);
+    }
+
+    const candidates = await resolveEdgeTtsCandidates();
+    if (candidates.length === 0) {
+      Zotero.debug("Translate TTS: no edge-tts binary found (no mechanical fallback)");
+      return null;
+    }
+
+    for (let attempt = 1; attempt <= SYNTH_MAX_ATTEMPTS; attempt++) {
+      for (const candidate of candidates) {
+        const { ok, stderr } = await runEdgeTtsOnce(
+          candidate,
+          cleanedText,
+          voice.id,
+          info.fullPath,
+        );
+        if (ok) {
+          return info.fullPath;
+        }
+        Zotero.debug(
+          `Translate TTS: attempt ${attempt}/${SYNTH_MAX_ATTEMPTS} failed with ${candidate.label}: ${stderr}`,
+        );
+        // If this was an offline uvx miss, immediately try next candidate (e.g. online uvx)
+        if (
+          candidate.prefixArgs.includes("--offline") &&
+          /cache|offline|not found|no solution/i.test(stderr)
+        ) {
+          if (cachedWorkingCandidate === candidate) {
+            cachedWorkingCandidate = null;
+          }
+          continue;
+        }
+        // For network / websocket errors on the working candidate, break inner loop to retry with backoff
+        break;
+      }
+      if (attempt < SYNTH_MAX_ATTEMPTS) {
+        const delayMs = attempt === 1 ? 800 : 2000;
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+    }
+    return null;
+  })().finally(() => {
+    inFlightSynth.delete(inflightKey);
+  });
+
+  inFlightSynth.set(inflightKey, synthPromise);
+  const savedPath = await synthPromise;
+  return savedPath ? info : null;
+}
+
+function pumpBgQueue() {
+  while (bgActiveCount < MAX_BG_CONCURRENCY && bgQueue.length > 0) {
+    const job = bgQueue.shift()!;
+    bgActiveCount++;
+    ensureAudioFile(job.text, job.voice, job.category)
+      .then((info) => job.resolve(info ? info.relPath : null))
+      .catch(() => job.resolve(null))
+      .finally(() => {
+        bgActiveCount--;
+        pumpBgQueue();
+      });
+  }
+}
+
+/**
+ * Silently synthesize and permanently save neural TTS audio in the background
+ * without interrupting current playback.
+ */
+export function prefetchSpeech(
+  rawText: string,
+  options: { category?: TTSAudioCategory; voiceId?: string } = {},
+): Promise<string | null> {
+  const cleaned = normalizeReadableText(rawText);
+  if (!cleaned || !hasReadableText(cleaned)) {
+    return Promise.resolve(null);
+  }
+  const category: TTSAudioCategory =
+    options.category || (isSingleWordText(cleaned) ? "word" : "sentence");
+  const voice = resolveVoice(cleaned, options.voiceId);
+  const info = getAudioInfo(cleaned, { category, voiceId: voice.id });
+  if (!info) return Promise.resolve(null);
+
+  // Instant return if already confirmed in memory
+  if (knownAudioPaths.has(info.fullPath)) {
+    return Promise.resolve(info.relPath);
+  }
+
+  return new Promise<string | null>((resolve) => {
+    bgQueue.push({ text: cleaned, category, voice, resolve });
+    pumpBgQueue();
+  });
 }
 
 async function playMp3File(
@@ -422,102 +640,6 @@ async function playMp3File(
   });
 }
 
-async function detectBestMacSayVoice(accent: "US" | "UK" | "ZH"): Promise<string> {
-  if (!cachedSayVoices) {
-    cachedSayVoices = new Set();
-    try {
-      const Subprocess = getSubprocess();
-      const proc = await Subprocess.call({
-        command: "/usr/bin/say",
-        arguments: ["-v", "?"],
-        stdout: "pipe",
-      });
-      let out = "";
-      let chunk: string;
-      while ((chunk = await proc.stdout.readString())) {
-        out += chunk;
-      }
-      await proc.wait();
-      for (const line of out.split("\n")) {
-        const match = line.match(/^(.+?)\s+[a-z]{2}_[A-Z]{2}\s+#/);
-        if (match) {
-          cachedSayVoices.add(match[1].trim());
-        }
-      }
-    } catch (_) {}
-  }
-
-  const preferred =
-    accent === "ZH"
-      ? [
-          "Tingting (Enhanced)",
-          "Tingting",
-          "Meijia (Enhanced)",
-          "Meijia",
-          "Eddy (中文（中国大陆）)",
-          "Flo (中文（中国大陆）)",
-        ]
-      : accent === "UK"
-        ? [
-            "Jamie (Premium)",
-            "Serena (Premium)",
-            "Daniel (Enhanced)",
-            "Kate (Enhanced)",
-            "Daniel",
-          ]
-        : [
-            "Zoe (Premium)",
-            "Ava (Premium)",
-            "Evan (Enhanced)",
-            "Samantha (Enhanced)",
-            "Samantha",
-          ];
-
-  for (const name of preferred) {
-    if (cachedSayVoices.has(name)) {
-      return name;
-    }
-  }
-  return accent === "ZH" ? "Tingting" : accent === "UK" ? "Daniel" : "Samantha";
-}
-
-async function speakWithMacSay(
-  text: string,
-  voice: TTSVoiceOption,
-  rate: number,
-  generation: number,
-  activeKey: string,
-  activeSourceId: string | null,
-): Promise<void> {
-  if (!Zotero.isMac || generation !== runGeneration) {
-    emitStatus("idle", null, null);
-    return;
-  }
-  const sayVoice = await detectBestMacSayVoice(voice.accent);
-  if (generation !== runGeneration) {
-    return;
-  }
-  const wpm = String(Math.round(180 * rate));
-  const Subprocess = getSubprocess();
-  let proc: any = null;
-  try {
-    emitStatus("playing", activeKey, activeSourceId);
-    proc = await Subprocess.call({
-      command: "/usr/bin/say",
-      arguments: ["-v", sayVoice, "-r", wpm, text],
-    });
-    activeProc = proc;
-    await proc.wait();
-  } catch (e) {
-    Zotero.debug(`Translate TTS: macOS say fallback error: ${String(e)}`);
-  } finally {
-    if (activeProc === proc) activeProc = null;
-    if (generation === runGeneration) {
-      emitStatus("idle", null, null);
-    }
-  }
-}
-
 export function stopTTS() {
   runGeneration++;
   if (activeAudio) {
@@ -533,29 +655,29 @@ export function stopTTS() {
     } catch (_) {}
     activeBlobUrl = null;
   }
-  if (activeProc) {
-    try {
-      activeProc.kill();
-    } catch (_) {}
-    activeProc = null;
-  }
   emitStatus("idle", null, null);
 }
 
 export async function toggleSpeakText(
   rawText: string,
-  options: { forceRestart?: boolean; sourceId?: string | null } = {},
-) {
-  const { forceRestart = false, sourceId = null } = options;
+  options: {
+    forceRestart?: boolean;
+    sourceId?: string | null;
+    category?: TTSAudioCategory;
+    voiceId?: string;
+  } = {},
+): Promise<string | null> {
+  const { forceRestart = false, sourceId = null, voiceId } = options;
   const cleaned = normalizeReadableText(rawText);
   if (!cleaned) {
-    return;
+    return null;
   }
 
-  const lang = detectTextLanguage(cleaned);
-  const voice = lang === "zh" ? CHINESE_TTS_VOICE : getSelectedVoice();
+  const category: TTSAudioCategory =
+    options.category || (isSingleWordText(cleaned) ? "word" : "sentence");
+  const voice = resolveVoice(cleaned, voiceId);
   const rate = getSelectedRate();
-  const activeKey = `${voice.id}|${fnv1aHex(cleaned)}`;
+  const activeKey = `${category}|${voice.id}|${fnv1aHex(category === "word" ? cleaned.toLowerCase() : cleaned)}`;
 
   const isSameActive =
     currentStatus !== "idle" &&
@@ -564,7 +686,7 @@ export async function toggleSpeakText(
 
   if (!forceRestart && isSameActive) {
     stopTTS();
-    return;
+    return null;
   }
 
   stopTTS();
@@ -572,44 +694,40 @@ export async function toggleSpeakText(
   emitStatus("loading", activeKey, sourceId);
 
   try {
-    const cacheDir = await getCacheDir();
-    const cachePath = PathUtils.join(cacheDir, `${fnv1aHex(activeKey)}.mp3`);
-
-    let ready = await IOUtils.exists(cachePath);
-    if (ready) {
-      // Refresh mtime so frequently replayed clips stay hot in LRU
-      void touchCacheEntry(cachePath);
-    } else {
-      ready = await synthesizeWithEdgeTts(cleaned, voice, cachePath, generation);
-      if (ready) {
-        void pruneCacheLRU(cacheDir);
-      }
-    }
+    const info = await ensureAudioFile(cleaned, voice, category);
     if (generation !== runGeneration) {
-      return;
+      return info ? info.relPath : null;
     }
 
-    if (ready) {
-      const played = await playMp3File(
-        cachePath,
-        rate,
-        generation,
-        activeKey,
-        sourceId,
-      );
-      if (played || generation !== runGeneration) {
-        return;
-      }
+    if (info) {
+      await playMp3File(info.fullPath, rate, generation, activeKey, sourceId);
+      return info.relPath;
     }
 
-    // Automatic offline / error fallback to macOS native voice
-    await speakWithMacSay(cleaned, voice, rate, generation, activeKey, sourceId);
+    // Never degrade to mechanical macOS `say` — simply reset status to idle
+    Zotero.debug("Translate TTS: neural synthesis unavailable, skipping playback (no mechanical fallback)");
+    if (generation === runGeneration) {
+      emitStatus("idle", null, null);
+    }
+    return null;
   } catch (e) {
     Zotero.logError(e as Error);
     if (generation === runGeneration) {
       emitStatus("idle", null, null);
     }
+    return null;
   }
+}
+
+export async function speakText(
+  rawText: string,
+  options: {
+    sourceId?: string | null;
+    category?: TTSAudioCategory;
+    voiceId?: string;
+  } = {},
+): Promise<string | null> {
+  return toggleSpeakText(rawText, { ...options, forceRestart: true });
 }
 
 export async function toggleSpeakEnglish(rawText: string, forceRestart = false) {

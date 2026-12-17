@@ -1,4 +1,5 @@
 import Page from './page';
+import { getClickedWordAndSentence } from './word-lookup.mjs';
 import { p2v, v2p } from './lib/coordinates';
 import {
 	getLineSelectionRanges,
@@ -144,6 +145,8 @@ class PDFView {
 		this._onFocusAnnotation = options.onFocusAnnotation;
 		this._onBackdropTap = options.onBackdropTap;
 		this._onEdgePageTurnTap = options.onEdgePageTurnTap;
+		this._onWordClick = options.onWordClick;
+		this._onDismissWordLookupPopup = options.onDismissWordLookupPopup;
 
 		this._onTabOut = options.onTabOut;
 
@@ -156,6 +159,12 @@ class PDFView {
 
 		this._selectedAnnotationIDs = options.selectedAnnotationIDs;
 		this._annotations = options.annotations;
+		this._vocabByPage = new Map();
+		this._wordLookupTimer = null;
+		this._vocabHighlightTimer = null;
+		if (Array.isArray(options.vocabEntries) && options.vocabEntries.length) {
+			this._indexVocabEntries(options.vocabEntries);
+		}
 
 		this._pages = [];
 		this._sidebarView = null;
@@ -364,6 +373,8 @@ class PDFView {
 
 					let x = event.target.scrollLeft;
 					let y = event.target.scrollTop;
+
+					this._onDismissWordLookupPopup?.();
 
 					if (this._overlayPopup) {
 						this._overlayPopupDelayer.close(() => {
@@ -1180,6 +1191,8 @@ class PDFView {
 		this._nativeTextSelection?.destroy();
 		this._clearPendingBackdropTap();
 		clearTimeout(this._penActiveTimeout);
+		clearTimeout(this._wordLookupTimer);
+		clearTimeout(this._vocabHighlightTimer);
 	}
 
 	// Log once and disable a memory feature if the pdf.js fork stops exposing
@@ -3050,6 +3063,63 @@ class PDFView {
 		return selectableOverlays[0];
 	}
 
+	_indexVocabEntries(entries) {
+		let byPage = new Map();
+		if (Array.isArray(entries)) {
+			for (let entry of entries) {
+				if (!entry) continue;
+				let occurrences = Array.isArray(entry.occurrences) && entry.occurrences.length
+					? entry.occurrences
+					: (Array.isArray(entry.rects) && entry.rects.length
+						? [{ pageIndex: entry.pageIndex, rects: entry.rects }]
+						: []);
+				for (let occ of occurrences) {
+					if (!occ || typeof occ.pageIndex !== 'number' || !Array.isArray(occ.rects) || !occ.rects.length) {
+						continue;
+					}
+					let list = byPage.get(occ.pageIndex);
+					if (!list) {
+						list = [];
+						byPage.set(occ.pageIndex, list);
+					}
+					list.push({
+						id: entry.id,
+						word: entry.word,
+						rects: occ.rects,
+					});
+				}
+			}
+		}
+		this._vocabByPage = byPage;
+	}
+
+	setVocabEntries(entries) {
+		this._indexVocabEntries(entries);
+		if (!this._destroyed && this._iframeWindow?.PDFViewerApplication?.pdfViewer) {
+			this._render();
+		}
+	}
+
+	_getPageVocabUnderlines(pageIndex) {
+		return this._vocabByPage.get(pageIndex) || [];
+	}
+
+	navigateToVocabPosition(position) {
+		if (!position || typeof position.pageIndex !== 'number' || !Array.isArray(position.rects) || !position.rects.length) {
+			return;
+		}
+		this.navigateToPosition(position, { block: 'center' });
+		this._highlightedPosition = position;
+		this._render();
+		clearTimeout(this._vocabHighlightTimer);
+		this._vocabHighlightTimer = setTimeout(() => {
+			if (!this._destroyed && this._highlightedPosition === position) {
+				this._highlightedPosition = null;
+				this._render();
+			}
+		}, 1800);
+	}
+
 	_getPageAnnotations(pageIndex) {
 		return this._annotations.filter(
 			x => x.position.pageIndex === pageIndex
@@ -3311,6 +3381,12 @@ class PDFView {
 	}
 
 	_handlePointerDown(event) {
+		if (this._wordLookupTimer) {
+			clearTimeout(this._wordLookupTimer);
+			this._wordLookupTimer = null;
+		}
+		this._onDismissWordLookupPopup?.();
+
 		// Android WebView dispatches a compatibility mousedown after touchend. Suppress
 		// the one following a handled double tap so it cannot start native selection.
 		if (this._options.platform === 'android'
@@ -4306,6 +4382,35 @@ class PDFView {
 							annotation.pageLabel = this._getPageLabel(annotation.position.pageIndex, true);
 							this._onSetSelectionPopup({ rect, annotation });
 							setTextLayerSelection(this._iframeWindow, this._selectionRanges);
+						}
+						else if (
+							!this._preview
+							&& this._onWordClick
+							&& this._tool.type === 'pointer'
+							&& this._pointerDownTap
+							&& this._pointerDownTap.button === 0
+							&& this._pointerDownTap.detail === 1
+							&& !action.triggered
+							&& position
+							&& Math.abs(event.clientX - this._pointerDownTap.x) <= 4
+							&& Math.abs(event.clientY - this._pointerDownTap.y) <= 4
+							&& !this._getSelectableOverlay(position)
+							&& !this._getSelectableOverlay(this.pointerDownPosition)
+							&& !this.getSelectableAnnotations(position)?.length
+						) {
+							let hit = getClickedWordAndSentence(this._pdfPages, position);
+							if (hit) {
+								clearTimeout(this._wordLookupTimer);
+								this._wordLookupTimer = setTimeout(() => {
+									this._wordLookupTimer = null;
+									if (this._destroyed || !this._isSelectionCollapsed()) {
+										return;
+									}
+									let rect = this.getClientRectForPopup(hit.position);
+									let pageLabel = this._getPageLabel(hit.position.pageIndex, true);
+									this._onWordClick({ ...hit, pageLabel, rect });
+								}, 160);
+							}
 						}
 					}
 				}
