@@ -472,6 +472,7 @@ class Reader {
 						}}
 						onLocateVocabEntry={this.locateVocabEntry.bind(this)}
 						onDeleteVocabEntry={this.deleteVocabEntry.bind(this)}
+						onDeleteVocabExample={this.deleteVocabExample.bind(this)}
 						onDismissWordLookupPopup={this.dismissWordLookupPopup.bind(this)}
 						onResizeAnnotationsSidebar={(width) => {
 							this.setAnnotationsSidebarWidth(width);
@@ -2971,6 +2972,13 @@ class Reader {
 		if (!wordId) return;
 		window.dispatchEvent(new CustomEvent('zotero-mind-vocab-delete', {
 			detail: { wordId, scope },
+		}));
+	}
+
+	deleteVocabExample(wordId, exampleId) {
+		if (!wordId || !exampleId) return;
+		window.dispatchEvent(new CustomEvent('zotero-mind-vocab-delete-example', {
+			detail: { wordId, exampleId },
 		}));
 	}
 

@@ -10,6 +10,7 @@ import {
 } from "./modules/tabpanel";
 import { buildReaderPopup, updateReaderPopup } from "./modules/popup";
 import {
+  deleteAudioFile,
   getAudioInfo,
   getTTSState,
   prefetchSpeech,
@@ -19,6 +20,7 @@ import {
   toggleSpeakText,
 } from "./modules/tts";
 import {
+  deleteExample,
   deleteWord,
   flushAllVocab,
   getAllVocab,
@@ -83,6 +85,7 @@ async function onStartup() {
     toggleSpeakText,
     speakText,
     prefetchSpeech,
+    deleteAudioFile,
     getAudioInfo,
     stopTTS,
     subscribeTTSStatus,
@@ -95,6 +98,7 @@ async function onStartup() {
     getAllVocab,
     lookupWord,
     deleteWord,
+    deleteExample,
     subscribeVocab,
   };
 

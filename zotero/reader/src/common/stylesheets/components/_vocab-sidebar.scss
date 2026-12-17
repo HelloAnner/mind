@@ -588,6 +588,45 @@
 				@media (prefers-color-scheme: dark) {
 					background: rgba(96, 165, 250, 0.09);
 				}
+
+				.vocab-example-delete-btn {
+					opacity: 0.65;
+				}
+			}
+		}
+
+		.vocab-example-actions {
+			display: flex;
+			flex-direction: column;
+			align-items: center;
+			gap: 2px;
+			flex-shrink: 0;
+		}
+
+		.vocab-example-delete-btn {
+			display: inline-flex;
+			align-items: center;
+			justify-content: center;
+			width: 18px;
+			height: 18px;
+			padding: 0;
+			border: none;
+			border-radius: 5px;
+			background: transparent;
+			color: var(--fill-secondary);
+			opacity: 0;
+			cursor: pointer;
+			transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+
+			svg {
+				width: 10.5px;
+				height: 10.5px;
+			}
+
+			&:hover {
+				opacity: 1 !important;
+				color: #ef4444;
+				background: rgba(239, 68, 68, 0.12);
 			}
 		}
 

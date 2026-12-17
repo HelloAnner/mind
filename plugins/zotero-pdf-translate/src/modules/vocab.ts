@@ -2,6 +2,7 @@ import { getPref } from "../utils/prefs";
 import { TranslateTask } from "../utils/task";
 import {
   canonicalAudioKey,
+  deleteAudioFile,
   getAudioInfo,
   getSelectedVoice,
   getVocabRootDir,
@@ -690,13 +691,22 @@ function scheduleDocSave(docKey: string) {
 
 async function flushDocNow(docKey: string): Promise<void> {
   const key = sanitizeDocKey(docKey);
+  const timer = saveTimers.get(key);
+  if (timer) {
+    clearTimeout(timer);
+    saveTimers.delete(key);
+  }
   if (!dirtyDocs.has(key)) return;
   dirtyDocs.delete(key);
   const doc = docCache.get(key);
   if (!doc) return;
   try {
     doc.updatedAt = Date.now();
-    await writeJsonAtomic(getDocFilePath(key), doc);
+    if (doc.entries.length === 0) {
+      await IOUtils.remove(getDocFilePath(key), { ignoreAbsent: true });
+    } else {
+      await writeJsonAtomic(getDocFilePath(key), doc);
+    }
     await updateIndexEntry(doc);
   } catch (e) {
     Zotero.debug(`Translate Vocab: failed to save doc ${key}: ${String(e)}`);
@@ -1289,6 +1299,54 @@ export async function lookupWord(
   return hydrateDocEntry(ref, doc, store);
 }
 
+async function cleanupUnreferencedAudio(
+  store: GlobalWordsFile,
+  candidateWordAudios: Set<string>,
+  candidateSentenceAudios: Set<string>,
+): Promise<void> {
+  if (candidateWordAudios.size === 0 && candidateSentenceAudios.size === 0) {
+    return;
+  }
+
+  const activeWordAudios = new Set<string>();
+  const activeSentenceAudios = new Set<string>();
+
+  for (const gw of Object.values(store.words)) {
+    if (!gw) continue;
+    if (gw.wordAudio) activeWordAudios.add(gw.wordAudio);
+    const canonicalWord = getAudioInfo(gw.word || gw.id, {
+      category: "word",
+    })?.relPath;
+    if (canonicalWord) activeWordAudios.add(canonicalWord);
+
+    for (const ex of gw.examples || []) {
+      if (ex.sentenceAudio) activeSentenceAudios.add(ex.sentenceAudio);
+      if (ex.sentence) {
+        const canonicalSent = getAudioInfo(ex.sentence, {
+          category: "sentence",
+        })?.relPath;
+        if (canonicalSent) activeSentenceAudios.add(canonicalSent);
+      }
+    }
+  }
+
+  const toDelete: string[] = [];
+  for (const rel of candidateWordAudios) {
+    if (rel && !activeWordAudios.has(rel)) {
+      toDelete.push(rel);
+    }
+  }
+  for (const rel of candidateSentenceAudios) {
+    if (rel && !activeSentenceAudios.has(rel)) {
+      toDelete.push(rel);
+    }
+  }
+
+  for (const rel of toDelete) {
+    await deleteAudioFile(rel);
+  }
+}
+
 export async function deleteWord(
   docKey: string,
   wordId: string,
@@ -1302,38 +1360,183 @@ export async function deleteWord(
     loadIndex(),
   ]);
 
+  const candidateWordAudios = new Set<string>();
+  const candidateSentenceAudios = new Set<string>();
+  const affectedDocKeys = new Set<string>([key]);
+
+  const gw = store.words[normId];
+  const collectWordAudio = (word?: GlobalVocabWord) => {
+    if (!word) return;
+    if (word.wordAudio) candidateWordAudios.add(word.wordAudio);
+    const canonical = getAudioInfo(word.word || word.id, {
+      category: "word",
+    })?.relPath;
+    if (canonical) candidateWordAudios.add(canonical);
+  };
+  const collectExampleAudio = (ex?: VocabExample) => {
+    if (!ex) return;
+    if (ex.sentenceAudio) candidateSentenceAudios.add(ex.sentenceAudio);
+    if (ex.sentence) {
+      const canonical = getAudioInfo(ex.sentence, {
+        category: "sentence",
+      })?.relPath;
+      if (canonical) candidateSentenceAudios.add(canonical);
+    }
+  };
+
   if (scope === "all") {
-    const gw = store.words[normId];
-    const affectedDocKeys = new Set<string>([key, ...(gw?.docKeys || [])]);
+    if (gw) {
+      for (const dk of gw.docKeys || []) {
+        affectedDocKeys.add(sanitizeDocKey(dk));
+      }
+      for (const ex of gw.examples || []) {
+        if (ex.docKey) affectedDocKeys.add(sanitizeDocKey(ex.docKey));
+        collectExampleAudio(ex);
+      }
+      collectWordAudio(gw);
+    }
     delete store.words[normId];
-    scheduleGlobalWordsSave();
+    globalWordsDirty = true;
 
     for (const dk of affectedDocKeys) {
       const targetDoc = await loadDoc(dk);
       const before = targetDoc.entries.length;
       targetDoc.entries = targetDoc.entries.filter((e) => e.id !== normId);
       if (targetDoc.entries.length !== before) {
-        scheduleDocSave(dk);
+        dirtyDocs.add(dk);
       }
     }
   } else {
     const before = doc.entries.length;
     doc.entries = doc.entries.filter((e) => e.id !== normId);
     if (doc.entries.length !== before) {
-      scheduleDocSave(key);
+      dirtyDocs.add(key);
     }
-    const gw = store.words[normId];
     if (gw) {
       gw.docKeys = (gw.docKeys || []).filter((dk) => dk !== key);
+      const removedExamples = (gw.examples || []).filter(
+        (ex) => ex.docKey === key,
+      );
+      for (const ex of removedExamples) {
+        collectExampleAudio(ex);
+      }
       gw.examples = (gw.examples || []).filter((ex) => ex.docKey !== key);
+
+      // No document references this word anymore -> remove global index entry & word MP3
       if (gw.docKeys.length === 0 && gw.examples.length === 0) {
+        collectWordAudio(gw);
         delete store.words[normId];
       } else {
         gw.updatedAt = Date.now();
       }
-      scheduleGlobalWordsSave();
+      globalWordsDirty = true;
     }
   }
+
+  // Immediately persist JSON changes (and delete any empty docs/<docKey>.json)
+  for (const dk of affectedDocKeys) {
+    if (dirtyDocs.has(dk)) {
+      await flushDocNow(dk);
+    }
+  }
+  await flushGlobalWordsNow();
+  await flushIndexNow();
+
+  // Delete word/sentence MP3 files that now have zero remaining references
+  await cleanupUnreferencedAudio(
+    store,
+    candidateWordAudios,
+    candidateSentenceAudios,
+  );
+
+  emitUpdateToAllSubscribers();
+  return buildSnapshotSync(key, doc, store);
+}
+
+export async function deleteExample(
+  docKey: string,
+  wordId: string,
+  exampleId: string,
+): Promise<VocabSnapshot> {
+  const key = sanitizeDocKey(docKey);
+  const normId = normalizeWordId(wordId);
+  const [store, doc] = await Promise.all([
+    loadGlobalWords(),
+    loadDoc(key),
+    loadIndex(),
+  ]);
+
+  const gw = store.words[normId];
+  if (!gw) {
+    return buildSnapshotSync(key, doc, store);
+  }
+
+  const targetEx = (gw.examples || []).find((ex) => ex.id === exampleId);
+  if (!targetEx) {
+    return buildSnapshotSync(key, doc, store);
+  }
+
+  const candidateWordAudios = new Set<string>();
+  const candidateSentenceAudios = new Set<string>();
+  const exDocKey = sanitizeDocKey(targetEx.docKey || key);
+
+  if (targetEx.sentenceAudio) candidateSentenceAudios.add(targetEx.sentenceAudio);
+  if (targetEx.sentence) {
+    const canonical = getAudioInfo(targetEx.sentence, {
+      category: "sentence",
+    })?.relPath;
+    if (canonical) candidateSentenceAudios.add(canonical);
+  }
+
+  gw.examples = gw.examples.filter((ex) => ex.id !== exampleId);
+
+  // Sync the source document's occurrences for this word
+  const exDoc = await loadDoc(exDocKey);
+  const ref = exDoc.entries.find((e) => e.id === normId);
+  const stillHasExamplesInExDoc = gw.examples.some((ex) => ex.docKey === exDocKey);
+  if (ref) {
+    const targetSentKey = canonicalAudioKey(targetEx.sentence, "sentence");
+    ref.occurrences = (ref.occurrences || []).filter(
+      (o) => canonicalAudioKey(o.sentence || "", "sentence") !== targetSentKey,
+    );
+    if (ref.occurrences.length === 0 && !stillHasExamplesInExDoc) {
+      exDoc.entries = exDoc.entries.filter((e) => e.id !== normId);
+      gw.docKeys = (gw.docKeys || []).filter((dk) => dk !== exDocKey);
+    } else if (ref.occurrences.length > 0) {
+      const latest = ref.occurrences[ref.occurrences.length - 1];
+      ref.pageIndex = latest.pageIndex;
+      ref.pageLabel = latest.pageLabel;
+      ref.rects = latest.rects.map((r) => [...r]);
+    }
+    dirtyDocs.add(exDocKey);
+  } else if (!stillHasExamplesInExDoc) {
+    gw.docKeys = (gw.docKeys || []).filter((dk) => dk !== exDocKey);
+  }
+
+  // If removing this example left the word with zero document references, remove the word & its audio too
+  if (gw.docKeys.length === 0 && gw.examples.length === 0) {
+    if (gw.wordAudio) candidateWordAudios.add(gw.wordAudio);
+    const canonicalWord = getAudioInfo(gw.word || gw.id, {
+      category: "word",
+    })?.relPath;
+    if (canonicalWord) candidateWordAudios.add(canonicalWord);
+    delete store.words[normId];
+  } else {
+    gw.updatedAt = Date.now();
+  }
+  globalWordsDirty = true;
+
+  if (dirtyDocs.has(exDocKey)) {
+    await flushDocNow(exDocKey);
+  }
+  await flushGlobalWordsNow();
+  await flushIndexNow();
+
+  await cleanupUnreferencedAudio(
+    store,
+    candidateWordAudios,
+    candidateSentenceAudios,
+  );
 
   emitUpdateToAllSubscribers();
   return buildSnapshotSync(key, doc, store);

@@ -234,6 +234,7 @@ const ReaderUI = React.forwardRef((props, ref) => {
 								stats={state.vocabStats}
 								onLocateEntry={props.onLocateVocabEntry}
 								onDeleteEntry={props.onDeleteVocabEntry}
+								onDeleteExample={props.onDeleteVocabExample}
 							/>
 						) : (
 							<AnnotationsSidebar

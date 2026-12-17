@@ -74,6 +74,7 @@ const MAX_BG_CONCURRENCY = 2;
 
 let activeAudio: HTMLAudioElement | null = null;
 let activeBlobUrl: string | null = null;
+let activeAudioPath: string | null = null;
 let currentStatus: TTSStatus = "idle";
 let currentActiveKey: string | null = null;
 let currentActiveSourceId: string | null = null;
@@ -87,9 +88,12 @@ const knownAudioPaths = new Set<string>();
 const createdDirs = new Set<string>();
 // Deduplicate concurrent syntheses for the exact same audio key
 const inFlightSynth = new Map<string, Promise<string | null>>();
+// Guard against an in-flight synthesis resurrecting an audio file that was just deleted
+const deletedAudioPaths = new Set<string>();
 
 // Low-priority background prefetch queue (for example sentences, etc.)
 interface PrefetchJob {
+  fullPath: string;
   text: string;
   category: TTSAudioCategory;
   voice: TTSVoiceOption;
@@ -108,6 +112,9 @@ function emitStatus(
   currentStatus = status;
   currentActiveKey = activeKey;
   currentActiveSourceId = activeSourceId;
+  if (status === "idle") {
+    activeAudioPath = null;
+  }
   for (const fn of listeners) {
     try {
       fn(status, activeKey, activeSourceId);
@@ -591,6 +598,9 @@ async function ensureAudioFile(
     }
 
     for (let attempt = 1; attempt <= SYNTH_MAX_ATTEMPTS; attempt++) {
+      if (deletedAudioPaths.has(info.fullPath)) {
+        return null;
+      }
       for (const candidate of candidates) {
         const { ok, stderr } = await runEdgeTtsOnce(
           candidate,
@@ -599,6 +609,13 @@ async function ensureAudioFile(
           info.fullPath,
         );
         if (ok) {
+          if (deletedAudioPaths.has(info.fullPath)) {
+            knownAudioPaths.delete(info.fullPath);
+            try {
+              await IOUtils.remove(info.fullPath, { ignoreAbsent: true });
+            } catch (_) {}
+            return null;
+          }
           return info.fullPath;
         }
         Zotero.debug(
@@ -663,6 +680,7 @@ export function prefetchSpeech(
   const voice = resolveVoice(cleaned, options.voiceId);
   const info = getAudioInfo(cleaned, { category, voiceId: voice.id });
   if (!info) return Promise.resolve(null);
+  deletedAudioPaths.delete(info.fullPath);
 
   // Instant return if already confirmed in memory
   if (knownAudioPaths.has(info.fullPath)) {
@@ -670,9 +688,95 @@ export function prefetchSpeech(
   }
 
   return new Promise<string | null>((resolve) => {
-    bgQueue.push({ text: cleaned, category, voice, resolve });
+    bgQueue.push({ fullPath: info.fullPath, text: cleaned, category, voice, resolve });
     pumpBgQueue();
   });
+}
+
+async function removeDirIfEmpty(dirPath: string): Promise<void> {
+  try {
+    if (!(await IOUtils.exists(dirPath))) {
+      createdDirs.delete(dirPath);
+      return;
+    }
+    const children = await IOUtils.getChildren(dirPath);
+    if (children.length === 0) {
+      await IOUtils.remove(dirPath, { ignoreAbsent: true });
+      createdDirs.delete(dirPath);
+    }
+  } catch (_) {}
+}
+
+/**
+ * Delete a stored MP3 audio file (and any legacy per-voice copy) once no vocabulary
+ * document or example references it anymore. Also cancels pending prefetch jobs and
+ * removes empty shard directories.
+ */
+export async function deleteAudioFile(relPath: string): Promise<boolean> {
+  if (!relPath) return false;
+  const parts = String(relPath)
+    .replace(/^\/+/, "")
+    .split("/")
+    .filter((p) => p && p !== "." && p !== "..");
+  if (parts.length < 2) return false;
+
+  const audioRoot = getAudioRootDir();
+  const fullPath = PathUtils.join(audioRoot, ...parts);
+  deletedAudioPaths.add(fullPath);
+  knownAudioPaths.delete(fullPath);
+
+  // Cancel any queued background prefetch for this exact file
+  for (let i = bgQueue.length - 1; i >= 0; i--) {
+    if (bgQueue[i].fullPath === fullPath) {
+      const [removed] = bgQueue.splice(i, 1);
+      removed.resolve(null);
+    }
+  }
+
+  // Stop playback or loading if this audio is currently active
+  if (activeAudioPath === fullPath) {
+    stopTTS();
+  }
+
+  let removedAny = false;
+  try {
+    if (await IOUtils.exists(fullPath)) {
+      await IOUtils.remove(fullPath, { ignoreAbsent: true });
+      removedAny = true;
+    }
+    const parentDir = PathUtils.parent(fullPath);
+    if (parentDir && parentDir !== audioRoot) {
+      const bucketRoot = PathUtils.join(audioRoot, parts[0]);
+      if (parentDir !== bucketRoot) {
+        await removeDirIfEmpty(parentDir);
+      }
+    }
+  } catch (e) {
+    Zotero.debug(`Translate TTS: failed to delete audio ${relPath}: ${String(e)}`);
+  }
+
+  // Also clean any legacy per-voice duplicate under audio/<bucket>/<voiceId>/<shard>/<hash>.mp3
+  if (parts.length === 3 && (parts[0] === "words" || parts[0] === "sentences")) {
+    const [bucket, shard, fileName] = parts;
+    const candidateVoiceIds = Array.from(
+      new Set([...TTS_VOICES.map((v) => v.id), CHINESE_TTS_VOICE.id]),
+    );
+    for (const vid of candidateVoiceIds) {
+      const legacyPath = PathUtils.join(audioRoot, bucket, vid, shard, fileName);
+      deletedAudioPaths.add(legacyPath);
+      knownAudioPaths.delete(legacyPath);
+      try {
+        if (await IOUtils.exists(legacyPath)) {
+          await IOUtils.remove(legacyPath, { ignoreAbsent: true });
+          removedAny = true;
+          await removeDirIfEmpty(PathUtils.join(audioRoot, bucket, vid, shard));
+          await removeDirIfEmpty(PathUtils.join(audioRoot, bucket, vid));
+        }
+      } catch (_) {}
+    }
+  }
+
+  return removedAny;
 }
 
 async function playMp3File(
@@ -701,6 +805,7 @@ async function playMp3File(
 
   activeAudio = audio;
   activeBlobUrl = blobUrl;
+  activeAudioPath = mp3Path;
   emitStatus("playing", activeKey, activeSourceId);
 
   return await new Promise<boolean>((resolve) => {
@@ -710,6 +815,9 @@ async function playMp3File(
       }
       if (activeBlobUrl === blobUrl) {
         activeBlobUrl = null;
+      }
+      if (activeAudioPath === mp3Path) {
+        activeAudioPath = null;
       }
       try {
         URLObj.revokeObjectURL(blobUrl);
@@ -742,6 +850,7 @@ export function stopTTS() {
     } catch (_) {}
     activeBlobUrl = null;
   }
+  activeAudioPath = null;
   emitStatus("idle", null, null);
 }
 
@@ -778,6 +887,12 @@ export async function toggleSpeakText(
 
   stopTTS();
   const generation = runGeneration;
+  const targetInfo = getAudioInfo(cleaned, { category, voiceId: voice.id });
+  if (targetInfo) {
+    // Allow re-synthesizing an audio file that was previously deleted in this session
+    deletedAudioPaths.delete(targetInfo.fullPath);
+    activeAudioPath = targetInfo.fullPath;
+  }
   emitStatus("loading", activeKey, sourceId);
 
   try {

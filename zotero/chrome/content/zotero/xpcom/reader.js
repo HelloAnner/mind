@@ -96,6 +96,7 @@ class ReaderInstance {
 		this._vocabLoadHandler = null;
 		this._vocabLookupHandler = null;
 		this._vocabDeleteHandler = null;
+		this._vocabDeleteExampleHandler = null;
 		this._vocabOpenDocHandler = null;
 		this._vocabUnsubscribe = null;
 		this._workspaceShortcutHandler = null;
@@ -337,6 +338,9 @@ class ReaderInstance {
 		if (this._vocabDeleteHandler) {
 			this._iframeWindow.removeEventListener('zotero-mind-vocab-delete', this._vocabDeleteHandler);
 		}
+		if (this._vocabDeleteExampleHandler) {
+			this._iframeWindow.removeEventListener('zotero-mind-vocab-delete-example', this._vocabDeleteExampleHandler);
+		}
 		if (this._vocabOpenDocHandler) {
 			this._iframeWindow.removeEventListener('zotero-mind-vocab-open-doc', this._vocabOpenDocHandler);
 		}
@@ -445,6 +449,21 @@ class ReaderInstance {
 				Zotero.logError(e);
 			}
 		};
+		this._vocabDeleteExampleHandler = async (event) => {
+			ensureVocabSubscribed();
+			let detail = event.detail?.wrappedJSObject || event.detail || {};
+			let wordId = typeof detail.wordId === 'string' ? detail.wordId : '';
+			let exampleId = typeof detail.exampleId === 'string' ? detail.exampleId : '';
+			if (!wordId || !exampleId || !Zotero.TranslateVocab?.deleteExample || !this._item?.key) {
+				return;
+			}
+			try {
+				await Zotero.TranslateVocab.deleteExample(this._item.key, wordId, exampleId);
+			}
+			catch (e) {
+				Zotero.logError(e);
+			}
+		};
 		this._vocabOpenDocHandler = async (event) => {
 			let detail = event.detail?.wrappedJSObject || event.detail || {};
 			let docKey = typeof detail.docKey === 'string' ? detail.docKey : '';
@@ -470,6 +489,7 @@ class ReaderInstance {
 		this._iframeWindow.addEventListener('zotero-mind-vocab-load', this._vocabLoadHandler);
 		this._iframeWindow.addEventListener('zotero-mind-vocab-lookup', this._vocabLookupHandler);
 		this._iframeWindow.addEventListener('zotero-mind-vocab-delete', this._vocabDeleteHandler);
+		this._iframeWindow.addEventListener('zotero-mind-vocab-delete-example', this._vocabDeleteExampleHandler);
 		this._iframeWindow.addEventListener('zotero-mind-vocab-open-doc', this._vocabOpenDocHandler);
 
 		if (this._workspaceShortcutHandler) {
@@ -1143,6 +1163,13 @@ class ReaderInstance {
 			}
 			catch {}
 			this._vocabDeleteHandler = null;
+		}
+		if (this._vocabDeleteExampleHandler && this._iframeWindow) {
+			try {
+				this._iframeWindow.removeEventListener('zotero-mind-vocab-delete-example', this._vocabDeleteExampleHandler);
+			}
+			catch {}
+			this._vocabDeleteExampleHandler = null;
 		}
 		if (this._vocabOpenDocHandler && this._iframeWindow) {
 			try {

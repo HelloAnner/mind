@@ -124,7 +124,7 @@ function formatDocTitle(title, isCurrentDoc) {
 	return clean.length > 24 ? `${clean.slice(0, 23)}…` : clean;
 }
 
-function VocabCard({ entry, scope, currentDocKey, onLocateEntry, onDeleteEntry }) {
+function VocabCard({ entry, scope, currentDocKey, onLocateEntry, onDeleteEntry, onDeleteExample }) {
 	const [expanded, setExpanded] = useState(false);
 
 	let examples = Array.isArray(entry.examples) && entry.examples.length
@@ -202,7 +202,9 @@ function VocabCard({ entry, scope, currentDocKey, onLocateEntry, onDeleteEntry }
 						type="button"
 						tabIndex={-1}
 						className="vocab-delete-btn"
-						title={scope === 'all' ? '从全部词汇表中移除' : '从当前文档词汇表移除'}
+						title={scope === 'all'
+							? '彻底删除该词及关联例句与语音文件'
+							: '从当前文档移除（若无其他文档引用将同步清理语音文件）'}
 						onMouseDown={e => e.stopPropagation()}
 						onClick={handleDelete}
 					>
@@ -242,13 +244,33 @@ function VocabCard({ entry, scope, currentDocKey, onLocateEntry, onDeleteEntry }
 										<HighlightedSentence sentence={ex.sentence} word={entry.word}/>
 									</div>
 								</div>
-								<VocabTTSButton
-									sourceId={`vocab-sent:${ex.id}`}
-									text={ex.sentence}
-									category="sentence"
-									title="朗读例句"
-									size="small"
-								/>
+								<div className="vocab-example-actions">
+									<VocabTTSButton
+										sourceId={`vocab-sent:${ex.id}`}
+										text={ex.sentence}
+										category="sentence"
+										title="朗读例句"
+										size="small"
+									/>
+									{examples.length > 1 && onDeleteExample && (
+										<button
+											type="button"
+											tabIndex={-1}
+											className="vocab-example-delete-btn"
+											title="删除此条例句及关联例句语音"
+											onMouseDown={e => e.stopPropagation()}
+											onClick={(e) => {
+												e.stopPropagation();
+												e.preventDefault();
+												onDeleteExample(entry.id, ex.id);
+											}}
+										>
+											<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+												<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>
+											</svg>
+										</button>
+									)}
+								</div>
 							</div>
 						);
 					})}
@@ -403,6 +425,7 @@ function VocabSidebar(props) {
 									currentDocKey={props.currentDocKey}
 									onLocateEntry={props.onLocateEntry}
 									onDeleteEntry={props.onDeleteEntry}
+									onDeleteExample={props.onDeleteExample}
 								/>
 							))
 						)}
