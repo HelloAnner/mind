@@ -922,6 +922,7 @@ export async function getVocabSnapshot(
       scheduleGlobalWordsSave();
     }
   }
+  scheduleMissingTranslationBackfill(store);
   return buildSnapshotSync(key, doc, store);
 }
 
@@ -935,10 +936,35 @@ export async function getDocVocab(
 
 export async function getAllVocab(): Promise<VocabEntry[]> {
   const store = await loadGlobalWords();
+  scheduleMissingTranslationBackfill(store);
   return Object.values(store.words)
     .filter((w) => w && w.id)
     .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
     .map((gw) => hydrateGlobalEntry(gw));
+}
+
+const backfillAttemptedWords = new Set<string>();
+
+function scheduleMissingTranslationBackfill(store: GlobalWordsFile) {
+  const missing = Object.values(store.words).filter(
+    (gw) => gw && gw.id && !gw.translation && !backfillAttemptedWords.has(gw.id),
+  );
+  if (!missing.length) return;
+  for (const gw of missing) {
+    backfillAttemptedWords.add(gw.id);
+    void translateSingleWord(gw.word || gw.id).then(({ translation, phonetic }) => {
+      if (store.words[gw.id] !== gw) return;
+      if (translation) {
+        gw.translation = translation;
+        if (phonetic && !gw.phonetic) {
+          gw.phonetic = phonetic;
+        }
+        gw.updatedAt = Date.now();
+        scheduleGlobalWordsSave();
+        emitUpdateToAllSubscribers();
+      }
+    });
+  }
 }
 
 function rectsApproximatelyEqual(a: number[][], b: number[][]): boolean {
@@ -1044,49 +1070,52 @@ async function translateSingleWord(
         ),
       ),
     );
-    const primaryService = candidates.shift() || "bingdict";
+    const targetLang = String(getPref("targetLanguage") || "zh-CN");
 
-    const task: TranslateTask = {
-      id: `vocab-${Zotero.Utilities.randomString()}-${Date.now()}`,
-      type: "custom",
-      raw: word,
-      result: "",
-      audio: [],
-      service: primaryService,
-      candidateServices: candidates,
-      itemId,
-      langfrom: "en",
-      langto: String(getPref("targetLanguage") || "zh-CN"),
-      status: "waiting",
-      extraTasks: [],
-      silent: true,
-    };
+    for (const serviceId of candidates) {
+      const task: TranslateTask = {
+        id: `vocab-${Zotero.Utilities.randomString()}-${Date.now()}`,
+        type: "custom",
+        raw: word,
+        result: "",
+        audio: [],
+        service: serviceId,
+        candidateServices: [],
+        itemId,
+        langfrom: "en",
+        langto: targetLang,
+        status: "waiting",
+        extraTasks: [],
+        silent: true,
+      };
 
-    try {
-      const ok = await addon.data.translate.services.runTranslationTask(task, {
-        noCheckZoteroItemLanguage: true,
-        noDisplay: true,
-      });
-      if (ok && task.result?.trim()) {
-        const parsed = parseDictionaryResult(task.result, word);
-        let phonetic = parsed.phonetic;
-        if (!phonetic && Array.isArray(task.audio) && task.audio.length > 0) {
-          const firstAudioText = String(task.audio[0]?.text || "").trim();
-          if (/\[[^\]]+\]/.test(firstAudioText)) {
-            phonetic = firstAudioText.replace(/\s+/g, " ");
+      try {
+        const ok = await addon.data.translate.services.runTranslationTask(task, {
+          noCheckZoteroItemLanguage: true,
+          noDisplay: true,
+          noCache: true,
+        });
+        if (ok && task.result?.trim()) {
+          const parsed = parseDictionaryResult(task.result, word);
+          let phonetic = parsed.phonetic;
+          if (!phonetic && Array.isArray(task.audio) && task.audio.length > 0) {
+            const firstAudioText = String(task.audio[0]?.text || "").trim();
+            if (/\[[^\]]+\]/.test(firstAudioText)) {
+              phonetic = firstAudioText.replace(/\s+/g, " ");
+            }
+          }
+          if (parsed.translation) {
+            return {
+              translation: parsed.translation,
+              phonetic,
+            };
           }
         }
-        if (parsed.translation) {
-          return {
-            translation: parsed.translation,
-            phonetic,
-          };
-        }
+      } catch (e) {
+        Zotero.debug(
+          `Translate Vocab: service "${serviceId}" failed for "${word}": ${String(e)}`,
+        );
       }
-    } catch (e) {
-      Zotero.debug(
-        `Translate Vocab: translation failed for "${word}": ${String(e)}`,
-      );
     }
     return { translation: "" };
   })().finally(() => {
