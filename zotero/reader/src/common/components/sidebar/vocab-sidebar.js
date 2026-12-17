@@ -243,6 +243,13 @@ function VocabCard({ entry, scope, currentDocKey, onLocateEntry, onDeleteEntry, 
 									<div className="vocab-sentence-text">
 										<HighlightedSentence sentence={ex.sentence} word={entry.word}/>
 									</div>
+									<div
+										className={cx('vocab-sentence-translation', {
+											'is-pending': !ex.sentenceTranslation
+										})}
+									>
+										{ex.sentenceTranslation || '正在翻译例句…'}
+									</div>
 								</div>
 								<div className="vocab-example-actions">
 									<VocabTTSButton
@@ -325,6 +332,7 @@ function VocabSidebar(props) {
 			if (Array.isArray(entry.examples)) {
 				return entry.examples.some((ex) => (
 					(ex.sentence && ex.sentence.toLowerCase().includes(q))
+					|| (ex.sentenceTranslation && ex.sentenceTranslation.toLowerCase().includes(q))
 					|| (ex.docTitle && ex.docTitle.toLowerCase().includes(q))
 				));
 			}

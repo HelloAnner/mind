@@ -27,6 +27,7 @@ export interface VocabExample {
   pageLabel: string;
   rects: number[][];
   sentence: string;
+  sentenceTranslation?: string;
   sentenceAudio?: string;
   createdAt: number;
   isCurrentDoc?: boolean;
@@ -163,6 +164,7 @@ const inFlightTranslations = new Map<
   string,
   Promise<{ translation: string; phonetic?: string }>
 >();
+const inFlightSentenceTranslations = new Map<string, Promise<string>>();
 
 let globalWordsCache: GlobalWordsFile | null = null;
 let globalWordsLoadPromise: Promise<GlobalWordsFile> | null = null;
@@ -349,6 +351,7 @@ function upsertGlobalExample(
     pageLabel: string;
     rects: number[][];
     sentence: string;
+    sentenceTranslation?: string;
     sentenceAudio?: string;
     createdAt?: number;
   },
@@ -370,6 +373,10 @@ function upsertGlobalExample(
       existing.sentenceAudio = canonicalSentAudio;
       changed = true;
     }
+    if (candidate.sentenceTranslation && !existing.sentenceTranslation) {
+      existing.sentenceTranslation = candidate.sentenceTranslation;
+      changed = true;
+    }
     if (candidate.rects?.length && !existing.rects?.length) {
       existing.rects = candidate.rects.map((r) => [...r]);
       changed = true;
@@ -385,6 +392,7 @@ function upsertGlobalExample(
     pageLabel: candidate.pageLabel || String(candidate.pageIndex + 1),
     rects: (candidate.rects || []).map((r) => [...r]),
     sentence,
+    sentenceTranslation: candidate.sentenceTranslation || undefined,
     sentenceAudio: canonicalSentAudio,
     createdAt: candidate.createdAt || Date.now(),
   });
@@ -944,13 +952,81 @@ export async function getAllVocab(): Promise<VocabEntry[]> {
 }
 
 const backfillAttemptedWords = new Set<string>();
+const backfillAttemptedSentences = new Set<string>();
+const sentenceBackfillQueue: string[] = [];
+let sentenceBackfillActive = 0;
+const MAX_SENTENCE_BACKFILL_CONCURRENCY = 2;
+
+function findCachedSentenceTranslation(
+  store: GlobalWordsFile,
+  sentence: string,
+): string {
+  const targetKey = canonicalAudioKey(sentence, "sentence");
+  if (!targetKey) return "";
+  for (const gw of Object.values(store.words)) {
+    if (!gw?.examples?.length) continue;
+    for (const ex of gw.examples) {
+      if (
+        ex.sentenceTranslation &&
+        canonicalAudioKey(ex.sentence, "sentence") === targetKey
+      ) {
+        return ex.sentenceTranslation;
+      }
+    }
+  }
+  return "";
+}
+
+function applySentenceTranslationToStore(
+  store: GlobalWordsFile,
+  sentence: string,
+  translation: string,
+): boolean {
+  const cleanTrans = String(translation || "").trim();
+  const targetKey = canonicalAudioKey(sentence, "sentence");
+  if (!cleanTrans || !targetKey) return false;
+  let updated = false;
+  for (const gw of Object.values(store.words)) {
+    if (!gw?.examples?.length) continue;
+    for (const ex of gw.examples) {
+      if (
+        !ex.sentenceTranslation &&
+        canonicalAudioKey(ex.sentence, "sentence") === targetKey
+      ) {
+        ex.sentenceTranslation = cleanTrans;
+        updated = true;
+      }
+    }
+  }
+  return updated;
+}
+
+function pumpSentenceBackfillQueue(store: GlobalWordsFile) {
+  while (
+    sentenceBackfillActive < MAX_SENTENCE_BACKFILL_CONCURRENCY &&
+    sentenceBackfillQueue.length > 0
+  ) {
+    const sentence = sentenceBackfillQueue.shift()!;
+    sentenceBackfillActive++;
+    void translateExampleSentence(sentence)
+      .then((translated) => {
+        if (translated && applySentenceTranslationToStore(store, sentence, translated)) {
+          scheduleGlobalWordsSave();
+          emitUpdateToAllSubscribers();
+        }
+      })
+      .finally(() => {
+        sentenceBackfillActive--;
+        pumpSentenceBackfillQueue(store);
+      });
+  }
+}
 
 function scheduleMissingTranslationBackfill(store: GlobalWordsFile) {
-  const missing = Object.values(store.words).filter(
+  const missingWords = Object.values(store.words).filter(
     (gw) => gw && gw.id && !gw.translation && !backfillAttemptedWords.has(gw.id),
   );
-  if (!missing.length) return;
-  for (const gw of missing) {
+  for (const gw of missingWords) {
     backfillAttemptedWords.add(gw.id);
     void translateSingleWord(gw.word || gw.id).then(({ translation, phonetic }) => {
       if (store.words[gw.id] !== gw) return;
@@ -964,6 +1040,33 @@ function scheduleMissingTranslationBackfill(store: GlobalWordsFile) {
         emitUpdateToAllSubscribers();
       }
     });
+  }
+
+  // Also backfill Chinese translations for existing example sentences
+  let reusedAny = false;
+  for (const gw of Object.values(store.words)) {
+    if (!gw?.examples?.length) continue;
+    for (const ex of gw.examples) {
+      if (!ex.sentence || ex.sentenceTranslation) continue;
+      if (!hasReadableText(ex.sentence)) continue;
+      const cached = findCachedSentenceTranslation(store, ex.sentence);
+      if (cached) {
+        ex.sentenceTranslation = cached;
+        reusedAny = true;
+        continue;
+      }
+      const sentKey = canonicalAudioKey(ex.sentence, "sentence");
+      if (!sentKey || backfillAttemptedSentences.has(sentKey)) continue;
+      backfillAttemptedSentences.add(sentKey);
+      sentenceBackfillQueue.push(ex.sentence);
+    }
+  }
+  if (reusedAny) {
+    scheduleGlobalWordsSave();
+    emitUpdateToAllSubscribers();
+  }
+  if (sentenceBackfillQueue.length > 0) {
+    pumpSentenceBackfillQueue(store);
   }
 }
 
@@ -1126,6 +1229,77 @@ async function translateSingleWord(
   return promise;
 }
 
+async function translateExampleSentence(
+  sentence: string,
+  itemId?: number,
+): Promise<string> {
+  const cleaned = normalizeReadableText(sentence);
+  if (!cleaned || !hasReadableText(cleaned)) return "";
+  const sentKey = canonicalAudioKey(cleaned, "sentence");
+  if (!sentKey) return "";
+
+  const store = await loadGlobalWords();
+  const cached = findCachedSentenceTranslation(store, cleaned);
+  if (cached) return cached;
+
+  const inflight = inFlightSentenceTranslations.get(sentKey);
+  if (inflight) return inflight;
+
+  const promise = (async (): Promise<string> => {
+    const translateSource = String(getPref("translateSource") || "bing");
+    const targetLang = String(getPref("targetLanguage") || "zh-CN");
+    const candidates = Array.from(
+      new Set([translateSource, "bing", "googleapi"].filter(Boolean)),
+    ).filter((id) => {
+      const svc = addon.data.translate.services.getServiceById(id);
+      return svc && svc.type !== "word";
+    });
+
+    for (const serviceId of candidates) {
+      const task: TranslateTask = {
+        id: `vocab-sent-${Zotero.Utilities.randomString()}-${Date.now()}`,
+        type: "custom",
+        raw: cleaned,
+        result: "",
+        audio: [],
+        service: serviceId,
+        candidateServices: [],
+        itemId,
+        langfrom: "en",
+        langto: targetLang,
+        status: "waiting",
+        extraTasks: [],
+        silent: true,
+      };
+
+      try {
+        const ok = await addon.data.translate.services.runTranslationTask(task, {
+          noCheckZoteroItemLanguage: true,
+          noDisplay: true,
+          noCache: true,
+        });
+        const translated = String(task.result || "")
+          .replace(/\r\n/g, "\n")
+          .replace(/\s*\n+\s*/g, " ")
+          .trim();
+        if (ok && translated && translated.toLowerCase() !== cleaned.toLowerCase()) {
+          return translated;
+        }
+      } catch (e) {
+        Zotero.debug(
+          `Translate Vocab: sentence service "${serviceId}" failed: ${String(e)}`,
+        );
+      }
+    }
+    return "";
+  })().finally(() => {
+    inFlightSentenceTranslations.delete(sentKey);
+  });
+
+  inFlightSentenceTranslations.set(sentKey, promise);
+  return promise;
+}
+
 export async function lookupWord(
   params: LookupWordParams,
 ): Promise<VocabEntry | null> {
@@ -1194,6 +1368,9 @@ export async function lookupWord(
   }
 
   // Accumulate example sentence from this document alongside examples from all other documents
+  const cachedSentenceTranslation = cleanSentence
+    ? findCachedSentenceTranslation(store, cleanSentence)
+    : "";
   if (cleanSentence) {
     upsertGlobalExample(gw, {
       docKey: key,
@@ -1202,6 +1379,7 @@ export async function lookupWord(
       pageLabel,
       rects: params.rects || [],
       sentence: cleanSentence,
+      sentenceTranslation: cachedSentenceTranslation || undefined,
       sentenceAudio: sentenceAudioInfo?.relPath,
       createdAt: now,
     });
@@ -1300,6 +1478,21 @@ export async function lookupWord(
         }
       }
     });
+
+    // 4b. Background Chinese translation of the example sentence (reused across words sharing the sentence)
+    if (!cachedSentenceTranslation) {
+      void translateExampleSentence(cleanSentence, params.itemId).then(
+        (translated) => {
+          if (
+            translated &&
+            applySentenceTranslationToStore(store, cleanSentence, translated)
+          ) {
+            scheduleGlobalWordsSave();
+            emitUpdateToAllSubscribers();
+          }
+        },
+      );
+    }
   }
 
   // 5. Translate word ONLY if not already cached in global words.json (0ms instant hit across documents!)
