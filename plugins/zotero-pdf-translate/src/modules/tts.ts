@@ -71,10 +71,22 @@ const MAX_TEXT_LENGTH = 4000;
 const SYNTH_ATTEMPT_TIMEOUT_MS = 120000;
 const SYNTH_MAX_ATTEMPTS = 3;
 const MAX_BG_CONCURRENCY = 2;
+// Bluetooth / CoreAudio output wake-up lead-in so short words never clip their first syllable
+const AUDIO_WARMUP_IDLE_MS = 1500;
+const COLD_WARMUP_SEC = 0.35;
+const WARM_LEAD_IN_SEC = 0.04;
+const IDLE_SUSPEND_DELAY_MS = 10000;
 
 let activeAudio: HTMLAudioElement | null = null;
 let activeBlobUrl: string | null = null;
 let activeAudioPath: string | null = null;
+let sharedAudioCtx: AudioContext | null = null;
+let cachedWarmupBuffer: AudioBuffer | null = null;
+let activeBufferSource: AudioBufferSourceNode | null = null;
+let activeWarmupSource: AudioBufferSourceNode | null = null;
+let activePlaybackCancel: (() => void) | null = null;
+let lastAudioEndAt = 0;
+let idleSuspendTimer: ReturnType<typeof setTimeout> | null = null;
 let currentStatus: TTSStatus = "idle";
 let currentActiveKey: string | null = null;
 let currentActiveSourceId: string | null = null;
@@ -779,6 +791,237 @@ export async function deleteAudioFile(relPath: string): Promise<boolean> {
   return removedAny;
 }
 
+function getOrCreateAudioContext(): AudioContext | null {
+  if (sharedAudioCtx && sharedAudioCtx.state !== "closed") {
+    return sharedAudioCtx;
+  }
+  sharedAudioCtx = null;
+  cachedWarmupBuffer = null;
+  const AudioCtxCtor =
+    (Zotero.getMainWindow() as any)?.AudioContext ||
+    (globalThis as any).AudioContext;
+  if (!AudioCtxCtor) {
+    return null;
+  }
+  try {
+    sharedAudioCtx = new AudioCtxCtor();
+    return sharedAudioCtx;
+  } catch (e) {
+    Zotero.debug(`Translate TTS: AudioContext unavailable: ${String(e)}`);
+    return null;
+  }
+}
+
+function getWarmupBuffer(ctx: AudioContext): AudioBuffer {
+  if (
+    cachedWarmupBuffer &&
+    cachedWarmupBuffer.sampleRate === ctx.sampleRate
+  ) {
+    return cachedWarmupBuffer;
+  }
+  // Ultra-quiet (-68 dB), smoothly ramped 160 Hz buffer: inaudible to human ears,
+  // yet non-zero enough to wake macOS CoreAudio + Bluetooth A2DP / speaker auto-mute DSP.
+  const frameCount = Math.max(1, Math.ceil(ctx.sampleRate * COLD_WARMUP_SEC));
+  const buffer = ctx.createBuffer(1, frameCount, ctx.sampleRate);
+  const channel = buffer.getChannelData(0);
+  const fadeSamples = Math.min(
+    Math.floor(ctx.sampleRate * 0.03),
+    Math.floor(frameCount / 3),
+  );
+  const amp = 0.0004;
+  const omega = (2 * Math.PI * 160) / ctx.sampleRate;
+  for (let i = 0; i < frameCount; i++) {
+    let env = 1;
+    if (fadeSamples > 0) {
+      if (i < fadeSamples) {
+        env = 0.5 * (1 - Math.cos((Math.PI * i) / fadeSamples));
+      } else if (i > frameCount - fadeSamples) {
+        env =
+          0.5 * (1 - Math.cos((Math.PI * (frameCount - i)) / fadeSamples));
+      }
+    }
+    channel[i] = Math.sin(omega * i) * amp * env;
+  }
+  cachedWarmupBuffer = buffer;
+  return buffer;
+}
+
+function scheduleAudioCtxIdleSuspend() {
+  if (idleSuspendTimer) {
+    clearTimeout(idleSuspendTimer);
+    idleSuspendTimer = null;
+  }
+  idleSuspendTimer = setTimeout(() => {
+    idleSuspendTimer = null;
+    if (
+      sharedAudioCtx &&
+      sharedAudioCtx.state === "running" &&
+      !activeBufferSource &&
+      !activeAudio
+    ) {
+      void sharedAudioCtx.suspend().catch(() => {});
+    }
+  }, IDLE_SUSPEND_DELAY_MS);
+}
+
+function clearAudioCtxIdleSuspend() {
+  if (idleSuspendTimer) {
+    clearTimeout(idleSuspendTimer);
+    idleSuspendTimer = null;
+  }
+}
+
+async function warmupAudioOutputIfCold(
+  generation: number,
+  waitForCompletion: boolean,
+): Promise<{ ctx: AudioContext | null; isCold: boolean }> {
+  const ctx = getOrCreateAudioContext();
+  if (!ctx) {
+    return { ctx: null, isCold: false };
+  }
+  clearAudioCtxIdleSuspend();
+  const isCold =
+    ctx.state !== "running" ||
+    Date.now() - lastAudioEndAt > AUDIO_WARMUP_IDLE_MS;
+
+  if (ctx.state === "suspended") {
+    try {
+      await ctx.resume();
+    } catch (_) {}
+  }
+  if (generation !== runGeneration) {
+    return { ctx, isCold };
+  }
+
+  if (isCold && waitForCompletion) {
+    try {
+      const warmup = ctx.createBufferSource();
+      warmup.buffer = getWarmupBuffer(ctx);
+      warmup.connect(ctx.destination);
+      activeWarmupSource = warmup;
+      warmup.onended = () => {
+        if (activeWarmupSource === warmup) {
+          activeWarmupSource = null;
+        }
+        try {
+          warmup.disconnect();
+        } catch (_) {}
+      };
+      warmup.start(ctx.currentTime);
+      await new Promise((r) => setTimeout(r, Math.round(COLD_WARMUP_SEC * 1000)));
+    } catch (_) {}
+  }
+
+  return { ctx, isCold };
+}
+
+async function playViaWebAudio(
+  bytes: Uint8Array,
+  mp3Path: string,
+  generation: number,
+  activeKey: string,
+  activeSourceId: string | null,
+): Promise<boolean | null> {
+  const { ctx, isCold } = await warmupAudioOutputIfCold(generation, false);
+  if (!ctx) return null;
+  if (generation !== runGeneration) return false;
+
+  let decoded: AudioBuffer;
+  try {
+    const arrayBuf = bytes.buffer.slice(
+      bytes.byteOffset,
+      bytes.byteOffset + bytes.byteLength,
+    ) as ArrayBuffer;
+    decoded = await ctx.decodeAudioData(arrayBuf);
+  } catch (e) {
+    Zotero.debug(`Translate TTS: WebAudio decode fallback: ${String(e)}`);
+    return null;
+  }
+  if (generation !== runGeneration) return false;
+
+  const startNow = ctx.currentTime + 0.01;
+  const leadInSec = isCold ? COLD_WARMUP_SEC : WARM_LEAD_IN_SEC;
+
+  let warmup: AudioBufferSourceNode | null = null;
+  if (isCold) {
+    warmup = ctx.createBufferSource();
+    warmup.buffer = getWarmupBuffer(ctx);
+    warmup.connect(ctx.destination);
+    activeWarmupSource = warmup;
+    warmup.onended = () => {
+      if (activeWarmupSource === warmup) {
+        activeWarmupSource = null;
+      }
+      try {
+        warmup?.disconnect();
+      } catch (_) {}
+    };
+    warmup.start(startNow);
+  }
+
+  const source = ctx.createBufferSource();
+  source.buffer = decoded;
+  source.connect(ctx.destination);
+  activeBufferSource = source;
+  activeAudioPath = mp3Path;
+  emitStatus("playing", activeKey, activeSourceId);
+
+  return await new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (activePlaybackCancel === cancel) {
+        activePlaybackCancel = null;
+      }
+      if (activeBufferSource === source) {
+        activeBufferSource = null;
+      }
+      if (warmup && activeWarmupSource === warmup) {
+        activeWarmupSource = null;
+      }
+      if (activeAudioPath === mp3Path) {
+        activeAudioPath = null;
+      }
+      try {
+        source.disconnect();
+      } catch (_) {}
+      try {
+        warmup?.disconnect();
+      } catch (_) {}
+      lastAudioEndAt = Date.now();
+      scheduleAudioCtxIdleSuspend();
+      if (generation === runGeneration) {
+        emitStatus("idle", null, null);
+      }
+      resolve(ok);
+    };
+
+    const cancel = () => {
+      try {
+        source.onended = null;
+        source.stop();
+      } catch (_) {}
+      try {
+        if (warmup) {
+          warmup.onended = null;
+          warmup.stop();
+        }
+      } catch (_) {}
+      finish(false);
+    };
+
+    activePlaybackCancel = cancel;
+    source.onended = () => finish(true);
+
+    try {
+      source.start(startNow + leadInSec);
+    } catch (_) {
+      finish(false);
+    }
+  });
+}
+
 async function playMp3File(
   mp3Path: string,
   rate: number,
@@ -789,6 +1032,31 @@ async function playMp3File(
   const bytes = await IOUtils.read(mp3Path);
   if (generation !== runGeneration) {
     return false;
+  }
+
+  // Prefer Web Audio API at normal 1.0x speed for sample-accurate Bluetooth/CoreAudio
+  // pre-roll warm-up so short single words never lose their initial consonant.
+  if (Math.abs(rate - 1.0) < 0.01) {
+    const webAudioResult = await playViaWebAudio(
+      bytes,
+      mp3Path,
+      generation,
+      activeKey,
+      activeSourceId,
+    );
+    if (webAudioResult !== null) {
+      return webAudioResult;
+    }
+    if (generation !== runGeneration) {
+      return false;
+    }
+  } else {
+    // At custom playback rates we keep HTMLAudioElement for preservesPitch=true,
+    // while still warming up Bluetooth / CoreAudio first if the output was idle.
+    await warmupAudioOutputIfCold(generation, true);
+    if (generation !== runGeneration) {
+      return false;
+    }
   }
 
   const BlobCtor = ztoolkit.getGlobal("Blob");
@@ -822,6 +1090,8 @@ async function playMp3File(
       try {
         URLObj.revokeObjectURL(blobUrl);
       } catch (_) {}
+      lastAudioEndAt = Date.now();
+      scheduleAudioCtxIdleSuspend();
       if (generation === runGeneration) {
         emitStatus("idle", null, null);
       }
@@ -837,6 +1107,29 @@ async function playMp3File(
 
 export function stopTTS() {
   runGeneration++;
+  if (activePlaybackCancel) {
+    const cancel = activePlaybackCancel;
+    activePlaybackCancel = null;
+    try {
+      cancel();
+    } catch (_) {}
+  }
+  if (activeWarmupSource) {
+    try {
+      activeWarmupSource.onended = null;
+      activeWarmupSource.stop();
+      activeWarmupSource.disconnect();
+    } catch (_) {}
+    activeWarmupSource = null;
+  }
+  if (activeBufferSource) {
+    try {
+      activeBufferSource.onended = null;
+      activeBufferSource.stop();
+      activeBufferSource.disconnect();
+    } catch (_) {}
+    activeBufferSource = null;
+  }
   if (activeAudio) {
     try {
       activeAudio.pause();
