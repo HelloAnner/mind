@@ -289,7 +289,10 @@ class Reader {
 			sidebarView: initialSidebarView,
 			annotationsSidebarOpen: options.annotationsSidebarOpen !== undefined ? options.annotationsSidebarOpen : savedAnnotationsSidebarOpen,
 			vocabSidebarOpen: options.annotationsSidebarOpen ? false : savedVocabSidebarOpen,
+			vocabDocKey: '',
 			vocabEntries: [],
+			allVocabEntries: [],
+			vocabStats: { docWordCount: 0, totalUniqueWords: 0, totalDocs: 0 },
 			annotationsSidebarWidth: options.annotationsSidebarWidth !== undefined ? options.annotationsSidebarWidth : savedAnnotationsSidebarWidth,
 			contextPaneOpen: options.contextPaneOpen !== undefined ? options.contextPaneOpen : false,
 			bottomPlaceholderHeight: options.bottomPlaceholderHeight || null,
@@ -584,12 +587,26 @@ class Reader {
 
 		if (this._type === 'pdf' && !this._preview) {
 			window.addEventListener('zotero-mind-vocab-updated', (event) => {
-				let entries = Array.isArray(event.detail?.entries) ? event.detail.entries : [];
-				let patch = { vocabEntries: entries };
+				let detail = event.detail || {};
+				let docKey = typeof detail.docKey === 'string' ? detail.docKey : this._state.vocabDocKey;
+				let entries = Array.isArray(detail.entries) ? detail.entries : [];
+				let allEntries = Array.isArray(detail.allEntries) ? detail.allEntries : entries;
+				let stats = detail.stats || {
+					docWordCount: entries.length,
+					totalUniqueWords: allEntries.length,
+					totalDocs: 0,
+				};
+				let patch = {
+					vocabDocKey: docKey,
+					vocabEntries: entries,
+					allVocabEntries: allEntries,
+					vocabStats: stats,
+				};
 				for (let key of ['primaryViewWordLookupPopup', 'secondaryViewWordLookupPopup']) {
 					let popup = this._state[key];
 					if (popup) {
-						let match = entries.find(e => e.id === popup.wordId);
+						let match = entries.find(e => e.id === popup.wordId)
+							|| allEntries.find(e => e.id === popup.wordId);
 						if (match && (match.translation || match.phonetic)) {
 							patch[key] = {
 								...popup,
@@ -2894,7 +2911,8 @@ class Reader {
 			return;
 		}
 		let requestId = `wl-${++this._wordLookupSeq}`;
-		let existing = this._state.vocabEntries.find(e => e.id === hit.id);
+		let existing = this._state.vocabEntries.find(e => e.id === hit.id)
+			|| this._state.allVocabEntries.find(e => e.id === hit.id);
 		let popup = {
 			requestId,
 			word: hit.word,
@@ -2922,23 +2940,37 @@ class Reader {
 		}));
 	}
 
-	locateVocabEntry(entry) {
-		if (!entry || typeof entry.pageIndex !== 'number' || !Array.isArray(entry.rects) || !entry.rects.length) {
+	locateVocabEntry(target) {
+		if (!target) {
+			return;
+		}
+		let currentDocKey = this._state.vocabDocKey;
+		if (target.docKey && currentDocKey && target.docKey !== currentDocKey) {
+			window.dispatchEvent(new CustomEvent('zotero-mind-vocab-open-doc', {
+				detail: {
+					docKey: target.docKey,
+					pageIndex: target.pageIndex,
+					rects: target.rects || [],
+				},
+			}));
+			return;
+		}
+		if (typeof target.pageIndex !== 'number' || !Array.isArray(target.rects) || !target.rects.length) {
 			return;
 		}
 		let targetView = this._lastView?.navigateToVocabPosition
 			? this._lastView
 			: this._primaryView;
 		targetView?.navigateToVocabPosition?.({
-			pageIndex: entry.pageIndex,
-			rects: entry.rects,
+			pageIndex: target.pageIndex,
+			rects: target.rects,
 		});
 	}
 
-	deleteVocabEntry(wordId) {
+	deleteVocabEntry(wordId, scope = 'doc') {
 		if (!wordId) return;
 		window.dispatchEvent(new CustomEvent('zotero-mind-vocab-delete', {
-			detail: { wordId },
+			detail: { wordId, scope },
 		}));
 	}
 

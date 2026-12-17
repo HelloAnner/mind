@@ -21,7 +21,9 @@ import {
 import {
   deleteWord,
   flushAllVocab,
+  getAllVocab,
   getDocVocab,
+  getVocabSnapshot,
   lookupWord,
   subscribeVocab,
 } from "./modules/vocab";
@@ -88,7 +90,9 @@ async function onStartup() {
   };
 
   (Zotero as any).TranslateVocab = {
+    getVocabSnapshot,
     getDocVocab,
+    getAllVocab,
     lookupWord,
     deleteWord,
     subscribeVocab,

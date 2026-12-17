@@ -228,7 +228,10 @@ const ReaderUI = React.forwardRef((props, ref) => {
 						<SidebarResizer side="right" onResize={props.onResizeAnnotationsSidebar}/>
 						{state.vocabSidebarOpen === true ? (
 							<VocabSidebar
+								currentDocKey={state.vocabDocKey}
 								entries={state.vocabEntries}
+								allEntries={state.allVocabEntries}
+								stats={state.vocabStats}
 								onLocateEntry={props.onLocateVocabEntry}
 								onDeleteEntry={props.onDeleteVocabEntry}
 							/>

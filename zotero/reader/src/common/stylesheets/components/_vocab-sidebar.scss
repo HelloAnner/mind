@@ -265,6 +265,60 @@
 		@include macOS-inactive-opacity;
 	}
 
+	.vocab-scope-tabs {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 4px;
+		padding: 6px 8px 2px;
+		flex-shrink: 0;
+
+		.vocab-scope-tab {
+			display: inline-flex;
+			align-items: center;
+			justify-content: center;
+			gap: 5px;
+			height: 26px;
+			padding: 0 8px;
+			border-radius: 7px;
+			border: 1px solid transparent;
+			background: transparent;
+			color: var(--fill-secondary);
+			font-size: 11.8px;
+			font-weight: 500;
+			cursor: pointer;
+			transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+
+			.tab-count {
+				font-family: ui-monospace, "SF Mono", Menlo, monospace;
+				font-size: 10.5px;
+				opacity: 0.72;
+			}
+
+			&:hover:not(.active) {
+				background: rgba(15, 23, 42, 0.045);
+				color: var(--fill-primary);
+
+				@media (prefers-color-scheme: dark) {
+					background: rgba(255, 255, 255, 0.06);
+				}
+			}
+
+			&.active {
+				background: #ffffff;
+				color: var(--fill-primary);
+				font-weight: 600;
+				border-color: rgba(15, 23, 42, 0.08);
+				box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+
+				@media (prefers-color-scheme: dark) {
+					background: #23262d;
+					border-color: rgba(255, 255, 255, 0.1);
+					box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+				}
+			}
+		}
+	}
+
 	.vocab-search-wrap {
 		padding: 7px 8px 4px;
 		flex-shrink: 0;
@@ -427,6 +481,21 @@
 			flex-shrink: 0;
 		}
 
+		.vocab-doc-count-badge {
+			font-size: 10px;
+			font-weight: 600;
+			color: #2563eb;
+			background: rgba(37, 99, 235, 0.1);
+			padding: 2px 5px;
+			border-radius: 5px;
+			white-space: nowrap;
+
+			@media (prefers-color-scheme: dark) {
+				color: #93c5fd;
+				background: rgba(96, 165, 250, 0.16);
+			}
+		}
+
 		.vocab-page-badge {
 			font-family: ui-monospace, "SF Mono", Menlo, monospace;
 			font-size: 10.5px;
@@ -483,19 +552,107 @@
 			}
 		}
 
-		.vocab-sentence-box {
+		.vocab-examples-list {
 			margin-top: 7px;
+			display: flex;
+			flex-direction: column;
+			gap: 5px;
+		}
+
+		.vocab-sentence-box {
 			padding: 6px 7px 6px 8px;
 			border-radius: 6px;
 			background: rgba(15, 23, 42, 0.032);
-			border-inline-start: 2px solid rgba(37, 99, 235, 0.35);
+			border-inline-start: 2px solid rgba(37, 99, 235, 0.38);
 			display: flex;
 			align-items: flex-start;
 			gap: 5px;
+			transition: background-color 110ms ease, border-color 110ms ease;
 
 			@media (prefers-color-scheme: dark) {
 				background: rgba(255, 255, 255, 0.04);
-				border-inline-start-color: rgba(96, 165, 250, 0.42);
+				border-inline-start-color: rgba(96, 165, 250, 0.45);
+			}
+
+			&.is-other-doc {
+				border-inline-start-color: rgba(100, 116, 139, 0.38);
+
+				@media (prefers-color-scheme: dark) {
+					border-inline-start-color: rgba(148, 163, 184, 0.36);
+				}
+			}
+
+			&:hover {
+				background: rgba(37, 99, 235, 0.06);
+
+				@media (prefers-color-scheme: dark) {
+					background: rgba(96, 165, 250, 0.09);
+				}
+			}
+		}
+
+		.vocab-sentence-body {
+			flex: 1;
+			min-width: 0;
+			display: flex;
+			flex-direction: column;
+			gap: 3px;
+		}
+
+		.vocab-example-source {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			gap: 6px;
+			font-size: 10.5px;
+			line-height: 1.25;
+			color: var(--fill-secondary);
+			opacity: 0.78;
+
+			.vocab-source-title {
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+
+				&.is-current {
+					color: #2563eb;
+					font-weight: 550;
+
+					@media (prefers-color-scheme: dark) {
+						color: #60a5fa;
+					}
+				}
+			}
+
+			.vocab-source-page {
+				font-family: ui-monospace, "SF Mono", Menlo, monospace;
+				font-size: 10px;
+				flex-shrink: 0;
+				opacity: 0.85;
+			}
+		}
+
+		.vocab-more-examples-btn {
+			align-self: flex-start;
+			border: none;
+			background: transparent;
+			color: #2563eb;
+			font-size: 11px;
+			font-weight: 500;
+			padding: 2px 4px;
+			border-radius: 4px;
+			cursor: pointer;
+
+			&:hover {
+				background: rgba(37, 99, 235, 0.08);
+			}
+
+			@media (prefers-color-scheme: dark) {
+				color: #60a5fa;
+
+				&:hover {
+					background: rgba(96, 165, 250, 0.14);
+				}
 			}
 		}
 

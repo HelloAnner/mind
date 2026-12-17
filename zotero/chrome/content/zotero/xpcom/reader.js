@@ -96,6 +96,7 @@ class ReaderInstance {
 		this._vocabLoadHandler = null;
 		this._vocabLookupHandler = null;
 		this._vocabDeleteHandler = null;
+		this._vocabOpenDocHandler = null;
 		this._vocabUnsubscribe = null;
 		this._workspaceShortcutHandler = null;
 		this._pendingWriteStateTimeout = null;
@@ -336,25 +337,38 @@ class ReaderInstance {
 		if (this._vocabDeleteHandler) {
 			this._iframeWindow.removeEventListener('zotero-mind-vocab-delete', this._vocabDeleteHandler);
 		}
+		if (this._vocabOpenDocHandler) {
+			this._iframeWindow.removeEventListener('zotero-mind-vocab-open-doc', this._vocabOpenDocHandler);
+		}
 		if (this._vocabUnsubscribe) {
 			try { this._vocabUnsubscribe(); } catch {}
 			this._vocabUnsubscribe = null;
 		}
-		const dispatchVocabUpdated = (entries) => {
+		const dispatchVocabUpdated = (snapshot) => {
 			if (!this._iframeWindow || this._isUninitialized) return;
 			try {
-				let detail = Components.utils.cloneInto(
-					{ entries: Array.isArray(entries) ? entries : [] },
-					this._iframeWindow
-				);
+				let payload = snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)
+					? {
+						docKey: snapshot.docKey || this._item?.key || '',
+						entries: Array.isArray(snapshot.entries) ? snapshot.entries : [],
+						allEntries: Array.isArray(snapshot.allEntries) ? snapshot.allEntries : [],
+						stats: snapshot.stats || { docWordCount: 0, totalUniqueWords: 0, totalDocs: 0 },
+					}
+					: {
+						docKey: this._item?.key || '',
+						entries: Array.isArray(snapshot) ? snapshot : [],
+						allEntries: Array.isArray(snapshot) ? snapshot : [],
+						stats: { docWordCount: Array.isArray(snapshot) ? snapshot.length : 0, totalUniqueWords: 0, totalDocs: 0 },
+					};
+				let detail = Components.utils.cloneInto(payload, this._iframeWindow);
 				this._iframeWindow.dispatchEvent(new this._iframeWindow.CustomEvent('zotero-mind-vocab-updated', { detail }));
 			}
 			catch {}
 		};
 		const ensureVocabSubscribed = () => {
 			if (this._vocabUnsubscribe || !Zotero.TranslateVocab?.subscribeVocab || !this._item?.key) return;
-			this._vocabUnsubscribe = Zotero.TranslateVocab.subscribeVocab(this._item.key, (entries) => {
-				dispatchVocabUpdated(entries);
+			this._vocabUnsubscribe = Zotero.TranslateVocab.subscribeVocab(this._item.key, (snapshot) => {
+				dispatchVocabUpdated(snapshot);
 			});
 		};
 		ensureVocabSubscribed();
@@ -363,17 +377,19 @@ class ReaderInstance {
 				return;
 			}
 			// During Zotero startup, restored PDF tabs may open slightly before plugins finish onStartup()
-			for (let i = 0; i < 20 && !Zotero.TranslateVocab?.getDocVocab; i++) {
+			for (let i = 0; i < 20 && !Zotero.TranslateVocab?.getVocabSnapshot && !Zotero.TranslateVocab?.getDocVocab; i++) {
 				if (this._isUninitialized) return;
 				await new Promise(resolve => setTimeout(resolve, 150));
 			}
-			if (this._isUninitialized || !Zotero.TranslateVocab?.getDocVocab) {
+			if (this._isUninitialized || (!Zotero.TranslateVocab?.getVocabSnapshot && !Zotero.TranslateVocab?.getDocVocab)) {
 				return;
 			}
 			ensureVocabSubscribed();
 			try {
-				let entries = await Zotero.TranslateVocab.getDocVocab(this._item.key, this._title);
-				dispatchVocabUpdated(entries);
+				let snapshot = Zotero.TranslateVocab.getVocabSnapshot
+					? await Zotero.TranslateVocab.getVocabSnapshot(this._item.key, this._title)
+					: await Zotero.TranslateVocab.getDocVocab(this._item.key, this._title);
+				dispatchVocabUpdated(snapshot);
 			}
 			catch (e) {
 				Zotero.logError(e);
@@ -418,11 +434,34 @@ class ReaderInstance {
 			ensureVocabSubscribed();
 			let detail = event.detail?.wrappedJSObject || event.detail || {};
 			let wordId = typeof detail.wordId === 'string' ? detail.wordId : '';
+			let scope = detail.scope === 'all' ? 'all' : 'doc';
 			if (!wordId || !Zotero.TranslateVocab?.deleteWord || !this._item?.key) {
 				return;
 			}
 			try {
-				await Zotero.TranslateVocab.deleteWord(this._item.key, wordId);
+				await Zotero.TranslateVocab.deleteWord(this._item.key, wordId, scope);
+			}
+			catch (e) {
+				Zotero.logError(e);
+			}
+		};
+		this._vocabOpenDocHandler = async (event) => {
+			let detail = event.detail?.wrappedJSObject || event.detail || {};
+			let docKey = typeof detail.docKey === 'string' ? detail.docKey : '';
+			if (!docKey) return;
+			try {
+				let targetItem = Zotero.Items.getByLibraryAndKey(this._item.libraryID, docKey)
+					|| Zotero.Items.getByLibraryAndKey(Zotero.Libraries.userLibraryID, docKey);
+				if (!targetItem) return;
+				let rawRects = Array.isArray(detail.rects)
+					? Array.from(detail.rects, r => Array.from(r, Number))
+					: [];
+				let location = Number.isInteger(detail.pageIndex) && rawRects.length
+					? { position: { pageIndex: detail.pageIndex, rects: rawRects } }
+					: (Number.isInteger(detail.pageIndex) ? { pageIndex: detail.pageIndex } : undefined);
+				await Zotero.Reader.open(targetItem.id, location, {
+					window: this._getMainWindow(),
+				});
 			}
 			catch (e) {
 				Zotero.logError(e);
@@ -431,6 +470,7 @@ class ReaderInstance {
 		this._iframeWindow.addEventListener('zotero-mind-vocab-load', this._vocabLoadHandler);
 		this._iframeWindow.addEventListener('zotero-mind-vocab-lookup', this._vocabLookupHandler);
 		this._iframeWindow.addEventListener('zotero-mind-vocab-delete', this._vocabDeleteHandler);
+		this._iframeWindow.addEventListener('zotero-mind-vocab-open-doc', this._vocabOpenDocHandler);
 
 		if (this._workspaceShortcutHandler) {
 			this._iframeWindow.removeEventListener('zotero-workspace-shortcut', this._workspaceShortcutHandler);
@@ -1103,6 +1143,13 @@ class ReaderInstance {
 			}
 			catch {}
 			this._vocabDeleteHandler = null;
+		}
+		if (this._vocabOpenDocHandler && this._iframeWindow) {
+			try {
+				this._iframeWindow.removeEventListener('zotero-mind-vocab-open-doc', this._vocabOpenDocHandler);
+			}
+			catch {}
+			this._vocabOpenDocHandler = null;
 		}
 		if (this._vocabUnsubscribe) {
 			try {

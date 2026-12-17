@@ -175,6 +175,29 @@ export function normalizeReadableText(raw: string): string {
     .slice(0, MAX_TEXT_LENGTH);
 }
 
+/**
+ * Canonical content key for strict single-copy audio deduplication across documents & voices.
+ * Normalizes typography (curly quotes/apostrophes/dashes), whitespace, and ASCII casing
+ * so identical words or identical sentences always map to one single MP3 file.
+ */
+export function canonicalAudioKey(
+  raw: string,
+  category: TTSAudioCategory,
+): string {
+  let s = normalizeReadableText(raw)
+    .replace(/[\u2018\u2019\u2032]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2010\u2011\u2012\u2013\u2014]/g, "-")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (category === "word") {
+    s = s.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, "").toLowerCase();
+  } else {
+    s = s.toLowerCase();
+  }
+  return s;
+}
+
 export function normalizeEnglishText(raw: string): string {
   return normalizeReadableText(raw);
 }
@@ -268,15 +291,16 @@ export function getAudioInfo(
   const category: TTSAudioCategory =
     options.category || (isSingleWordText(cleaned) ? "word" : "sentence");
   const voice = resolveVoice(cleaned, options.voiceId);
-  const hashInput = category === "word" ? cleaned.toLowerCase() : cleaned;
-  const hash = fnv1aHex(hashInput);
+  const canonical = canonicalAudioKey(cleaned, category);
+  if (!canonical) return null;
+  const hash = fnv1aHex(canonical);
   const shard = hash.slice(0, 2);
   const bucket = category === "word" ? "words" : "sentences";
-  const relPath = `${bucket}/${voice.id}/${shard}/${hash}.mp3`;
+  // Voice-agnostic content-addressed path: strictly 1 audio copy per word/sentence globally
+  const relPath = `${bucket}/${shard}/${hash}.mp3`;
   const fullPath = PathUtils.join(
     getAudioRootDir(),
     bucket,
-    voice.id,
     shard,
     `${hash}.mp3`,
   );
@@ -287,6 +311,64 @@ export function getAudioInfo(
     relPath,
     fullPath,
   };
+}
+
+/**
+ * Migrate any legacy per-voice MP3 (audio/<bucket>/<voiceId>/<shard>/<hash>.mp3)
+ * into the canonical single-copy path (audio/<bucket>/<shard>/<hash>.mp3) so existing
+ * audio is reused seamlessly without re-synthesizing or duplicating files.
+ */
+async function tryMigrateLegacyAudio(
+  info: TTSAudioInfo,
+  cleanedText: string,
+): Promise<boolean> {
+  const bucket = info.category === "word" ? "words" : "sentences";
+  const shard = info.hash.slice(0, 2);
+  const legacyHash = fnv1aHex(
+    info.category === "word" ? cleanedText.toLowerCase() : cleanedText,
+  );
+  const legacyShard = legacyHash.slice(0, 2);
+  const candidateVoiceIds = Array.from(
+    new Set([
+      info.voiceId,
+      ...TTS_VOICES.map((v) => v.id),
+      CHINESE_TTS_VOICE.id,
+    ]),
+  );
+
+  for (const vid of candidateVoiceIds) {
+    const legacyPaths = [
+      PathUtils.join(getAudioRootDir(), bucket, vid, shard, `${info.hash}.mp3`),
+    ];
+    if (legacyHash !== info.hash) {
+      legacyPaths.push(
+        PathUtils.join(
+          getAudioRootDir(),
+          bucket,
+          vid,
+          legacyShard,
+          `${legacyHash}.mp3`,
+        ),
+      );
+    }
+    for (const legacyPath of legacyPaths) {
+      try {
+        if (await IOUtils.exists(legacyPath)) {
+          const st = await IOUtils.stat(legacyPath);
+          if ((st.size ?? 0) > 256) {
+            const parentDir = PathUtils.parent(info.fullPath);
+            if (parentDir) {
+              await ensureDir(parentDir);
+            }
+            await IOUtils.move(legacyPath, info.fullPath);
+            knownAudioPaths.add(info.fullPath);
+            return true;
+          }
+        }
+      } catch (_) {}
+    }
+  }
+  return false;
 }
 
 async function resolveEdgeTtsCandidates(): Promise<EdgeTtsCandidate[]> {
@@ -473,7 +555,7 @@ async function ensureAudioFile(
     }
   }
 
-  // Check permanent disk storage under ~/Zotero/mind-vocab/audio/
+  // Check permanent single-copy disk storage under ~/Zotero/mind-vocab/audio/
   try {
     if (await IOUtils.exists(info.fullPath)) {
       const st = await IOUtils.stat(info.fullPath);
@@ -483,6 +565,11 @@ async function ensureAudioFile(
       }
     }
   } catch (_) {}
+
+  // Reuse & migrate any legacy per-voice audio copy into the canonical single-copy path
+  if (await tryMigrateLegacyAudio(info, cleanedText)) {
+    return info;
+  }
 
   const inflightKey = info.fullPath;
   const existingPromise = inFlightSynth.get(inflightKey);

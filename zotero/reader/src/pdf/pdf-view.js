@@ -3487,6 +3487,36 @@ class PDFView {
 			this._render();
 			return;
 		}
+
+		// Cmd+Click (Ctrl+Click on non-macOS) always focuses on English word lookup,
+		// even when the word sits inside an existing highlight, underline, or area box.
+		let isWordLookupModifier = isMac()
+			? (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey)
+			: (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey);
+		if (
+			!this._preview
+			&& this._onWordClick
+			&& isWordLookupModifier
+			&& event.button === 0
+			&& (event.detail === 1 || !event.detail)
+			&& ['pointer', 'highlight', 'underline'].includes(this._tool.type)
+		) {
+			let hit = getClickedWordAndSentence(this._pdfPages, position);
+			if (hit) {
+				this.action = { type: 'wordLookup', hit };
+				this.pointerDownPosition = position;
+				this._setSelectionRanges();
+				this._onSetSelectionPopup();
+				this._onSetAnnotationPopup();
+				if (this._selectedAnnotationIDs.length) {
+					this._onSelectAnnotations([], event);
+				}
+				event.preventDefault();
+				this._render();
+				return;
+			}
+		}
+
 		let page = this.getPageByIndex(position.pageIndex);
 		let { action, selectAnnotations } = this.getActionAtPosition(position, event);
 
@@ -4207,6 +4237,24 @@ class PDFView {
 			pageTurnDirection ? PAGE_TURN_TAP_AXIS_TOLERANCE_PX : undefined
 		);
 
+		if (this.pointerDownPosition && this.action?.type === 'wordLookup') {
+			let hit = this.action.hit;
+			let movedTooFar = this._pointerDownTap && (
+				Math.abs(event.clientX - this._pointerDownTap.x) > 5
+				|| Math.abs(event.clientY - this._pointerDownTap.y) > 5
+			);
+			this.action = null;
+			this.pointerDownPosition = null;
+			this._pointerDownTap = null;
+			if (!movedTooFar && hit && !this._destroyed) {
+				let rect = this.getClientRectForPopup(hit.position);
+				let pageLabel = this._getPageLabel(hit.position.pageIndex, true);
+				this._onWordClick({ ...hit, pageLabel, rect });
+			}
+			this._render();
+			return;
+		}
+
 		if (this.pointerDownPosition) {
 			// let position = this.pointerEventToAltPosition(event, this.pointerDownPosition.pageIndex);
 
@@ -4382,35 +4430,6 @@ class PDFView {
 							annotation.pageLabel = this._getPageLabel(annotation.position.pageIndex, true);
 							this._onSetSelectionPopup({ rect, annotation });
 							setTextLayerSelection(this._iframeWindow, this._selectionRanges);
-						}
-						else if (
-							!this._preview
-							&& this._onWordClick
-							&& this._tool.type === 'pointer'
-							&& this._pointerDownTap
-							&& this._pointerDownTap.button === 0
-							&& this._pointerDownTap.detail === 1
-							&& !action.triggered
-							&& position
-							&& Math.abs(event.clientX - this._pointerDownTap.x) <= 4
-							&& Math.abs(event.clientY - this._pointerDownTap.y) <= 4
-							&& !this._getSelectableOverlay(position)
-							&& !this._getSelectableOverlay(this.pointerDownPosition)
-							&& !this.getSelectableAnnotations(position)?.length
-						) {
-							let hit = getClickedWordAndSentence(this._pdfPages, position);
-							if (hit) {
-								clearTimeout(this._wordLookupTimer);
-								this._wordLookupTimer = setTimeout(() => {
-									this._wordLookupTimer = null;
-									if (this._destroyed || !this._isSelectionCollapsed()) {
-										return;
-									}
-									let rect = this.getClientRectForPopup(hit.position);
-									let pageLabel = this._getPageLabel(hit.position.pageIndex, true);
-									this._onWordClick({ ...hit, pageLabel, rect });
-								}, 160);
-							}
 						}
 					}
 				}

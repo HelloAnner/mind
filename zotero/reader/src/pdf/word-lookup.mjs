@@ -1,11 +1,13 @@
 const HIT_PADDING_PT = 2.8;
-const MAX_SENTENCE_BACK_CHARS = 280;
-const MAX_SENTENCE_FWD_CHARS = 320;
-const MAX_SENTENCE_LENGTH = 420;
+const MAX_SENTENCE_BACK_CHARS = 140;
+const MAX_SENTENCE_FWD_CHARS = 160;
+const MAX_SENTENCE_LENGTH = 180;
 
 const HYPHEN_CHARS = new Set(['-', '\u2010', '\u2011', '\u00ad']);
 const APOSTROPHE_CHARS = new Set(["'", '\u2019']);
-const CLOSING_PUNCT = new Set(['"', '\u201d', '\u2019', "'", ')', ']', '}']);
+const CLOSING_PUNCT = new Set(['"', '\u201d', '\u2019', "'", ')', ']', '}', '」', '』', '》', '）']);
+const CJK_SENTENCE_END = new Set(['。', '！', '？', '；']);
+const BULLET_CHARS = new Set(['•', '·', '▪', '▫', '◦', '‣', '⁃', '●', '○', '■', '□']);
 
 const ABBREVIATIONS = new Set([
 	'e.g.', 'i.e.', 'etc.', 'vs.', 'cf.', 'al.', 'pp.', 'no.', 'nos.',
@@ -146,24 +148,35 @@ function buildWordText(wordChars) {
 	return out.join('').trim();
 }
 
-function hasLargeVerticalGap(chA, chB) {
+function hasLayoutBreak(chA, chB) {
 	if (!chA || !chB) return false;
 	let rA = getCharRect(chA);
 	let rB = getCharRect(chB);
 	if (!rA || !rB) return false;
 	let hA = Math.max(4, Math.abs(rA[3] - rA[1]));
 	let hB = Math.max(4, Math.abs(rB[3] - rB[1]));
-	let lineH = Math.max(hA, hB);
+	let minH = Math.min(hA, hB);
+	let maxH = Math.max(hA, hB);
+	// Font-size jump across line break (e.g. heading <-> body text)
+	if ((maxH - minH) / minH > 0.35) {
+		return true;
+	}
 	let cyA = (rA[1] + rA[3]) / 2;
 	let cyB = (rB[1] + rB[3]) / 2;
-	return Math.abs(cyA - cyB) > lineH * 2.4;
+	return Math.abs(cyA - cyB) > maxH * 1.85;
 }
 
 function isSentenceEndAt(chars, idx) {
 	let ch = chars[idx];
 	if (!ch || ch.ignorable) return false;
 	let c = ch.c;
-	if (c !== '.' && c !== '!' && c !== '?' && c !== '。' && c !== '！' && c !== '？') {
+
+	// CJK sentence-ending punctuation does not require a trailing space
+	if (CJK_SENTENCE_END.has(c)) {
+		return true;
+	}
+
+	if (c !== '.' && c !== '!' && c !== '?' && c !== ';') {
 		return false;
 	}
 
@@ -261,6 +274,60 @@ function buildSentenceText(sliceChars) {
 		.trim();
 }
 
+function trimOverlongSentence(sentence, word) {
+	if (sentence.length <= MAX_SENTENCE_LENGTH) {
+		return sentence;
+	}
+	let lowerSent = sentence.toLowerCase();
+	let lowerWord = word.toLowerCase();
+	let idx = lowerSent.indexOf(lowerWord);
+	if (idx < 0) {
+		return sentence.slice(0, MAX_SENTENCE_LENGTH - 1).trim() + '…';
+	}
+
+	// Prefer trimming to a natural clause containing the target word
+	let clauseBreaks = /([;；:：]| — | – |,\s+|，)/g;
+	let segments = [];
+	let lastPos = 0;
+	let m;
+	while ((m = clauseBreaks.exec(sentence)) !== null) {
+		let cut = m.index + m[0].length;
+		segments.push({ start: lastPos, end: cut });
+		lastPos = cut;
+	}
+	segments.push({ start: lastPos, end: sentence.length });
+
+	let targetSegIdx = segments.findIndex(seg => idx >= seg.start && idx < seg.end);
+	if (targetSegIdx >= 0) {
+		let start = segments[targetSegIdx].start;
+		let end = segments[targetSegIdx].end;
+		// Expand one neighboring clause if it still fits comfortably inside MAX_SENTENCE_LENGTH
+		if (targetSegIdx + 1 < segments.length && segments[targetSegIdx + 1].end - start <= MAX_SENTENCE_LENGTH) {
+			end = segments[targetSegIdx + 1].end;
+		}
+		else if (targetSegIdx - 1 >= 0 && end - segments[targetSegIdx - 1].start <= MAX_SENTENCE_LENGTH) {
+			start = segments[targetSegIdx - 1].start;
+		}
+		if (end - start <= MAX_SENTENCE_LENGTH && end - start >= word.length + 12) {
+			let excerpt = sentence.slice(start, end).replace(/^[\s,;；:：—–，]+|[\s,;；:：—–，]+$/g, '').trim();
+			return (start > 0 ? '…' : '') + excerpt + (end < sentence.length ? '…' : '');
+		}
+	}
+
+	// Fallback: word-boundary window centered on the clicked word
+	let start = Math.max(0, idx - 65);
+	let end = Math.min(sentence.length, idx + word.length + 95);
+	if (start > 0) {
+		let sp = sentence.indexOf(' ', start);
+		if (sp !== -1 && sp < idx) start = sp + 1;
+	}
+	if (end < sentence.length) {
+		let sp = sentence.lastIndexOf(' ', end);
+		if (sp > idx + word.length) end = sp;
+	}
+	return (start > 0 ? '…' : '') + sentence.slice(start, end).trim() + (end < sentence.length ? '…' : '');
+}
+
 function extractContainingSentence(chars, wordStart, wordEnd, word) {
 	let minStart = Math.max(0, wordStart - MAX_SENTENCE_BACK_CHARS);
 	let maxEnd = Math.min(chars.length - 1, wordEnd + MAX_SENTENCE_FWD_CHARS);
@@ -273,7 +340,11 @@ function extractContainingSentence(chars, wordStart, wordEnd, word) {
 			sentStart = i + 1;
 			break;
 		}
-		if (ch.lineBreakAfter && hasLargeVerticalGap(ch, chars[i + 1])) {
+		if (ch.lineBreakAfter && hasLayoutBreak(ch, chars[i + 1])) {
+			sentStart = i + 1;
+			break;
+		}
+		if (BULLET_CHARS.has(ch.c)) {
 			sentStart = i + 1;
 			break;
 		}
@@ -299,6 +370,10 @@ function extractContainingSentence(chars, wordStart, wordEnd, word) {
 	for (let i = wordEnd; i <= maxEnd; i++) {
 		let ch = chars[i];
 		if (!ch) continue;
+		if (i > wordEnd && BULLET_CHARS.has(ch.c)) {
+			sentEnd = i - 1;
+			break;
+		}
 		sentEnd = i;
 		if (isSentenceEndAt(chars, i)) {
 			while (
@@ -315,7 +390,7 @@ function extractContainingSentence(chars, wordStart, wordEnd, word) {
 		if (ch.paragraphBreakAfter) {
 			break;
 		}
-		if (ch.lineBreakAfter && hasLargeVerticalGap(ch, chars[i + 1])) {
+		if (ch.lineBreakAfter && hasLayoutBreak(ch, chars[i + 1])) {
 			break;
 		}
 	}
@@ -323,29 +398,9 @@ function extractContainingSentence(chars, wordStart, wordEnd, word) {
 	let sentence = buildSentenceText(chars.slice(sentStart, sentEnd + 1));
 
 	// Trim leading stray punctuation/bullets
-	sentence = sentence.replace(/^[\s•·▪▫◦‣⁃\-–—:;,.]+/, '').trim();
+	sentence = sentence.replace(/^[\s•·▪▫◦‣⁃●○■□\-–—:;,.]+/, '').trim();
 
-	if (sentence.length > MAX_SENTENCE_LENGTH) {
-		let idx = sentence.toLowerCase().indexOf(word.toLowerCase());
-		if (idx >= 0) {
-			let start = Math.max(0, idx - 160);
-			let end = Math.min(sentence.length, idx + word.length + 220);
-			if (start > 0) {
-				let sp = sentence.indexOf(' ', start);
-				if (sp !== -1 && sp < idx) start = sp + 1;
-			}
-			if (end < sentence.length) {
-				let sp = sentence.lastIndexOf(' ', end);
-				if (sp > idx + word.length) end = sp;
-			}
-			sentence = (start > 0 ? '…' : '') + sentence.slice(start, end).trim() + (end < sentence.length ? '…' : '');
-		}
-		else {
-			sentence = sentence.slice(0, MAX_SENTENCE_LENGTH).trim() + '…';
-		}
-	}
-
-	return sentence;
+	return trimOverlongSentence(sentence, word);
 }
 
 /**
