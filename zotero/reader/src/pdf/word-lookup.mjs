@@ -1,7 +1,17 @@
 const HIT_PADDING_PT = 2.8;
-const MAX_SENTENCE_BACK_CHARS = 140;
-const MAX_SENTENCE_FWD_CHARS = 160;
-const MAX_SENTENCE_LENGTH = 180;
+const MAX_SENTENCE_BACK_CHARS = 280;
+const MAX_SENTENCE_FWD_CHARS = 320;
+const MAX_SENTENCE_LENGTH = 360;
+
+const CONTINUATION_END_WORDS = new Set([
+	'a', 'an', 'the', 'and', 'or', 'but', 'nor', 'for', 'yet', 'so',
+	'of', 'to', 'in', 'on', 'at', 'by', 'with', 'from', 'as', 'into',
+	'onto', 'upon', 'about', 'over', 'under', 'through', 'between', 'among',
+	'that', 'which', 'who', 'whom', 'whose', 'where', 'when', 'while', 'how',
+	'than', 'whether', 'if', 'because', 'since', 'although', 'though',
+	'is', 'are', 'was', 'were', 'be', 'been', 'being', 'has', 'have', 'had',
+	'can', 'could', 'will', 'would', 'shall', 'should', 'may', 'might', 'must',
+]);
 
 const HYPHEN_CHARS = new Set(['-', '\u2010', '\u2011', '\u00ad']);
 const APOSTROPHE_CHARS = new Set(["'", '\u2019']);
@@ -148,22 +158,110 @@ function buildWordText(wordChars) {
 	return out.join('').trim();
 }
 
-function hasLayoutBreak(chA, chB) {
+function getEffectiveFontSize(ch) {
+	if (!ch) return 0;
+	if (typeof ch.fontSize === 'number' && Number.isFinite(ch.fontSize) && ch.fontSize > 2) {
+		return ch.fontSize;
+	}
+	let r = ch.inlineRect || ch.rect;
+	return r ? Math.max(4, Math.abs(r[3] - r[1])) : 0;
+}
+
+function findNearestContentChar(chars, startIdx, step, maxSteps = 12) {
+	for (let k = 0; k < maxSteps; k++) {
+		let idx = startIdx + k * step;
+		if (idx < 0 || idx >= chars.length) return null;
+		let ch = chars[idx];
+		if (!ch || ch.ignorable) continue;
+		if (isAsciiLetter(ch.c) || isDigit(ch.c) || /[\u4e00-\u9fff]/.test(ch.c)) {
+			return ch;
+		}
+		if (k > 0 && (ch.lineBreakAfter || ch.paragraphBreakAfter)) break;
+	}
+	return chars[startIdx] || null;
+}
+
+function hasLayoutBreak(chars, idxA, idxB) {
+	let chA = chars[idxA];
+	let chB = chars[idxB];
 	if (!chA || !chB) return false;
-	let rA = getCharRect(chA);
-	let rB = getCharRect(chB);
+
+	// Use representative word characters on each line so punctuation like ',' never causes fake size jumps
+	let refA = findNearestContentChar(chars, idxA, -1) || chA;
+	let refB = findNearestContentChar(chars, idxB, 1) || chB;
+	let rA = getCharRect(refA);
+	let rB = getCharRect(refB);
 	if (!rA || !rB) return false;
-	let hA = Math.max(4, Math.abs(rA[3] - rA[1]));
-	let hB = Math.max(4, Math.abs(rB[3] - rB[1]));
-	let minH = Math.min(hA, hB);
-	let maxH = Math.max(hA, hB);
-	// Font-size jump across line break (e.g. heading <-> body text)
-	if ((maxH - minH) / minH > 0.35) {
+
+	let fsA = getEffectiveFontSize(refA);
+	let fsB = getEffectiveFontSize(refB);
+	if (fsA > 0 && fsB > 0) {
+		let minFs = Math.min(fsA, fsB);
+		let maxFs = Math.max(fsA, fsB);
+		// Real font-size jump (e.g. heading <-> body text or caption)
+		if ((maxFs - minFs) / minFs > 0.30) {
+			return true;
+		}
+		let cyA = (rA[1] + rA[3]) / 2;
+		let cyB = (rB[1] + rB[3]) / 2;
+		// Allow generous normal leading (1.4x-2.1x) while still catching true paragraph/block gaps
+		if (Math.abs(cyA - cyB) > maxFs * 2.35) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function getTrailingWordAt(chars, idx) {
+	let out = [];
+	for (let j = idx; j >= Math.max(0, idx - 20); j--) {
+		let ch = chars[j];
+		if (!ch || ch.ignorable) continue;
+		if (j < idx && (ch.spaceAfter || ch.lineBreakAfter || ch.paragraphBreakAfter)) break;
+		if (isAsciiLetter(ch.c)) {
+			out.unshift(ch.c);
+		}
+		else if (out.length > 0) {
+			break;
+		}
+	}
+	return out.join('').toLowerCase();
+}
+
+function isTrueParagraphBreak(chars, idx) {
+	let ch = chars[idx];
+	if (!ch || !ch.paragraphBreakAfter) return false;
+	let nextIdx = idx + 1;
+	while (nextIdx < chars.length && chars[nextIdx]?.ignorable) {
+		nextIdx++;
+	}
+	let nextCh = chars[nextIdx];
+	if (!nextCh) return true;
+
+	// Layout/font jump or large vertical gap always marks a real boundary
+	if (hasLayoutBreak(chars, idx, nextIdx)) {
 		return true;
 	}
-	let cyA = (rA[1] + rA[3]) / 2;
-	let cyB = (rB[1] + rB[3]) / 2;
-	return Math.abs(cyA - cyB) > maxH * 1.85;
+
+	// Sentence-ending punctuation before paragraphBreakAfter is a real boundary
+	if (isSentenceEndAt(chars, idx) || ch.c === ':' || ch.c === '：') {
+		return true;
+	}
+
+	// If the line clearly continues grammatically (trailing comma/hyphen/conjunction,
+	// or next line starts with a lowercase letter), treat it as a soft wrap rather than a hard break.
+	if (ch.c === ',' || ch.c === '，' || HYPHEN_CHARS.has(ch.c)) {
+		return false;
+	}
+	if (nextCh.c >= 'a' && nextCh.c <= 'z') {
+		return false;
+	}
+	let trailingWord = getTrailingWordAt(chars, idx);
+	if (trailingWord && CONTINUATION_END_WORDS.has(trailingWord)) {
+		return false;
+	}
+
+	return true;
 }
 
 function isSentenceEndAt(chars, idx) {
@@ -176,7 +274,7 @@ function isSentenceEndAt(chars, idx) {
 		return true;
 	}
 
-	if (c !== '.' && c !== '!' && c !== '?' && c !== ';') {
+	if (c !== '.' && c !== '!' && c !== '?') {
 		return false;
 	}
 
@@ -301,12 +399,22 @@ function trimOverlongSentence(sentence, word) {
 	if (targetSegIdx >= 0) {
 		let start = segments[targetSegIdx].start;
 		let end = segments[targetSegIdx].end;
-		// Expand one neighboring clause if it still fits comfortably inside MAX_SENTENCE_LENGTH
-		if (targetSegIdx + 1 < segments.length && segments[targetSegIdx + 1].end - start <= MAX_SENTENCE_LENGTH) {
-			end = segments[targetSegIdx + 1].end;
-		}
-		else if (targetSegIdx - 1 >= 0 && end - segments[targetSegIdx - 1].start <= MAX_SENTENCE_LENGTH) {
-			start = segments[targetSegIdx - 1].start;
+		// Expand neighboring clauses until we fill a natural, complete excerpt inside MAX_SENTENCE_LENGTH
+		let leftSeg = targetSegIdx;
+		let rightSeg = targetSegIdx;
+		while (true) {
+			let grew = false;
+			if (rightSeg + 1 < segments.length && segments[rightSeg + 1].end - start <= MAX_SENTENCE_LENGTH) {
+				rightSeg++;
+				end = segments[rightSeg].end;
+				grew = true;
+			}
+			if (leftSeg - 1 >= 0 && end - segments[leftSeg - 1].start <= MAX_SENTENCE_LENGTH) {
+				leftSeg--;
+				start = segments[leftSeg].start;
+				grew = true;
+			}
+			if (!grew) break;
 		}
 		if (end - start <= MAX_SENTENCE_LENGTH && end - start >= word.length + 12) {
 			let excerpt = sentence.slice(start, end).replace(/^[\s,;；:：—–，]+|[\s,;；:：—–，]+$/g, '').trim();
@@ -315,8 +423,8 @@ function trimOverlongSentence(sentence, word) {
 	}
 
 	// Fallback: word-boundary window centered on the clicked word
-	let start = Math.max(0, idx - 65);
-	let end = Math.min(sentence.length, idx + word.length + 95);
+	let start = Math.max(0, idx - 140);
+	let end = Math.min(sentence.length, idx + word.length + 180);
 	if (start > 0) {
 		let sp = sentence.indexOf(' ', start);
 		if (sp !== -1 && sp < idx) start = sp + 1;
@@ -332,20 +440,24 @@ function extractContainingSentence(chars, wordStart, wordEnd, word) {
 	let minStart = Math.max(0, wordStart - MAX_SENTENCE_BACK_CHARS);
 	let maxEnd = Math.min(chars.length - 1, wordEnd + MAX_SENTENCE_FWD_CHARS);
 
+	let hitStartBoundary = false;
 	let sentStart = wordStart;
 	for (let i = wordStart - 1; i >= minStart; i--) {
 		let ch = chars[i];
 		if (!ch) continue;
-		if (ch.paragraphBreakAfter) {
+		if (isTrueParagraphBreak(chars, i)) {
 			sentStart = i + 1;
+			hitStartBoundary = true;
 			break;
 		}
-		if (ch.lineBreakAfter && hasLayoutBreak(ch, chars[i + 1])) {
+		if (ch.lineBreakAfter && hasLayoutBreak(chars, i, i + 1)) {
 			sentStart = i + 1;
+			hitStartBoundary = true;
 			break;
 		}
 		if (BULLET_CHARS.has(ch.c)) {
 			sentStart = i + 1;
+			hitStartBoundary = true;
 			break;
 		}
 		if (isSentenceEndAt(chars, i)) {
@@ -361,17 +473,33 @@ function extractContainingSentence(chars, wordStart, wordEnd, word) {
 				endOfPrev++;
 			}
 			sentStart = endOfPrev + 1;
+			hitStartBoundary = true;
 			break;
 		}
 		sentStart = i;
 	}
+	// If we stopped at the scan limit mid-word, advance to the next full word boundary
+	if (!hitStartBoundary && sentStart > 0 && sentStart < wordStart) {
+		let prev = chars[sentStart - 1];
+		if (prev && !prev.spaceAfter && !prev.lineBreakAfter && !prev.paragraphBreakAfter) {
+			while (sentStart < wordStart) {
+				let cur = chars[sentStart];
+				sentStart++;
+				if (cur && (cur.spaceAfter || cur.lineBreakAfter || cur.paragraphBreakAfter)) {
+					break;
+				}
+			}
+		}
+	}
 
+	let hitEndBoundary = false;
 	let sentEnd = wordEnd;
 	for (let i = wordEnd; i <= maxEnd; i++) {
 		let ch = chars[i];
 		if (!ch) continue;
 		if (i > wordEnd && BULLET_CHARS.has(ch.c)) {
 			sentEnd = i - 1;
+			hitEndBoundary = true;
 			break;
 		}
 		sentEnd = i;
@@ -385,13 +513,29 @@ function extractContainingSentence(chars, wordStart, wordEnd, word) {
 			) {
 				sentEnd++;
 			}
+			hitEndBoundary = true;
 			break;
 		}
-		if (ch.paragraphBreakAfter) {
+		if (isTrueParagraphBreak(chars, i)) {
+			hitEndBoundary = true;
 			break;
 		}
-		if (ch.lineBreakAfter && hasLayoutBreak(ch, chars[i + 1])) {
+		if (ch.lineBreakAfter && hasLayoutBreak(chars, i, i + 1)) {
+			hitEndBoundary = true;
 			break;
+		}
+	}
+	// If we stopped at the scan limit mid-word, step back to the previous full word boundary
+	if (!hitEndBoundary && sentEnd < chars.length - 1 && sentEnd > wordEnd) {
+		let cur = chars[sentEnd];
+		if (cur && !cur.spaceAfter && !cur.lineBreakAfter && !cur.paragraphBreakAfter) {
+			while (sentEnd > wordEnd) {
+				sentEnd--;
+				let c2 = chars[sentEnd];
+				if (c2 && (c2.spaceAfter || c2.lineBreakAfter || c2.paragraphBreakAfter)) {
+					break;
+				}
+			}
 		}
 	}
 
