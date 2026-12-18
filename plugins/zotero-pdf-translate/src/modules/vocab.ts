@@ -1,5 +1,6 @@
 import { getPref } from "../utils/prefs";
 import { TranslateTask } from "../utils/task";
+import { buildSentencesPrintPdf } from "./sentencePdf";
 import {
   canonicalAudioKey,
   deleteAudioFile,
@@ -1038,6 +1039,142 @@ export async function deleteSentence(
 
   emitUpdateToAllSubscribers();
   return buildSnapshotSync(key, doc, store);
+}
+
+function getDownloadsDir(): string {
+  try {
+    return Services.dirsvc.get("DfltDwnld", Ci.nsIFile).path;
+  } catch (_) {}
+  try {
+    return PathUtils.join(
+      Services.dirsvc.get("Home", Ci.nsIFile).path,
+      "Downloads",
+    );
+  } catch (_) {}
+  return getVocabRootDir();
+}
+
+function sanitizeFilenameBase(raw: string): string {
+  const cleaned = String(raw || "")
+    .replace(/[\\/:*?"<>|\r\n\t]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 64)
+    .trim();
+  return cleaned || "sentences";
+}
+
+async function resolveUniquePdfPath(
+  dir: string,
+  baseName: string,
+): Promise<{ filePath: string; fileName: string }> {
+  let fileName = `${baseName}.pdf`;
+  let filePath = PathUtils.join(dir, fileName);
+  let seq = 2;
+  while (await IOUtils.exists(filePath)) {
+    fileName = `${baseName}-${seq}.pdf`;
+    filePath = PathUtils.join(dir, fileName);
+    seq++;
+  }
+  return { filePath, fileName };
+}
+
+export async function exportDocSentencesPdf(
+  docKey: string,
+  docTitle = "",
+  scope: "doc" | "all" = "doc",
+): Promise<{
+  ok: boolean;
+  filePath?: string;
+  fileName?: string;
+  count: number;
+  error?: string;
+}> {
+  try {
+    const key = sanitizeDocKey(docKey);
+    const [store, doc] = await Promise.all([
+      loadGlobalSentences(),
+      loadDoc(key, docTitle),
+    ]);
+
+    let orderedSentences: string[] = [];
+    if (scope === "all") {
+      orderedSentences = Object.values(store.sentences)
+        .filter((s) => s && s.sentence)
+        .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+        .map((s) => s.sentence);
+    } else {
+      // Order sentences naturally from page 1 top-to-bottom for comfortable reading & printing
+      const docEntries = [...doc.entries].sort((a, b) => {
+        if ((a.pageIndex ?? 0) !== (b.pageIndex ?? 0)) {
+          return (a.pageIndex ?? 0) - (b.pageIndex ?? 0);
+        }
+        const ay = a.rects?.[0]?.[1] ?? 0;
+        const by = b.rects?.[0]?.[1] ?? 0;
+        if (Math.abs(ay - by) > 4) {
+          return by - ay; // PDF y-axis grows upward, so larger y is higher on page
+        }
+        const ax = a.rects?.[0]?.[0] ?? 0;
+        const bx = b.rects?.[0]?.[0] ?? 0;
+        if (Math.abs(ax - bx) > 2) {
+          return ax - bx;
+        }
+        return (a.createdAt || 0) - (b.createdAt || 0);
+      });
+      orderedSentences = docEntries
+        .map((ref) => store.sentences[ref.id]?.sentence || ref.sentence)
+        .filter(Boolean);
+    }
+
+    if (orderedSentences.length === 0) {
+      return { ok: false, count: 0, error: "当前没有可导出的句子" };
+    }
+
+    const pdfBytes = buildSentencesPrintPdf(orderedSentences);
+    const downloadsDir = getDownloadsDir();
+    await IOUtils.makeDirectory(downloadsDir, {
+      ignoreExisting: true,
+      createAncestors: true,
+    });
+
+    const baseTitle =
+      scope === "all"
+        ? "all-sentences"
+        : `${sanitizeFilenameBase(docTitle || doc.title || key)}-sentences`;
+    const { filePath, fileName } = await resolveUniquePdfPath(
+      downloadsDir,
+      baseTitle,
+    );
+    await IOUtils.write(filePath, pdfBytes);
+
+    return {
+      ok: true,
+      filePath,
+      fileName,
+      count: orderedSentences.length,
+    };
+  } catch (e) {
+    Zotero.debug(`Translate Sentence: PDF export failed: ${String(e)}`);
+    return {
+      ok: false,
+      count: 0,
+      error: String(e),
+    };
+  }
+}
+
+export function revealExportedFile(filePath: string): boolean {
+  if (!filePath) return false;
+  try {
+    const file = Zotero.File.pathToFile(filePath);
+    if (file && file.exists()) {
+      file.reveal();
+      return true;
+    }
+  } catch (e) {
+    Zotero.debug(`Translate Sentence: reveal file failed: ${String(e)}`);
+  }
+  return false;
 }
 
 // Backwards-compatible aliases used by existing reader bridge wiring

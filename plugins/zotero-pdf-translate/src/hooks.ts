@@ -23,12 +23,14 @@ import {
   deleteExample,
   deleteSentence,
   deleteWord,
+  exportDocSentencesPdf,
   flushAllVocab,
   getAllVocab,
   getDocVocab,
   getVocabSnapshot,
   lookupSentence,
   lookupWord,
+  revealExportedFile,
   subscribeVocab,
 } from "./modules/vocab";
 import { registerNotify } from "./modules/notify";
@@ -103,6 +105,8 @@ async function onStartup() {
     deleteSentence,
     deleteWord,
     deleteExample,
+    exportDocSentencesPdf,
+    revealExportedFile,
     subscribeVocab,
   };
 

@@ -182,9 +182,50 @@ function SentenceCard({ entry, scope, currentDocKey, onLocateEntry, onDeleteEntr
 function VocabSidebar(props) {
 	const [scope, setScope] = useState('doc');
 	const [query, setQuery] = useState('');
+	const [exportState, setExportState] = useState({ status: 'idle', filePath: '', fileName: '' });
 	const docEntries = props.entries || [];
 	const allEntries = props.allEntries || docEntries;
 	const activeEntries = scope === 'all' ? allEntries : docEntries;
+
+	useEffect(() => {
+		let resetTimer = null;
+		let handleResult = (event) => {
+			let detail = event.detail || {};
+			clearTimeout(resetTimer);
+			if (detail.ok) {
+				setExportState({
+					status: 'done',
+					filePath: detail.filePath || '',
+					fileName: detail.fileName || '',
+				});
+				resetTimer = setTimeout(() => {
+					setExportState({ status: 'idle', filePath: '', fileName: '' });
+				}, 4000);
+			}
+			else {
+				setExportState({ status: 'idle', filePath: '', fileName: '' });
+			}
+		};
+		window.addEventListener('zotero-mind-vocab-export-pdf-result', handleResult);
+		return () => {
+			clearTimeout(resetTimer);
+			window.removeEventListener('zotero-mind-vocab-export-pdf-result', handleResult);
+		};
+	}, []);
+
+	function handleExportPdf() {
+		if (exportState.status === 'done' && exportState.filePath) {
+			window.dispatchEvent(new CustomEvent('zotero-mind-vocab-export-pdf', {
+				detail: { revealPath: exportState.filePath },
+			}));
+			return;
+		}
+		if (exportState.status === 'exporting' || activeEntries.length === 0) return;
+		setExportState({ status: 'exporting', filePath: '', fileName: '' });
+		window.dispatchEvent(new CustomEvent('zotero-mind-vocab-export-pdf', {
+			detail: { scope },
+		}));
+	}
 
 	const filteredEntries = useMemo(() => {
 		let q = query.trim().toLowerCase();
@@ -217,6 +258,40 @@ function VocabSidebar(props) {
 					</div>
 				</div>
 				<div className="end">
+					{totalCount > 0 && (
+						<button
+							type="button"
+							tabIndex={-1}
+							className={cx('vocab-export-pdf-btn', {
+								'is-done': exportState.status === 'done',
+								'is-exporting': exportState.status === 'exporting',
+							})}
+							title={exportState.status === 'done'
+								? `已下载至 Downloads/${exportState.fileName}（点击在访达中显示）`
+								: (scope === 'all'
+									? '一键下载全部句子 PDF（纯英文大行距打印版）'
+									: '一键下载本文档全部句子 PDF（纯英文大行距打印版）')}
+							onClick={handleExportPdf}
+						>
+							{exportState.status === 'done' ? (
+								<>
+									<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+										<path d="M3.5 8.5l3 3 6-6.5"/>
+									</svg>
+									<span>已下载</span>
+								</>
+							) : (
+								<>
+									<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+										<path d="M8 2.5v7.5"/>
+										<path d="M5 7.5L8 10.5l3-3"/>
+										<path d="M3 12.8h10"/>
+									</svg>
+									<span>导出 PDF</span>
+								</>
+							)}
+						</button>
+					)}
 					{query.trim() && (
 						<button
 							type="button"

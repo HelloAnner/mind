@@ -344,6 +344,9 @@ class ReaderInstance {
 		if (this._vocabOpenDocHandler) {
 			this._iframeWindow.removeEventListener('zotero-mind-vocab-open-doc', this._vocabOpenDocHandler);
 		}
+		if (this._vocabExportPdfHandler) {
+			this._iframeWindow.removeEventListener('zotero-mind-vocab-export-pdf', this._vocabExportPdfHandler);
+		}
 		if (this._vocabUnsubscribe) {
 			try { this._vocabUnsubscribe(); } catch {}
 			this._vocabUnsubscribe = null;
@@ -408,7 +411,16 @@ class ReaderInstance {
 				? detail.sentence
 				: (typeof detail.word === 'string' ? detail.word : '');
 			let lookupFn = Zotero.TranslateVocab?.lookupSentence || Zotero.TranslateVocab?.lookupWord;
-			if (!sentence || !lookupFn || !this._item?.key) {
+			if (!sentence || !this._item?.key) {
+				return;
+			}
+			if (!lookupFn) {
+				if (this._iframeWindow && !this._isUninitialized) {
+					try {
+						let resDetail = Components.utils.cloneInto({ requestId, entry: null }, this._iframeWindow);
+						this._iframeWindow.dispatchEvent(new this._iframeWindow.CustomEvent('zotero-mind-vocab-lookup-result', { detail: resDetail }));
+					} catch {}
+				}
 				return;
 			}
 			try {
@@ -488,11 +500,42 @@ class ReaderInstance {
 				Zotero.logError(e);
 			}
 		};
+		this._vocabExportPdfHandler = async (event) => {
+			let detail = event.detail?.wrappedJSObject || event.detail || {};
+			if (detail.revealPath && Zotero.TranslateVocab?.revealExportedFile) {
+				Zotero.TranslateVocab.revealExportedFile(String(detail.revealPath));
+				return;
+			}
+			let scope = detail.scope === 'all' ? 'all' : 'doc';
+			let result = { ok: false, count: 0, error: '导出模块未就绪' };
+			if (Zotero.TranslateVocab?.exportDocSentencesPdf && this._item?.key) {
+				try {
+					result = await Zotero.TranslateVocab.exportDocSentencesPdf(
+						this._item.key,
+						this._title || '',
+						scope
+					);
+				}
+				catch (e) {
+					Zotero.logError(e);
+					result = { ok: false, count: 0, error: String(e) };
+				}
+			}
+			if (!this._iframeWindow || this._isUninitialized) return;
+			try {
+				let resDetail = Components.utils.cloneInto(result, this._iframeWindow);
+				this._iframeWindow.dispatchEvent(
+					new this._iframeWindow.CustomEvent('zotero-mind-vocab-export-pdf-result', { detail: resDetail })
+				);
+			}
+			catch {}
+		};
 		this._iframeWindow.addEventListener('zotero-mind-vocab-load', this._vocabLoadHandler);
 		this._iframeWindow.addEventListener('zotero-mind-vocab-lookup', this._vocabLookupHandler);
 		this._iframeWindow.addEventListener('zotero-mind-vocab-delete', this._vocabDeleteHandler);
 		this._iframeWindow.addEventListener('zotero-mind-vocab-delete-example', this._vocabDeleteExampleHandler);
 		this._iframeWindow.addEventListener('zotero-mind-vocab-open-doc', this._vocabOpenDocHandler);
+		this._iframeWindow.addEventListener('zotero-mind-vocab-export-pdf', this._vocabExportPdfHandler);
 
 		if (this._workspaceShortcutHandler) {
 			this._iframeWindow.removeEventListener('zotero-workspace-shortcut', this._workspaceShortcutHandler);
@@ -1179,6 +1222,13 @@ class ReaderInstance {
 			}
 			catch {}
 			this._vocabOpenDocHandler = null;
+		}
+		if (this._vocabExportPdfHandler && this._iframeWindow) {
+			try {
+				this._iframeWindow.removeEventListener('zotero-mind-vocab-export-pdf', this._vocabExportPdfHandler);
+			}
+			catch {}
+			this._vocabExportPdfHandler = null;
 		}
 		if (this._vocabUnsubscribe) {
 			try {

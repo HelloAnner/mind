@@ -211,7 +211,67 @@
 		.end {
 			display: flex;
 			align-items: center;
+			gap: 5px;
 			min-width: 0;
+		}
+
+		.vocab-export-pdf-btn {
+			display: inline-flex;
+			align-items: center;
+			gap: 4px;
+			height: 24px;
+			padding: 0 8px;
+			border-radius: 6px;
+			border: 1px solid rgba(15, 23, 42, 0.1);
+			background: #ffffff;
+			color: var(--fill-primary);
+			font-size: 11.2px;
+			font-weight: 500;
+			line-height: 1;
+			white-space: nowrap;
+			cursor: pointer;
+			transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+
+			svg {
+				width: 12.5px;
+				height: 12.5px;
+				flex-shrink: 0;
+				opacity: 0.8;
+			}
+
+			&:hover {
+				background: rgba(37, 99, 235, 0.08);
+				border-color: rgba(37, 99, 235, 0.3);
+				color: #2563eb;
+			}
+
+			&.is-done {
+				background: rgba(22, 163, 74, 0.1);
+				border-color: rgba(22, 163, 74, 0.3);
+				color: #15803d;
+			}
+
+			&.is-exporting {
+				opacity: 0.65;
+				cursor: wait;
+			}
+
+			@media (prefers-color-scheme: dark) {
+				background: #23262d;
+				border-color: rgba(255, 255, 255, 0.12);
+
+				&:hover {
+					background: rgba(96, 165, 250, 0.14);
+					border-color: rgba(96, 165, 250, 0.36);
+					color: #60a5fa;
+				}
+
+				&.is-done {
+					background: rgba(34, 197, 94, 0.16);
+					border-color: rgba(34, 197, 94, 0.35);
+					color: #4ade80;
+				}
+			}
 		}
 
 		.vocab-sidebar-title {
