@@ -3067,27 +3067,19 @@ class PDFView {
 		let byPage = new Map();
 		if (Array.isArray(entries)) {
 			for (let entry of entries) {
-				if (!entry) continue;
-				let occurrences = Array.isArray(entry.occurrences) && entry.occurrences.length
-					? entry.occurrences
-					: (Array.isArray(entry.rects) && entry.rects.length
-						? [{ pageIndex: entry.pageIndex, rects: entry.rects }]
-						: []);
-				for (let occ of occurrences) {
-					if (!occ || typeof occ.pageIndex !== 'number' || !Array.isArray(occ.rects) || !occ.rects.length) {
-						continue;
-					}
-					let list = byPage.get(occ.pageIndex);
-					if (!list) {
-						list = [];
-						byPage.set(occ.pageIndex, list);
-					}
-					list.push({
-						id: entry.id,
-						word: entry.word,
-						rects: occ.rects,
-					});
+				if (!entry || typeof entry.pageIndex !== 'number' || !Array.isArray(entry.rects) || !entry.rects.length) {
+					continue;
 				}
+				let list = byPage.get(entry.pageIndex);
+				if (!list) {
+					list = [];
+					byPage.set(entry.pageIndex, list);
+				}
+				list.push({
+					id: entry.id,
+					sentence: entry.sentence || '',
+					rects: entry.rects,
+				});
 			}
 		}
 		this._vocabByPage = byPage;

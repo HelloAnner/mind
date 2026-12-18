@@ -38,7 +38,7 @@ function useVocabTTSStatus(sourceId) {
 	return status;
 }
 
-function VocabTTSButton({ sourceId, text, category, title, size = 'normal' }) {
+function VocabTTSButton({ sourceId, text, title, size = 'normal' }) {
 	const ttsStatus = useVocabTTSStatus(sourceId);
 	const isPlaying = ttsStatus === 'playing';
 	const isLoading = ttsStatus === 'loading';
@@ -48,7 +48,7 @@ function VocabTTSButton({ sourceId, text, category, title, size = 'normal' }) {
 		event.preventDefault();
 		if (!text) return;
 		window.dispatchEvent(new CustomEvent('zotero-mind-tts-toggle', {
-			detail: { id: sourceId, text, category },
+			detail: { id: sourceId, text, category: 'sentence' },
 		}));
 	}
 
@@ -91,32 +91,6 @@ function VocabTTSButton({ sourceId, text, category, title, size = 'normal' }) {
 	);
 }
 
-function escapeRegExp(str) {
-	return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function HighlightedSentence({ sentence, word }) {
-	if (!sentence) return null;
-	if (!word) return sentence;
-	let regex;
-	try {
-		regex = new RegExp(`(\\b${escapeRegExp(word)}\\b)`, 'gi');
-	}
-	catch {
-		return sentence;
-	}
-	let parts = sentence.split(regex);
-	if (parts.length <= 1) {
-		return sentence;
-	}
-	let lowerWord = word.toLowerCase();
-	return parts.map((part, idx) => (
-		part.toLowerCase() === lowerWord
-			? <mark key={idx} className="vocab-word-highlight">{part}</mark>
-			: <React.Fragment key={idx}>{part}</React.Fragment>
-	));
-}
-
 function formatDocTitle(title, isCurrentDoc) {
 	if (isCurrentDoc) return '本文';
 	let clean = String(title || '').trim();
@@ -124,28 +98,9 @@ function formatDocTitle(title, isCurrentDoc) {
 	return clean.length > 24 ? `${clean.slice(0, 23)}…` : clean;
 }
 
-function VocabCard({ entry, scope, currentDocKey, onLocateEntry, onDeleteEntry, onDeleteExample }) {
-	const [expanded, setExpanded] = useState(false);
-
-	let examples = Array.isArray(entry.examples) && entry.examples.length
-		? entry.examples
-		: (entry.sentence
-			? [{
-				id: `fallback:${entry.id}`,
-				docKey: entry.docKey || currentDocKey,
-				docTitle: entry.docTitle || '',
-				pageIndex: entry.pageIndex,
-				pageLabel: entry.pageLabel || String((entry.pageIndex ?? 0) + 1),
-				rects: entry.rects || [],
-				sentence: entry.sentence,
-				isCurrentDoc: !entry.docKey || entry.docKey === currentDocKey,
-			}]
-			: []);
-
-	let visibleExamples = expanded ? examples : examples.slice(0, 3);
-	let hiddenCount = examples.length - visibleExamples.length;
+function SentenceCard({ entry, scope, currentDocKey, onLocateEntry, onDeleteEntry }) {
 	let pageDisplay = entry.pageLabel || String((entry.pageIndex ?? 0) + 1);
-	let showExampleSource = scope === 'all' || examples.length > 1 || examples.some(ex => !ex.isCurrentDoc);
+	let isCurrentDoc = !entry.docKey || entry.docKey === currentDocKey;
 
 	function handleDelete(event) {
 		event.stopPropagation();
@@ -153,12 +108,11 @@ function VocabCard({ entry, scope, currentDocKey, onLocateEntry, onDeleteEntry, 
 		onDeleteEntry?.(entry.id, scope);
 	}
 
-	function handleExampleClick(event, ex) {
-		event.stopPropagation();
+	function handleLocate() {
 		onLocateEntry?.({
-			docKey: ex.docKey,
-			pageIndex: ex.pageIndex,
-			rects: ex.rects,
+			docKey: entry.docKey,
+			pageIndex: entry.pageIndex,
+			rects: entry.rects,
 		});
 	}
 
@@ -167,43 +121,42 @@ function VocabCard({ entry, scope, currentDocKey, onLocateEntry, onDeleteEntry, 
 			className="vocab-card"
 			role="button"
 			tabIndex={0}
-			onClick={() => onLocateEntry?.(entry)}
+			title={isCurrentDoc ? `点击定位本文第 ${pageDisplay} 页` : `点击打开《${entry.docTitle || '来源文档'}》第 ${pageDisplay} 页`}
+			onClick={handleLocate}
 			onKeyDown={(e) => {
 				if (e.key === 'Enter' || e.key === ' ') {
 					e.preventDefault();
-					onLocateEntry?.(entry);
+					handleLocate();
 				}
 			}}
 		>
 			<div className="vocab-card-header">
-				<div className="vocab-word-group">
-					<span className="vocab-word">{entry.word}</span>
-					{entry.phonetic && (
-						<span className="vocab-phonetic">{entry.phonetic}</span>
-					)}
+				<div className="vocab-sentence-meta-left">
 					<VocabTTSButton
-						sourceId={`vocab-word:${entry.id}`}
-						text={entry.word}
-						category="word"
-						title="朗读单词"
+						sourceId={`vocab-sent:${entry.id}`}
+						text={entry.sentence}
+						title="朗读整句"
 						size="small"
 					/>
-				</div>
-				<div className="vocab-card-meta">
+					{scope === 'all' ? (
+						<span className={cx('vocab-source-chip', { 'is-current': isCurrentDoc })}>
+							{formatDocTitle(entry.docTitle, isCurrentDoc)}
+						</span>
+					) : null}
+					<span className="vocab-page-badge" title="点击定位原文">P.{pageDisplay}</span>
 					{entry.docCount > 1 && (
-						<span className="vocab-doc-count-badge" title={`已在 ${entry.docCount} 篇文档中出现`}>
+						<span className="vocab-doc-count-badge" title={`已在 ${entry.docCount} 篇文档中收藏`}>
 							{entry.docCount}篇
 						</span>
 					)}
-					{scope === 'doc' && (
-						<span className="vocab-page-badge" title="点击定位原文">P.{pageDisplay}</span>
-					)}
+				</div>
+				<div className="vocab-card-meta">
 					<button
 						type="button"
 						tabIndex={-1}
 						className="vocab-delete-btn"
 						title={scope === 'all'
-							? '彻底删除该词及关联例句与语音文件'
+							? '彻底删除该句及关联语音文件'
 							: '从当前文档移除（若无其他文档引用将同步清理语音文件）'}
 						onMouseDown={e => e.stopPropagation()}
 						onClick={handleDelete}
@@ -215,102 +168,13 @@ function VocabCard({ entry, scope, currentDocKey, onLocateEntry, onDeleteEntry, 
 				</div>
 			</div>
 
-			<div className={cx('vocab-translation', { 'is-pending': !entry.translation })}>
-				{entry.translation || '正在获取释义…'}
+			<div className="vocab-card-sentence">
+				{entry.sentence}
 			</div>
 
-			{visibleExamples.length > 0 && (
-				<div className="vocab-examples-list">
-					{visibleExamples.map((ex) => {
-						let isCurrent = ex.isCurrentDoc ?? (!ex.docKey || ex.docKey === currentDocKey);
-						let exPage = ex.pageLabel || String((ex.pageIndex ?? 0) + 1);
-						return (
-							<div
-								key={ex.id}
-								className={cx('vocab-sentence-box', { 'is-other-doc': !isCurrent })}
-								title={isCurrent ? `点击定位本文第 ${exPage} 页` : `点击打开《${ex.docTitle || '来源文档'}》第 ${exPage} 页`}
-								onClick={e => handleExampleClick(e, ex)}
-							>
-								<div className="vocab-sentence-body">
-									{showExampleSource && (
-										<div className="vocab-example-source">
-											<span className={cx('vocab-source-title', { 'is-current': isCurrent })}>
-												{formatDocTitle(ex.docTitle, isCurrent)}
-											</span>
-											<span className="vocab-source-page">P.{exPage}</span>
-										</div>
-									)}
-									<div className="vocab-sentence-text">
-										<HighlightedSentence sentence={ex.sentence} word={entry.word}/>
-									</div>
-									<div
-										className={cx('vocab-sentence-translation', {
-											'is-pending': !ex.sentenceTranslation
-										})}
-									>
-										{ex.sentenceTranslation || '正在翻译例句…'}
-									</div>
-								</div>
-								<div className="vocab-example-actions">
-									<VocabTTSButton
-										sourceId={`vocab-sent:${ex.id}`}
-										text={ex.sentence}
-										category="sentence"
-										title="朗读例句"
-										size="small"
-									/>
-									{examples.length > 1 && onDeleteExample && (
-										<button
-											type="button"
-											tabIndex={-1}
-											className="vocab-example-delete-btn"
-											title="删除此条例句及关联例句语音"
-											onMouseDown={e => e.stopPropagation()}
-											onClick={(e) => {
-												e.stopPropagation();
-												e.preventDefault();
-												onDeleteExample(entry.id, ex.id);
-											}}
-										>
-											<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-												<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>
-											</svg>
-										</button>
-									)}
-								</div>
-							</div>
-						);
-					})}
-					{hiddenCount > 0 && (
-						<button
-							type="button"
-							tabIndex={-1}
-							className="vocab-more-examples-btn"
-							onMouseDown={e => e.stopPropagation()}
-							onClick={(e) => {
-								e.stopPropagation();
-								setExpanded(true);
-							}}
-						>
-							展开其余 {hiddenCount} 条跨文档例句
-						</button>
-					)}
-					{expanded && examples.length > 3 && (
-						<button
-							type="button"
-							tabIndex={-1}
-							className="vocab-more-examples-btn"
-							onMouseDown={e => e.stopPropagation()}
-							onClick={(e) => {
-								e.stopPropagation();
-								setExpanded(false);
-							}}
-						>
-							收起例句
-						</button>
-					)}
-				</div>
-			)}
+			<div className={cx('vocab-card-translation', { 'is-pending': !entry.translation })}>
+				{entry.translation || '正在翻译…'}
+			</div>
 		</div>
 	);
 }
@@ -326,16 +190,9 @@ function VocabSidebar(props) {
 		let q = query.trim().toLowerCase();
 		if (!q) return activeEntries;
 		return activeEntries.filter((entry) => {
-			if (entry.word && entry.word.toLowerCase().includes(q)) return true;
-			if (entry.translation && entry.translation.toLowerCase().includes(q)) return true;
 			if (entry.sentence && entry.sentence.toLowerCase().includes(q)) return true;
-			if (Array.isArray(entry.examples)) {
-				return entry.examples.some((ex) => (
-					(ex.sentence && ex.sentence.toLowerCase().includes(q))
-					|| (ex.sentenceTranslation && ex.sentenceTranslation.toLowerCase().includes(q))
-					|| (ex.docTitle && ex.docTitle.toLowerCase().includes(q))
-				));
-			}
+			if (entry.translation && entry.translation.toLowerCase().includes(q)) return true;
+			if (entry.docTitle && entry.docTitle.toLowerCase().includes(q)) return true;
 			return false;
 		});
 	}, [activeEntries, query]);
@@ -349,7 +206,7 @@ function VocabSidebar(props) {
 				<div className="start" data-tabstop={1}>
 					<div className="vocab-sidebar-title">
 						<IconVocab20/>
-						<span>词汇表</span>
+						<span>句子本</span>
 						{totalCount > 0 && (
 							<span className="vocab-count-badge">
 								{query.trim() && visibleCount !== totalCount
@@ -402,7 +259,7 @@ function VocabSidebar(props) {
 						type="text"
 						className="vocab-search-input"
 						value={query}
-						placeholder="筛选单词、中文、例句或来源文档…"
+						placeholder="筛选英文句子、中文翻译或来源文档…"
 						onChange={e => setQuery(e.target.value)}
 					/>
 				</div>
@@ -415,25 +272,24 @@ function VocabSidebar(props) {
 							<div className="vocab-empty-state">
 								<div className="vocab-empty-title">
 									{totalCount === 0
-										? (scope === 'doc' ? '本文档暂无收录词汇' : '词汇库暂无收录词汇')
-										: '未找到匹配词汇'}
+										? (scope === 'doc' ? '本文档暂无收录句子' : '句子库暂无收录内容')
+										: '未找到匹配句子'}
 								</div>
 								<div className="vocab-empty-hint">
 									{totalCount === 0
-										? '按住 ⌘ Command + 单击 PDF 中的英文单词即可翻译朗读（高亮/批注框内同样生效），不同文章的同词例句会自动累加汇总到这里'
+										? '按住 ⌘ Command + 单击 PDF 中的任意文字，自动识别整句、朗读、翻译并收录到这里（高亮/批注框内同样生效）'
 										: '尝试更换关键词筛选'}
 								</div>
 							</div>
 						) : (
 							filteredEntries.map(entry => (
-								<VocabCard
+								<SentenceCard
 									key={entry.id}
 									entry={entry}
 									scope={scope}
 									currentDocKey={props.currentDocKey}
 									onLocateEntry={props.onLocateEntry}
 									onDeleteEntry={props.onDeleteEntry}
-									onDeleteExample={props.onDeleteExample}
 								/>
 							))
 						)}

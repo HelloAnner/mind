@@ -8,63 +8,73 @@
 	50% { transform: scaleY(1); }
 }
 
-// Floating single-click English word translation popover
+// Floating Cmd+Click full-sentence translation popover
 .view-popup.word-lookup-popup {
 	padding: 0;
-	border-radius: 9px;
-	max-width: 340px;
-	min-width: 72px;
-	background: rgba(255, 255, 255, 0.96);
-	backdrop-filter: blur(14px);
-	-webkit-backdrop-filter: blur(14px);
+	border-radius: 10px;
+	max-width: 460px;
+	min-width: 180px;
+	background: rgba(255, 255, 255, 0.97);
+	backdrop-filter: blur(16px);
+	-webkit-backdrop-filter: blur(16px);
 	border: 1px solid rgba(15, 23, 42, 0.1);
-	box-shadow: 0 8px 24px -6px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.06);
+	box-shadow: 0 10px 28px -6px rgba(15, 23, 42, 0.18), 0 2px 6px rgba(15, 23, 42, 0.06);
 	font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
 
 	@media (prefers-color-scheme: dark) {
-		background: rgba(31, 33, 38, 0.96);
+		background: rgba(31, 33, 38, 0.97);
 		border-color: rgba(255, 255, 255, 0.12);
-		box-shadow: 0 10px 28px -6px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.35);
+		box-shadow: 0 12px 32px -6px rgba(0, 0, 0, 0.58), 0 2px 6px rgba(0, 0, 0, 0.35);
 	}
 
 	.word-lookup-inner {
 		display: flex;
-		align-items: center;
-		gap: 8px;
-		padding: 6px 8px 6px 11px;
+		flex-direction: column;
+		gap: 6px;
+		padding: 9px 11px 10px 12px;
 		user-select: text;
 	}
 
-	.word-lookup-main {
+	.word-lookup-sentence-row {
 		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		min-width: 0;
+		align-items: flex-start;
+		gap: 8px;
 	}
 
-	.word-lookup-phonetic {
-		font-family: ui-monospace, "SF Mono", Menlo, monospace;
-		font-size: 10.5px;
-		line-height: 1.25;
-		color: var(--fill-secondary);
-		opacity: 0.78;
+	.word-lookup-sentence {
+		flex: 1;
+		min-width: 0;
+		font-size: 12.6px;
+		font-weight: 500;
+		line-height: 1.5;
+		color: var(--fill-primary);
+		word-break: break-word;
 	}
 
 	.word-lookup-meaning {
+		padding-top: 6px;
+		border-top: 1px dashed rgba(15, 23, 42, 0.1);
 		font-size: 13px;
-		font-weight: 500;
-		line-height: 1.4;
+		font-weight: 450;
+		line-height: 1.52;
 		color: var(--fill-primary);
+		opacity: 0.88;
 		word-break: break-word;
+
+		@media (prefers-color-scheme: dark) {
+			border-top-color: rgba(255, 255, 255, 0.12);
+		}
 
 		&.is-loading {
 			color: var(--fill-secondary);
 			font-weight: 400;
+			opacity: 0.7;
 		}
 	}
 
 	.word-lookup-tts-btn {
 		flex-shrink: 0;
+		margin-top: -2px;
 	}
 }
 
@@ -449,6 +459,64 @@
 			align-items: center;
 			justify-content: space-between;
 			gap: 6px;
+			margin-bottom: 5px;
+		}
+
+		.vocab-sentence-meta-left {
+			display: flex;
+			align-items: center;
+			gap: 5px;
+			min-width: 0;
+			flex: 1;
+		}
+
+		.vocab-source-chip {
+			font-size: 11px;
+			line-height: 1.25;
+			color: var(--fill-secondary);
+			opacity: 0.85;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+			max-width: 150px;
+
+			&.is-current {
+				color: #2563eb;
+				font-weight: 550;
+
+				@media (prefers-color-scheme: dark) {
+					color: #60a5fa;
+				}
+			}
+		}
+
+		.vocab-card-sentence {
+			font-size: 12.8px;
+			font-weight: 500;
+			line-height: 1.56;
+			color: var(--fill-primary);
+			word-break: break-word;
+			user-select: text;
+		}
+
+		.vocab-card-translation {
+			margin-top: 6px;
+			padding-top: 6px;
+			border-top: 1px dashed rgba(15, 23, 42, 0.08);
+			font-size: 12.2px;
+			line-height: 1.55;
+			color: var(--fill-secondary);
+			opacity: 0.92;
+			word-break: break-word;
+			user-select: text;
+
+			@media (prefers-color-scheme: dark) {
+				border-top-color: rgba(255, 255, 255, 0.09);
+			}
+
+			&.is-pending {
+				opacity: 0.56;
+			}
 		}
 
 		.vocab-word-group {

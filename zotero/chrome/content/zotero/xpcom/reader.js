@@ -404,20 +404,22 @@ class ReaderInstance {
 			ensureVocabSubscribed();
 			let detail = event.detail?.wrappedJSObject || event.detail || {};
 			let requestId = detail.requestId || null;
-			let word = typeof detail.word === 'string' ? detail.word : '';
-			if (!word || !Zotero.TranslateVocab?.lookupWord || !this._item?.key) {
+			let sentence = typeof detail.sentence === 'string' && detail.sentence.trim()
+				? detail.sentence
+				: (typeof detail.word === 'string' ? detail.word : '');
+			let lookupFn = Zotero.TranslateVocab?.lookupSentence || Zotero.TranslateVocab?.lookupWord;
+			if (!sentence || !lookupFn || !this._item?.key) {
 				return;
 			}
 			try {
 				let rawRects = Array.isArray(detail.rects)
 					? Array.from(detail.rects, r => Array.from(r, Number))
 					: [];
-				let entry = await Zotero.TranslateVocab.lookupWord({
+				let entry = await lookupFn({
 					docKey: this._item.key,
 					docTitle: this._title || '',
 					itemId: this._item.id,
-					word,
-					sentence: typeof detail.sentence === 'string' ? detail.sentence : '',
+					sentence,
 					pageIndex: Number.isInteger(detail.pageIndex) ? detail.pageIndex : 0,
 					pageLabel: typeof detail.pageLabel === 'string' ? detail.pageLabel : '',
 					rects: rawRects,

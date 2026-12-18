@@ -307,7 +307,7 @@ function Toolbar(props) {
 					<button
 						id="vocabSidebarToggle"
 						className={cx('toolbar-button vocab-sidebar-toggle', { active: props.vocabSidebarOpen })}
-						title="词汇表"
+						title="句子本"
 						tabIndex={-1}
 						aria-pressed={props.vocabSidebarOpen}
 						onClick={() => props.onToggleVocabSidebar(!props.vocabSidebarOpen)}

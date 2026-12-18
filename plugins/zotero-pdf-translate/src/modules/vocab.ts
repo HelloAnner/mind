@@ -12,115 +12,91 @@ import {
   speakText,
 } from "./tts";
 
-export interface VocabOccurrence {
-  pageIndex: number;
-  pageLabel: string;
-  rects: number[][];
-  sentence: string;
-}
-
-export interface VocabExample {
+export interface SentenceDocOccurrence {
   id: string;
   docKey: string;
   docTitle: string;
   pageIndex: number;
   pageLabel: string;
   rects: number[][];
-  sentence: string;
-  sentenceTranslation?: string;
-  sentenceAudio?: string;
   createdAt: number;
   isCurrentDoc?: boolean;
 }
 
 /**
- * Canonical global vocabulary record stored once in ~/Zotero/mind-vocab/words.json.
- * Accumulates examples across all documents while referencing a single canonical word MP3.
+ * Canonical global sentence record stored once in ~/Zotero/mind-vocab/sentences.json.
+ * Reuses a single permanent neural TTS MP3 & Chinese translation across all documents.
  */
-export interface GlobalVocabWord {
+export interface GlobalSentenceEntry {
   id: string;
-  word: string;
-  phonetic?: string;
+  sentence: string;
   translation: string;
-  wordAudio?: string;
+  sentenceAudio?: string;
   voiceId?: string;
   docKeys: string[];
-  examples: VocabExample[];
+  occurrences: SentenceDocOccurrence[];
   lookupCount: number;
   createdAt: number;
   updatedAt: number;
 }
 
-interface GlobalWordsFile {
-  version: 2;
+interface GlobalSentencesFile {
+  version: 3;
   updatedAt: number;
-  words: Record<string, GlobalVocabWord>;
+  sentences: Record<string, GlobalSentenceEntry>;
 }
 
 /**
- * Per-document position & occurrence ledger stored in ~/Zotero/mind-vocab/docs/<docKey>.json.
+ * Per-document sentence position ledger stored in ~/Zotero/mind-vocab/sentence-docs/<docKey>.json.
  */
-export interface VocabDocWordRef {
+export interface SentenceDocRef {
   id: string;
-  word: string;
+  sentence: string;
   pageIndex: number;
   pageLabel: string;
   rects: number[][];
-  occurrences: VocabOccurrence[];
   lookupCount: number;
   createdAt: number;
   updatedAt: number;
-  // Legacy v1 inline fields (migrated automatically into words.json on load)
-  phonetic?: string;
-  translation?: string;
-  sentence?: string;
-  wordAudio?: string;
-  sentenceAudio?: string;
-  voiceId?: string;
 }
 
-interface VocabDocFile {
-  version: 2;
+interface SentenceDocFile {
+  version: 3;
   docKey: string;
   title: string;
   updatedAt: number;
-  entries: VocabDocWordRef[];
+  entries: SentenceDocRef[];
 }
 
-interface VocabIndexDocMeta {
+interface SentenceIndexDocMeta {
   docKey: string;
   title: string;
   count: number;
   updatedAt: number;
 }
 
-interface VocabIndexFile {
-  version: 2;
+interface SentenceIndexFile {
+  version: 3;
   updatedAt: number;
-  totalUniqueWords: number;
-  docs: Record<string, VocabIndexDocMeta>;
+  totalUniqueSentences: number;
+  docs: Record<string, SentenceIndexDocMeta>;
 }
 
 /**
- * Hydrated view model consumed by the Reader sidebar & PDF underline layer.
- * Combines per-doc positions with the global word index and ALL cross-document examples.
+ * Hydrated sentence entry sent to the Reader UI (sidebar, popup, PDF underlines).
  */
-export interface VocabEntry {
+export interface SentenceEntry {
   id: string;
-  word: string;
-  phonetic?: string;
-  translation: string;
   sentence: string;
+  translation: string;
   pageIndex: number;
   pageLabel: string;
   rects: number[][];
-  occurrences: VocabOccurrence[];
-  examples: VocabExample[];
   docKey: string;
   docTitle: string;
   docKeys: string[];
   docCount: number;
-  wordAudio?: string;
+  occurrences: SentenceDocOccurrence[];
   sentenceAudio?: string;
   voiceId?: string;
   lookupCount: number;
@@ -131,8 +107,8 @@ export interface VocabEntry {
 
 export interface VocabSnapshot {
   docKey: string;
-  entries: VocabEntry[];
-  allEntries: VocabEntry[];
+  entries: SentenceEntry[];
+  allEntries: SentenceEntry[];
   stats: {
     docWordCount: number;
     totalUniqueWords: number;
@@ -140,12 +116,12 @@ export interface VocabSnapshot {
   };
 }
 
-export interface LookupWordParams {
+export interface LookupSentenceParams {
   docKey: string;
   docTitle?: string;
   itemId?: number;
-  word: string;
   sentence?: string;
+  word?: string;
   pageIndex: number;
   pageLabel?: string;
   rects: number[][];
@@ -154,38 +130,38 @@ export interface LookupWordParams {
 
 type VocabListener = (snapshot: VocabSnapshot) => void;
 
-const docCache = new Map<string, VocabDocFile>();
-const docLoadPromises = new Map<string, Promise<VocabDocFile>>();
+const docCache = new Map<string, SentenceDocFile>();
+const docLoadPromises = new Map<string, Promise<SentenceDocFile>>();
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const dirtyDocs = new Set<string>();
 const subscribers = new Map<string, Set<VocabListener>>();
 
-const inFlightTranslations = new Map<
-  string,
-  Promise<{ translation: string; phonetic?: string }>
->();
 const inFlightSentenceTranslations = new Map<string, Promise<string>>();
+const backfillAttemptedSentences = new Set<string>();
+const sentenceBackfillQueue: string[] = [];
+let sentenceBackfillActive = 0;
+const MAX_SENTENCE_BACKFILL_CONCURRENCY = 2;
 
-let globalWordsCache: GlobalWordsFile | null = null;
-let globalWordsLoadPromise: Promise<GlobalWordsFile> | null = null;
-let globalWordsSaveTimer: ReturnType<typeof setTimeout> | null = null;
-let globalWordsDirty = false;
+let globalSentencesCache: GlobalSentencesFile | null = null;
+let globalSentencesLoadPromise: Promise<GlobalSentencesFile> | null = null;
+let globalSentencesSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let globalSentencesDirty = false;
 
-let indexCache: VocabIndexFile | null = null;
+let indexCache: SentenceIndexFile | null = null;
 let indexSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let indexDirty = false;
 let dirsEnsured = false;
 
 function getDocsDir(): string {
-  return PathUtils.join(getVocabRootDir(), "docs");
+  return PathUtils.join(getVocabRootDir(), "sentence-docs");
 }
 
 function getIndexPath(): string {
-  return PathUtils.join(getVocabRootDir(), "index.json");
+  return PathUtils.join(getVocabRootDir(), "sentence-index.json");
 }
 
-function getWordsIndexPath(): string {
-  return PathUtils.join(getVocabRootDir(), "words.json");
+function getSentencesIndexPath(): string {
+  return PathUtils.join(getVocabRootDir(), "sentences.json");
 }
 
 function sanitizeDocKey(docKey: string): string {
@@ -196,7 +172,7 @@ function getDocFilePath(docKey: string): string {
   return PathUtils.join(getDocsDir(), `${sanitizeDocKey(docKey)}.json`);
 }
 
-function shortHash(input: string): string {
+function fnv1aHex(input: string): string {
   let h1 = 0x811c9dc5;
   let h2 = 0x811c9dc5;
   for (let i = 0; i < input.length; i++) {
@@ -209,24 +185,21 @@ function shortHash(input: string): string {
   return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
 }
 
-function cleanWord(raw: string): string {
-  return normalizeReadableText(raw)
-    .replace(/^[^A-Za-z]+|[^A-Za-z]+$/g, "")
-    .replace(/\u2019/g, "'")
-    .trim();
+export function makeSentenceId(sentence: string): string {
+  const key = canonicalAudioKey(sentence, "sentence");
+  return key ? fnv1aHex(key) : "";
 }
 
-function normalizeWordId(raw: string): string {
-  return cleanWord(raw).toLowerCase();
+function makeOccurrenceId(docKey: string, pageIndex: number, sentenceId: string): string {
+  return `${sanitizeDocKey(docKey)}:${pageIndex}:${sentenceId}`;
 }
 
-function makeExampleId(docKey: string, sentence: string): string {
-  const key = canonicalAudioKey(sentence, "sentence") || sentence.toLowerCase();
-  return shortHash(`${sanitizeDocKey(docKey)}|${key}`);
-}
-
-async function ensureStorageDirs(): Promise<void> {
+async function ensureDirs(): Promise<void> {
   if (dirsEnsured) return;
+  await IOUtils.makeDirectory(getVocabRootDir(), {
+    ignoreExisting: true,
+    createAncestors: true,
+  });
   await IOUtils.makeDirectory(getDocsDir(), {
     ignoreExisting: true,
     createAncestors: true,
@@ -235,39 +208,37 @@ async function ensureStorageDirs(): Promise<void> {
 }
 
 async function writeJsonAtomic(filePath: string, data: unknown): Promise<void> {
-  await ensureStorageDirs();
-  const tmpPath = `${filePath}.tmp.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;
-  const json = JSON.stringify(data, null, 2);
-  await IOUtils.writeUTF8(tmpPath, json);
+  await ensureDirs();
+  const tmpPath = `${filePath}.tmp.${Date.now()}.${Math.floor(Math.random() * 10000)}`;
+  const payload = JSON.stringify(data, null, 2);
+  await IOUtils.writeUTF8(tmpPath, payload);
   await IOUtils.move(tmpPath, filePath);
 }
 
-async function loadIndex(): Promise<VocabIndexFile> {
-  if (indexCache) {
-    return indexCache;
-  }
+async function loadIndex(): Promise<SentenceIndexFile> {
+  if (indexCache) return indexCache;
   try {
-    const path = getIndexPath();
-    if (await IOUtils.exists(path)) {
-      const text = await IOUtils.readUTF8(path);
+    const p = getIndexPath();
+    if (await IOUtils.exists(p)) {
+      const text = await IOUtils.readUTF8(p);
       const parsed = JSON.parse(text);
-      if (parsed && typeof parsed === "object" && parsed.docs) {
+      if (parsed && typeof parsed.docs === "object") {
         indexCache = {
-          version: 2,
+          version: 3,
           updatedAt: parsed.updatedAt || Date.now(),
-          totalUniqueWords: parsed.totalUniqueWords || 0,
+          totalUniqueSentences: parsed.totalUniqueSentences || 0,
           docs: parsed.docs,
         };
         return indexCache;
       }
     }
   } catch (e) {
-    Zotero.debug(`Translate Vocab: failed to read index.json: ${String(e)}`);
+    Zotero.debug(`Translate Sentence: failed to read sentence-index.json: ${String(e)}`);
   }
   indexCache = {
-    version: 2,
+    version: 3,
     updatedAt: Date.now(),
-    totalUniqueWords: 0,
+    totalUniqueSentences: 0,
     docs: {},
   };
   return indexCache;
@@ -289,16 +260,16 @@ async function flushIndexNow(): Promise<void> {
   indexDirty = false;
   try {
     indexCache.updatedAt = Date.now();
-    if (globalWordsCache) {
-      indexCache.totalUniqueWords = Object.keys(globalWordsCache.words).length;
+    if (globalSentencesCache) {
+      indexCache.totalUniqueSentences = Object.keys(globalSentencesCache.sentences).length;
     }
     await writeJsonAtomic(getIndexPath(), indexCache);
   } catch (e) {
-    Zotero.debug(`Translate Vocab: failed to save index.json: ${String(e)}`);
+    Zotero.debug(`Translate Sentence: failed to save sentence-index.json: ${String(e)}`);
   }
 }
 
-async function updateIndexEntry(doc: VocabDocFile): Promise<void> {
+async function updateIndexEntry(doc: SentenceDocFile): Promise<void> {
   const idx = await loadIndex();
   if (doc.entries.length === 0) {
     delete idx.docs[doc.docKey];
@@ -310,284 +281,99 @@ async function updateIndexEntry(doc: VocabDocFile): Promise<void> {
       updatedAt: doc.updatedAt,
     };
   }
-  if (globalWordsCache) {
-    idx.totalUniqueWords = Object.keys(globalWordsCache.words).length;
+  if (globalSentencesCache) {
+    idx.totalUniqueSentences = Object.keys(globalSentencesCache.sentences).length;
   }
   scheduleIndexSave();
 }
 
-function scheduleGlobalWordsSave() {
-  globalWordsDirty = true;
-  if (globalWordsSaveTimer) {
-    clearTimeout(globalWordsSaveTimer);
+function scheduleGlobalSentencesSave() {
+  globalSentencesDirty = true;
+  if (globalSentencesSaveTimer) {
+    clearTimeout(globalSentencesSaveTimer);
   }
-  globalWordsSaveTimer = setTimeout(() => {
-    globalWordsSaveTimer = null;
-    void flushGlobalWordsNow();
+  globalSentencesSaveTimer = setTimeout(() => {
+    globalSentencesSaveTimer = null;
+    void flushGlobalSentencesNow();
   }, 250);
 }
 
-async function flushGlobalWordsNow(): Promise<void> {
-  if (!globalWordsDirty || !globalWordsCache) return;
-  globalWordsDirty = false;
+async function flushGlobalSentencesNow(): Promise<void> {
+  if (globalSentencesSaveTimer) {
+    clearTimeout(globalSentencesSaveTimer);
+    globalSentencesSaveTimer = null;
+  }
+  if (!globalSentencesDirty || !globalSentencesCache) return;
+  globalSentencesDirty = false;
   try {
-    globalWordsCache.updatedAt = Date.now();
-    await writeJsonAtomic(getWordsIndexPath(), globalWordsCache);
+    globalSentencesCache.updatedAt = Date.now();
+    await writeJsonAtomic(getSentencesIndexPath(), globalSentencesCache);
     if (indexCache) {
-      indexCache.totalUniqueWords = Object.keys(globalWordsCache.words).length;
+      indexCache.totalUniqueSentences = Object.keys(globalSentencesCache.sentences).length;
       scheduleIndexSave();
     }
   } catch (e) {
-    Zotero.debug(`Translate Vocab: failed to save words.json: ${String(e)}`);
+    Zotero.debug(`Translate Sentence: failed to save sentences.json: ${String(e)}`);
   }
 }
 
-function upsertGlobalExample(
-  globalWord: GlobalVocabWord,
-  candidate: {
-    docKey: string;
-    docTitle: string;
-    pageIndex: number;
-    pageLabel: string;
-    rects: number[][];
-    sentence: string;
-    sentenceTranslation?: string;
-    sentenceAudio?: string;
-    createdAt?: number;
-  },
-): boolean {
-  const sentence = normalizeReadableText(candidate.sentence || "");
-  if (!sentence) return false;
-  const exId = makeExampleId(candidate.docKey, sentence);
-  const existing = globalWord.examples.find((ex) => ex.id === exId);
-  const sentInfo = getAudioInfo(sentence, { category: "sentence" });
-  const canonicalSentAudio = sentInfo?.relPath || candidate.sentenceAudio;
+async function loadGlobalSentences(): Promise<GlobalSentencesFile> {
+  if (globalSentencesCache) return globalSentencesCache;
+  if (globalSentencesLoadPromise) return globalSentencesLoadPromise;
 
-  if (existing) {
-    let changed = false;
-    if (candidate.docTitle && existing.docTitle !== candidate.docTitle) {
-      existing.docTitle = candidate.docTitle;
-      changed = true;
-    }
-    if (canonicalSentAudio && existing.sentenceAudio !== canonicalSentAudio) {
-      existing.sentenceAudio = canonicalSentAudio;
-      changed = true;
-    }
-    if (candidate.sentenceTranslation && !existing.sentenceTranslation) {
-      existing.sentenceTranslation = candidate.sentenceTranslation;
-      changed = true;
-    }
-    if (candidate.rects?.length && !existing.rects?.length) {
-      existing.rects = candidate.rects.map((r) => [...r]);
-      changed = true;
-    }
-    return changed;
-  }
-
-  globalWord.examples.unshift({
-    id: exId,
-    docKey: sanitizeDocKey(candidate.docKey),
-    docTitle: candidate.docTitle || "",
-    pageIndex: candidate.pageIndex,
-    pageLabel: candidate.pageLabel || String(candidate.pageIndex + 1),
-    rects: (candidate.rects || []).map((r) => [...r]),
-    sentence,
-    sentenceTranslation: candidate.sentenceTranslation || undefined,
-    sentenceAudio: canonicalSentAudio,
-    createdAt: candidate.createdAt || Date.now(),
-  });
-  return true;
-}
-
-function mergeDocRefIntoGlobalWords(
-  store: GlobalWordsFile,
-  docKey: string,
-  docTitle: string,
-  ref: VocabDocWordRef,
-): boolean {
-  const wordId = normalizeWordId(ref.id || ref.word);
-  if (!wordId || wordId.length < 2) return false;
-
-  const cleaned = cleanWord(ref.word || wordId) || wordId;
-  const canonicalWordAudio = getAudioInfo(cleaned, { category: "word" })?.relPath;
-  let gw = store.words[wordId];
-  let changed = false;
-
-  if (!gw) {
-    gw = {
-      id: wordId,
-      word: cleaned,
-      phonetic: ref.phonetic,
-      translation: ref.translation || "",
-      wordAudio: canonicalWordAudio,
-      voiceId: ref.voiceId,
-      docKeys: [docKey],
-      examples: [],
-      lookupCount: ref.lookupCount || 1,
-      createdAt: ref.createdAt || Date.now(),
-      updatedAt: ref.updatedAt || Date.now(),
-    };
-    store.words[wordId] = gw;
-    changed = true;
-  } else {
-    if (!gw.docKeys.includes(docKey)) {
-      gw.docKeys.push(docKey);
-      changed = true;
-    }
-    if (!gw.translation && ref.translation) {
-      gw.translation = ref.translation;
-      changed = true;
-    }
-    if (!gw.phonetic && ref.phonetic) {
-      gw.phonetic = ref.phonetic;
-      changed = true;
-    }
-    if (canonicalWordAudio && gw.wordAudio !== canonicalWordAudio) {
-      gw.wordAudio = canonicalWordAudio;
-      changed = true;
-    }
-  }
-
-  const occs = Array.isArray(ref.occurrences) && ref.occurrences.length
-    ? ref.occurrences
-    : (ref.sentence
-        ? [
-            {
-              pageIndex: ref.pageIndex,
-              pageLabel: ref.pageLabel,
-              rects: ref.rects || [],
-              sentence: ref.sentence,
-            },
-          ]
-        : []);
-
-  for (const occ of occs) {
-    if (occ?.sentence) {
-      if (
-        upsertGlobalExample(gw, {
-          docKey,
-          docTitle,
-          pageIndex: occ.pageIndex,
-          pageLabel: occ.pageLabel,
-          rects: occ.rects || [],
-          sentence: occ.sentence,
-          sentenceAudio: ref.sentenceAudio,
-          createdAt: ref.createdAt,
-        })
-      ) {
-        changed = true;
-      }
-    }
-  }
-
-  return changed;
-}
-
-async function backfillGlobalWordsFromExistingDocs(
-  store: GlobalWordsFile,
-): Promise<boolean> {
-  let changed = false;
-  try {
-    const docsDir = getDocsDir();
-    if (!(await IOUtils.exists(docsDir))) return false;
-    const children = await IOUtils.getChildren(docsDir);
-    for (const childPath of children) {
-      if (!childPath.endsWith(".json")) continue;
-      try {
-        const text = await IOUtils.readUTF8(childPath);
-        const parsed = JSON.parse(text);
-        if (!parsed || !Array.isArray(parsed.entries)) continue;
-        const docKey = sanitizeDocKey(
-          parsed.docKey || PathUtils.filename(childPath).replace(/\.json$/i, ""),
-        );
-        const docTitle = parsed.title || "";
-        for (const entry of parsed.entries as VocabDocWordRef[]) {
-          if (mergeDocRefIntoGlobalWords(store, docKey, docTitle, entry)) {
-            changed = true;
-          }
-        }
-      } catch (_) {}
-    }
-  } catch (_) {}
-  return changed;
-}
-
-async function loadGlobalWords(): Promise<GlobalWordsFile> {
-  if (globalWordsCache) {
-    return globalWordsCache;
-  }
-  if (globalWordsLoadPromise) {
-    return globalWordsLoadPromise;
-  }
-
-  globalWordsLoadPromise = (async (): Promise<GlobalWordsFile> => {
-    const wordsPath = getWordsIndexPath();
-    let store: GlobalWordsFile | null = null;
+  globalSentencesLoadPromise = (async (): Promise<GlobalSentencesFile> => {
+    let store: GlobalSentencesFile | null = null;
     let needsSave = false;
-
     try {
-      if (await IOUtils.exists(wordsPath)) {
-        const text = await IOUtils.readUTF8(wordsPath);
+      const p = getSentencesIndexPath();
+      if (await IOUtils.exists(p)) {
+        const text = await IOUtils.readUTF8(p);
         const parsed = JSON.parse(text);
-        if (parsed && typeof parsed === "object" && parsed.words) {
+        if (parsed && typeof parsed.sentences === "object") {
           store = {
-            version: 2,
+            version: 3,
             updatedAt: parsed.updatedAt || Date.now(),
-            words: parsed.words,
+            sentences: parsed.sentences,
           };
-          // Normalize any legacy per-voice paths in existing words.json to canonical single-copy paths
-          for (const gw of Object.values(store.words)) {
-            if (!gw) continue;
-            if (!Array.isArray(gw.docKeys)) gw.docKeys = [];
-            if (!Array.isArray(gw.examples)) gw.examples = [];
-            const canonicalWordAudio = getAudioInfo(gw.word || gw.id, {
-              category: "word",
+          for (const gs of Object.values(store.sentences)) {
+            if (!gs) continue;
+            if (!Array.isArray(gs.docKeys)) gs.docKeys = [];
+            if (!Array.isArray(gs.occurrences)) gs.occurrences = [];
+            const canonicalAudio = getAudioInfo(gs.sentence, {
+              category: "sentence",
             })?.relPath;
-            if (canonicalWordAudio && gw.wordAudio !== canonicalWordAudio) {
-              gw.wordAudio = canonicalWordAudio;
+            if (canonicalAudio && gs.sentenceAudio !== canonicalAudio) {
+              gs.sentenceAudio = canonicalAudio;
               needsSave = true;
-            }
-            for (const ex of gw.examples) {
-              const canonicalSentAudio = getAudioInfo(ex.sentence, {
-                category: "sentence",
-              })?.relPath;
-              if (canonicalSentAudio && ex.sentenceAudio !== canonicalSentAudio) {
-                ex.sentenceAudio = canonicalSentAudio;
-                needsSave = true;
-              }
             }
           }
         }
       }
     } catch (e) {
-      Zotero.debug(`Translate Vocab: failed to read words.json: ${String(e)}`);
+      Zotero.debug(`Translate Sentence: failed to read sentences.json: ${String(e)}`);
     }
 
     if (!store) {
       store = {
-        version: 2,
+        version: 3,
         updatedAt: Date.now(),
-        words: {},
+        sentences: {},
       };
-      const migrated = await backfillGlobalWordsFromExistingDocs(store);
-      if (migrated) {
-        needsSave = true;
-      }
     }
 
-    globalWordsCache = store;
+    globalSentencesCache = store;
     if (needsSave) {
-      scheduleGlobalWordsSave();
+      scheduleGlobalSentencesSave();
     }
     return store;
   })().finally(() => {
-    globalWordsLoadPromise = null;
+    globalSentencesLoadPromise = null;
   });
 
-  return globalWordsLoadPromise;
+  return globalSentencesLoadPromise;
 }
 
-async function loadDoc(docKey: string, docTitle = ""): Promise<VocabDocFile> {
+async function loadDoc(docKey: string, docTitle = ""): Promise<SentenceDocFile> {
   const key = sanitizeDocKey(docKey);
   const cached = docCache.get(key);
   if (cached) {
@@ -598,76 +384,33 @@ async function loadDoc(docKey: string, docTitle = ""): Promise<VocabDocFile> {
   }
 
   const inflight = docLoadPromises.get(key);
-  if (inflight) {
-    return inflight;
-  }
+  if (inflight) return inflight;
 
-  const promise = (async (): Promise<VocabDocFile> => {
-    const store = await loadGlobalWords();
+  const promise = (async (): Promise<SentenceDocFile> => {
+    await loadGlobalSentences();
     const filePath = getDocFilePath(key);
     try {
       if (await IOUtils.exists(filePath)) {
         const text = await IOUtils.readUTF8(filePath);
         const parsed = JSON.parse(text);
-        if (parsed && Array.isArray(parsed.entries)) {
-          const title = parsed.title || docTitle || "";
-          let migratedGlobal = false;
-          let migratedDoc = parsed.version !== 2;
-
-          const entries: VocabDocWordRef[] = [];
-          for (const raw of parsed.entries as VocabDocWordRef[]) {
-            if (!raw) continue;
-            const id = normalizeWordId(raw.id || raw.word);
-            if (!id) continue;
-            if (mergeDocRefIntoGlobalWords(store, key, title, raw)) {
-              migratedGlobal = true;
-            }
-            entries.push({
-              id,
-              word: cleanWord(raw.word || id) || id,
-              pageIndex: raw.pageIndex ?? 0,
-              pageLabel: raw.pageLabel || String((raw.pageIndex ?? 0) + 1),
-              rects: Array.isArray(raw.rects) ? raw.rects : [],
-              occurrences:
-                Array.isArray(raw.occurrences) && raw.occurrences.length
-                  ? raw.occurrences
-                  : [
-                      {
-                        pageIndex: raw.pageIndex ?? 0,
-                        pageLabel: raw.pageLabel || String((raw.pageIndex ?? 0) + 1),
-                        rects: Array.isArray(raw.rects) ? raw.rects : [],
-                        sentence: raw.sentence || "",
-                      },
-                    ],
-              lookupCount: raw.lookupCount || 1,
-              createdAt: raw.createdAt || Date.now(),
-              updatedAt: raw.updatedAt || Date.now(),
-            });
-          }
-
-          const doc: VocabDocFile = {
-            version: 2,
+        if (parsed && parsed.version === 3 && Array.isArray(parsed.entries)) {
+          const doc: SentenceDocFile = {
+            version: 3,
             docKey: key,
-            title,
+            title: parsed.title || docTitle || "",
             updatedAt: parsed.updatedAt || Date.now(),
-            entries,
+            entries: parsed.entries.filter((e: SentenceDocRef) => e && e.id && e.sentence),
           };
           docCache.set(key, doc);
-          if (migratedGlobal) {
-            scheduleGlobalWordsSave();
-          }
-          if (migratedDoc) {
-            scheduleDocSave(key);
-          }
           return doc;
         }
       }
     } catch (e) {
-      Zotero.debug(`Translate Vocab: failed to load doc ${key}: ${String(e)}`);
+      Zotero.debug(`Translate Sentence: failed to load doc ${key}: ${String(e)}`);
     }
 
-    const emptyDoc: VocabDocFile = {
-      version: 2,
+    const emptyDoc: SentenceDocFile = {
+      version: 3,
       docKey: key,
       title: docTitle || "",
       updatedAt: Date.now(),
@@ -717,7 +460,7 @@ async function flushDocNow(docKey: string): Promise<void> {
     }
     await updateIndexEntry(doc);
   } catch (e) {
-    Zotero.debug(`Translate Vocab: failed to save doc ${key}: ${String(e)}`);
+    Zotero.debug(`Translate Sentence: failed to save doc ${key}: ${String(e)}`);
   }
 }
 
@@ -726,9 +469,9 @@ export async function flushAllVocab(): Promise<void> {
     clearTimeout(timer);
   }
   saveTimers.clear();
-  if (globalWordsSaveTimer) {
-    clearTimeout(globalWordsSaveTimer);
-    globalWordsSaveTimer = null;
+  if (globalSentencesSaveTimer) {
+    clearTimeout(globalSentencesSaveTimer);
+    globalSentencesSaveTimer = null;
   }
   if (indexSaveTimer) {
     clearTimeout(indexSaveTimer);
@@ -738,18 +481,18 @@ export async function flushAllVocab(): Promise<void> {
   for (const key of keys) {
     await flushDocNow(key);
   }
-  await flushGlobalWordsNow();
+  await flushGlobalSentencesNow();
   await flushIndexNow();
 }
 
-function sortExamplesForDoc(
-  examples: VocabExample[],
+function sortOccurrencesForDoc(
+  occurrences: SentenceDocOccurrence[],
   currentDocKey?: string,
-): VocabExample[] {
-  const mapped = examples.map((ex) => ({
-    ...ex,
-    rects: (ex.rects || []).map((r) => [...r]),
-    isCurrentDoc: currentDocKey ? ex.docKey === currentDocKey : false,
+): SentenceDocOccurrence[] {
+  const mapped = occurrences.map((occ) => ({
+    ...occ,
+    rects: (occ.rects || []).map((r) => [...r]),
+    isCurrentDoc: currentDocKey ? occ.docKey === currentDocKey : false,
   }));
   mapped.sort((a, b) => {
     if (a.isCurrentDoc !== b.isCurrentDoc) {
@@ -761,99 +504,82 @@ function sortExamplesForDoc(
 }
 
 function hydrateDocEntry(
-  ref: VocabDocWordRef,
-  doc: VocabDocFile,
-  store: GlobalWordsFile,
-): VocabEntry {
-  const gw = store.words[ref.id];
-  const examples = sortExamplesForDoc(gw?.examples || [], doc.docKey);
-  const currentDocExample = examples.find((ex) => ex.docKey === doc.docKey);
-  const primaryExample = currentDocExample || examples[0];
-  const docKeys = gw?.docKeys?.length ? [...gw.docKeys] : [doc.docKey];
+  ref: SentenceDocRef,
+  doc: SentenceDocFile,
+  store: GlobalSentencesFile,
+): SentenceEntry {
+  const gs = store.sentences[ref.id];
+  const occurrences = sortOccurrencesForDoc(gs?.occurrences || [], doc.docKey);
+  const docKeys = gs?.docKeys?.length ? [...gs.docKeys] : [doc.docKey];
 
   return {
     id: ref.id,
-    word: gw?.word || ref.word,
-    phonetic: gw?.phonetic,
-    translation: gw?.translation || "",
-    sentence: primaryExample?.sentence || ref.occurrences?.[0]?.sentence || "",
+    sentence: gs?.sentence || ref.sentence,
+    translation: gs?.translation || "",
     pageIndex: ref.pageIndex,
     pageLabel: ref.pageLabel,
     rects: (ref.rects || []).map((r) => [...r]),
-    occurrences: (ref.occurrences || []).map((o) => ({
-      ...o,
-      rects: (o.rects || []).map((r) => [...r]),
-    })),
-    examples,
     docKey: doc.docKey,
     docTitle: doc.title || "",
     docKeys,
     docCount: docKeys.length,
-    wordAudio: gw?.wordAudio,
-    sentenceAudio: primaryExample?.sentenceAudio,
-    voiceId: gw?.voiceId,
+    occurrences,
+    sentenceAudio: gs?.sentenceAudio,
+    voiceId: gs?.voiceId,
     lookupCount: ref.lookupCount || 1,
-    globalLookupCount: gw?.lookupCount || ref.lookupCount || 1,
+    globalLookupCount: gs?.lookupCount || ref.lookupCount || 1,
     createdAt: ref.createdAt,
-    updatedAt: Math.max(ref.updatedAt || 0, gw?.updatedAt || 0),
+    updatedAt: Math.max(ref.updatedAt || 0, gs?.updatedAt || 0),
   };
 }
 
 function hydrateGlobalEntry(
-  gw: GlobalVocabWord,
+  gs: GlobalSentenceEntry,
   currentDocKey?: string,
-): VocabEntry {
-  const examples = sortExamplesForDoc(gw.examples || [], currentDocKey);
-  const primary = examples[0];
-  const docKeys = Array.isArray(gw.docKeys) ? [...gw.docKeys] : [];
+): SentenceEntry {
+  const occurrences = sortOccurrencesForDoc(gs.occurrences || [], currentDocKey);
+  const primary = occurrences[0];
+  const docKeys = Array.isArray(gs.docKeys) ? [...gs.docKeys] : [];
 
   return {
-    id: gw.id,
-    word: gw.word,
-    phonetic: gw.phonetic,
-    translation: gw.translation || "",
-    sentence: primary?.sentence || "",
+    id: gs.id,
+    sentence: gs.sentence,
+    translation: gs.translation || "",
     pageIndex: primary?.pageIndex ?? 0,
     pageLabel: primary?.pageLabel || String((primary?.pageIndex ?? 0) + 1),
     rects: primary?.rects ? primary.rects.map((r) => [...r]) : [],
-    occurrences: primary
-      ? [
-          {
-            pageIndex: primary.pageIndex,
-            pageLabel: primary.pageLabel,
-            rects: primary.rects.map((r) => [...r]),
-            sentence: primary.sentence,
-          },
-        ]
-      : [],
-    examples,
     docKey: primary?.docKey || docKeys[0] || "",
     docTitle: primary?.docTitle || "",
     docKeys,
-    docCount: Math.max(docKeys.length, new Set(examples.map((e) => e.docKey)).size),
-    wordAudio: gw.wordAudio,
-    sentenceAudio: primary?.sentenceAudio,
-    voiceId: gw.voiceId,
-    lookupCount: gw.lookupCount || 1,
-    globalLookupCount: gw.lookupCount || 1,
-    createdAt: gw.createdAt,
-    updatedAt: gw.updatedAt,
+    docCount: docKeys.length,
+    occurrences,
+    sentenceAudio: gs.sentenceAudio,
+    voiceId: gs.voiceId,
+    lookupCount: gs.lookupCount || 1,
+    globalLookupCount: gs.lookupCount || 1,
+    createdAt: gs.createdAt || 0,
+    updatedAt: gs.updatedAt || 0,
   };
 }
 
 function buildSnapshotSync(
   docKey: string,
-  doc: VocabDocFile,
-  store: GlobalWordsFile,
+  doc: SentenceDocFile,
+  store: GlobalSentencesFile,
 ): VocabSnapshot {
   const entries = doc.entries.map((ref) => hydrateDocEntry(ref, doc, store));
-  const allWords = Object.values(store.words)
-    .filter((w) => w && w.id)
-    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-  const allEntries = allWords.map((gw) => hydrateGlobalEntry(gw, docKey));
-  const totalDocs = indexCache
-    ? Object.keys(indexCache.docs).length
-    : new Set(allWords.flatMap((w) => w.docKeys || [])).size;
+  const allEntries = Object.values(store.sentences)
+    .filter((s) => s && s.id)
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+    .map((gs) => hydrateGlobalEntry(gs, docKey));
+
+  const docSet = new Set<string>();
+  for (const gs of Object.values(store.sentences)) {
+    if (!gs) continue;
+    for (const dk of gs.docKeys || []) {
+      docSet.add(dk);
+    }
+  }
 
   return {
     docKey,
@@ -861,20 +587,25 @@ function buildSnapshotSync(
     allEntries,
     stats: {
       docWordCount: entries.length,
-      totalUniqueWords: allWords.length,
-      totalDocs,
+      totalUniqueWords: allEntries.length,
+      totalDocs: docSet.size,
     },
   };
 }
 
 function emitUpdateToAllSubscribers() {
-  if (!globalWordsCache) return;
-  for (const [subDocKey, listeners] of subscribers) {
-    if (!listeners || listeners.size === 0) continue;
-    const doc = docCache.get(subDocKey);
-    if (!doc) continue;
-    const snapshot = buildSnapshotSync(subDocKey, doc, globalWordsCache);
-    for (const fn of listeners) {
+  if (!globalSentencesCache) return;
+  for (const [docKey, set] of subscribers) {
+    if (!set.size) continue;
+    const doc = docCache.get(docKey) || {
+      version: 3 as const,
+      docKey,
+      title: "",
+      updatedAt: Date.now(),
+      entries: [],
+    };
+    const snapshot = buildSnapshotSync(docKey, doc, globalSentencesCache);
+    for (const fn of set) {
       try {
         fn(snapshot);
       } catch (_) {}
@@ -894,124 +625,29 @@ export function subscribeVocab(
   }
   set.add(listener);
   return () => {
-    const s = subscribers.get(key);
-    if (!s) return;
-    s.delete(listener);
-    if (s.size === 0) {
+    set?.delete(listener);
+    if (set && set.size === 0) {
       subscribers.delete(key);
     }
   };
 }
 
-export async function getVocabSnapshot(
-  docKey: string,
-  docTitle = "",
-): Promise<VocabSnapshot> {
-  const key = sanitizeDocKey(docKey);
-  const [store, doc] = await Promise.all([
-    loadGlobalWords(),
-    loadDoc(key, docTitle),
-    loadIndex(),
-  ]);
-  // Refresh docTitle in existing global examples if it was previously empty
-  if (docTitle) {
-    let titleUpdated = false;
-    for (const ref of doc.entries) {
-      const gw = store.words[ref.id];
-      if (!gw) continue;
-      for (const ex of gw.examples) {
-        if (ex.docKey === key && !ex.docTitle) {
-          ex.docTitle = docTitle;
-          titleUpdated = true;
-        }
-      }
-    }
-    if (titleUpdated) {
-      scheduleGlobalWordsSave();
-    }
-  }
-  scheduleMissingTranslationBackfill(store);
-  return buildSnapshotSync(key, doc, store);
-}
-
-export async function getDocVocab(
-  docKey: string,
-  docTitle = "",
-): Promise<VocabEntry[]> {
-  const snap = await getVocabSnapshot(docKey, docTitle);
-  return snap.entries;
-}
-
-export async function getAllVocab(): Promise<VocabEntry[]> {
-  const store = await loadGlobalWords();
-  scheduleMissingTranslationBackfill(store);
-  return Object.values(store.words)
-    .filter((w) => w && w.id)
-    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-    .map((gw) => hydrateGlobalEntry(gw));
-}
-
-const backfillAttemptedWords = new Set<string>();
-const backfillAttemptedSentences = new Set<string>();
-const sentenceBackfillQueue: string[] = [];
-let sentenceBackfillActive = 0;
-const MAX_SENTENCE_BACKFILL_CONCURRENCY = 2;
-
-function findCachedSentenceTranslation(
-  store: GlobalWordsFile,
-  sentence: string,
-): string {
-  const targetKey = canonicalAudioKey(sentence, "sentence");
-  if (!targetKey) return "";
-  for (const gw of Object.values(store.words)) {
-    if (!gw?.examples?.length) continue;
-    for (const ex of gw.examples) {
-      if (
-        ex.sentenceTranslation &&
-        canonicalAudioKey(ex.sentence, "sentence") === targetKey
-      ) {
-        return ex.sentenceTranslation;
-      }
-    }
-  }
-  return "";
-}
-
-function applySentenceTranslationToStore(
-  store: GlobalWordsFile,
-  sentence: string,
-  translation: string,
-): boolean {
-  const cleanTrans = String(translation || "").trim();
-  const targetKey = canonicalAudioKey(sentence, "sentence");
-  if (!cleanTrans || !targetKey) return false;
-  let updated = false;
-  for (const gw of Object.values(store.words)) {
-    if (!gw?.examples?.length) continue;
-    for (const ex of gw.examples) {
-      if (
-        !ex.sentenceTranslation &&
-        canonicalAudioKey(ex.sentence, "sentence") === targetKey
-      ) {
-        ex.sentenceTranslation = cleanTrans;
-        updated = true;
-      }
-    }
-  }
-  return updated;
-}
-
-function pumpSentenceBackfillQueue(store: GlobalWordsFile) {
+function pumpSentenceBackfillQueue(store: GlobalSentencesFile) {
   while (
     sentenceBackfillActive < MAX_SENTENCE_BACKFILL_CONCURRENCY &&
     sentenceBackfillQueue.length > 0
   ) {
-    const sentence = sentenceBackfillQueue.shift()!;
+    const sentenceId = sentenceBackfillQueue.shift()!;
+    const gs = store.sentences[sentenceId];
+    if (!gs || gs.translation) continue;
     sentenceBackfillActive++;
-    void translateExampleSentence(sentence)
+    void translateSentenceText(gs.sentence)
       .then((translated) => {
-        if (translated && applySentenceTranslationToStore(store, sentence, translated)) {
-          scheduleGlobalWordsSave();
+        if (store.sentences[sentenceId] !== gs) return;
+        if (translated) {
+          gs.translation = translated;
+          gs.updatedAt = Date.now();
+          scheduleGlobalSentencesSave();
           emitUpdateToAllSubscribers();
         }
       })
@@ -1022,227 +658,83 @@ function pumpSentenceBackfillQueue(store: GlobalWordsFile) {
   }
 }
 
-function scheduleMissingTranslationBackfill(store: GlobalWordsFile) {
-  const missingWords = Object.values(store.words).filter(
-    (gw) => gw && gw.id && !gw.translation && !backfillAttemptedWords.has(gw.id),
-  );
-  for (const gw of missingWords) {
-    backfillAttemptedWords.add(gw.id);
-    void translateSingleWord(gw.word || gw.id).then(({ translation, phonetic }) => {
-      if (store.words[gw.id] !== gw) return;
-      if (translation) {
-        gw.translation = translation;
-        if (phonetic && !gw.phonetic) {
-          gw.phonetic = phonetic;
-        }
-        gw.updatedAt = Date.now();
-        scheduleGlobalWordsSave();
-        emitUpdateToAllSubscribers();
-      }
-    });
-  }
-
-  // Also backfill Chinese translations for existing example sentences
-  let reusedAny = false;
-  for (const gw of Object.values(store.words)) {
-    if (!gw?.examples?.length) continue;
-    for (const ex of gw.examples) {
-      if (!ex.sentence || ex.sentenceTranslation) continue;
-      if (!hasReadableText(ex.sentence)) continue;
-      const cached = findCachedSentenceTranslation(store, ex.sentence);
-      if (cached) {
-        ex.sentenceTranslation = cached;
-        reusedAny = true;
-        continue;
-      }
-      const sentKey = canonicalAudioKey(ex.sentence, "sentence");
-      if (!sentKey || backfillAttemptedSentences.has(sentKey)) continue;
-      backfillAttemptedSentences.add(sentKey);
-      sentenceBackfillQueue.push(ex.sentence);
-    }
-  }
-  if (reusedAny) {
-    scheduleGlobalWordsSave();
-    emitUpdateToAllSubscribers();
+function scheduleMissingTranslationBackfill(store: GlobalSentencesFile) {
+  for (const gs of Object.values(store.sentences)) {
+    if (!gs || !gs.id || gs.translation || !hasReadableText(gs.sentence)) continue;
+    if (backfillAttemptedSentences.has(gs.id)) continue;
+    backfillAttemptedSentences.add(gs.id);
+    sentenceBackfillQueue.push(gs.id);
   }
   if (sentenceBackfillQueue.length > 0) {
     pumpSentenceBackfillQueue(store);
   }
 }
 
-function rectsApproximatelyEqual(a: number[][], b: number[][]): boolean {
-  if (!a || !b || a.length !== b.length || a.length === 0) return false;
-  for (let i = 0; i < a.length; i++) {
-    const ra = a[i];
-    const rb = b[i];
-    if (!ra || !rb || ra.length < 4 || rb.length < 4) return false;
-    for (let j = 0; j < 4; j++) {
-      if (Math.abs(ra[j] - rb[j]) > 2.5) return false;
-    }
-  }
-  return true;
-}
+export async function getVocabSnapshot(
+  docKey: string,
+  docTitle = "",
+): Promise<VocabSnapshot> {
+  const key = sanitizeDocKey(docKey);
+  const [store, doc] = await Promise.all([
+    loadGlobalSentences(),
+    loadDoc(key, docTitle),
+    loadIndex(),
+  ]);
 
-function parseDictionaryResult(
-  rawResult: string,
-  sourceWord: string,
-): { translation: string; phonetic?: string } {
-  const cleaned = String(rawResult || "")
-    .replace(/\r\n/g, "\n")
-    .trim();
-  if (!cleaned) {
-    return { translation: "" };
-  }
-
-  let phonetic: string | undefined;
-  const lines = cleaned
-    .split("\n")
-    .map((l) => l.trim())
-    .filter(Boolean);
-
-  const keptLines: string[] = [];
-  for (const line of lines) {
-    if (
-      /^(美|英|US|UK|IPA)?\s*[\[\/][^\]\/]{1,64}[\]\/]/.test(line) &&
-      !/[\u4e00-\u9fff]/.test(line)
-    ) {
-      if (!phonetic) {
-        phonetic = line;
-      }
-      continue;
-    }
-    const inlinePhonetic = line.match(
-      /^((?:美|英)\s*\[[^\]]+\](?:\s*[，,]\s*(?:美|英)\s*\[[^\]]+\])?)\s*[，,]?\s*(.+)$/,
-    );
-    if (inlinePhonetic) {
-      if (!phonetic) {
-        phonetic = inlinePhonetic[1].trim();
-      }
-      if (inlinePhonetic[2].trim()) {
-        keptLines.push(inlinePhonetic[2].trim());
-      }
-      continue;
-    }
-    if (line.toLowerCase() === sourceWord.toLowerCase()) {
-      continue;
-    }
-    keptLines.push(line);
-  }
-
-  let translation = keptLines.join("；").replace(/；+/g, "；").trim();
-  if (!translation) {
-    translation = cleaned;
-  }
-  if (translation.length > 140) {
-    translation = `${translation.slice(0, 138).trim()}…`;
-  }
-  return { translation, phonetic };
-}
-
-async function translateSingleWord(
-  word: string,
-  itemId?: number,
-): Promise<{ translation: string; phonetic?: string }> {
-  const id = normalizeWordId(word);
-  if (!id) return { translation: "" };
-
-  const store = await loadGlobalWords();
-  const cached = store.words[id];
-  if (cached?.translation) {
-    return {
-      translation: cached.translation,
-      phonetic: cached.phonetic,
-    };
-  }
-
-  const inflight = inFlightTranslations.get(id);
-  if (inflight) {
-    return inflight;
-  }
-
-  const promise = (async (): Promise<{
-    translation: string;
-    phonetic?: string;
-  }> => {
-    const dictSource = String(getPref("dictSource") || "bingdict");
-    const translateSource = String(getPref("translateSource") || "bing");
-    const candidates = Array.from(
-      new Set(
-        [dictSource, "bingdict", translateSource, "bing", "googleapi"].filter(
-          Boolean,
-        ),
-      ),
-    );
-    const targetLang = String(getPref("targetLanguage") || "zh-CN");
-
-    for (const serviceId of candidates) {
-      const task: TranslateTask = {
-        id: `vocab-${Zotero.Utilities.randomString()}-${Date.now()}`,
-        type: "custom",
-        raw: word,
-        result: "",
-        audio: [],
-        service: serviceId,
-        candidateServices: [],
-        itemId,
-        langfrom: "en",
-        langto: targetLang,
-        status: "waiting",
-        extraTasks: [],
-        silent: true,
-      };
-
-      try {
-        const ok = await addon.data.translate.services.runTranslationTask(task, {
-          noCheckZoteroItemLanguage: true,
-          noDisplay: true,
-          noCache: true,
-        });
-        if (ok && task.result?.trim()) {
-          const parsed = parseDictionaryResult(task.result, word);
-          let phonetic = parsed.phonetic;
-          if (!phonetic && Array.isArray(task.audio) && task.audio.length > 0) {
-            const firstAudioText = String(task.audio[0]?.text || "").trim();
-            if (/\[[^\]]+\]/.test(firstAudioText)) {
-              phonetic = firstAudioText.replace(/\s+/g, " ");
-            }
-          }
-          if (parsed.translation) {
-            return {
-              translation: parsed.translation,
-              phonetic,
-            };
-          }
+  if (docTitle) {
+    let titleUpdated = false;
+    for (const ref of doc.entries) {
+      const gs = store.sentences[ref.id];
+      if (!gs) continue;
+      for (const occ of gs.occurrences) {
+        if (occ.docKey === key && !occ.docTitle) {
+          occ.docTitle = docTitle;
+          titleUpdated = true;
         }
-      } catch (e) {
-        Zotero.debug(
-          `Translate Vocab: service "${serviceId}" failed for "${word}": ${String(e)}`,
-        );
       }
     }
-    return { translation: "" };
-  })().finally(() => {
-    inFlightTranslations.delete(id);
-  });
+    if (titleUpdated) {
+      scheduleGlobalSentencesSave();
+    }
+  }
 
-  inFlightTranslations.set(id, promise);
-  return promise;
+  scheduleMissingTranslationBackfill(store);
+  return buildSnapshotSync(key, doc, store);
 }
 
-async function translateExampleSentence(
+export async function getDocVocab(
+  docKey: string,
+  docTitle = "",
+): Promise<SentenceEntry[]> {
+  const snap = await getVocabSnapshot(docKey, docTitle);
+  return snap.entries;
+}
+
+export async function getAllVocab(): Promise<SentenceEntry[]> {
+  const store = await loadGlobalSentences();
+  scheduleMissingTranslationBackfill(store);
+  return Object.values(store.sentences)
+    .filter((s) => s && s.id)
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+    .map((gs) => hydrateGlobalEntry(gs));
+}
+
+async function translateSentenceText(
   sentence: string,
   itemId?: number,
 ): Promise<string> {
   const cleaned = normalizeReadableText(sentence);
   if (!cleaned || !hasReadableText(cleaned)) return "";
-  const sentKey = canonicalAudioKey(cleaned, "sentence");
-  if (!sentKey) return "";
+  const sentId = makeSentenceId(cleaned);
+  if (!sentId) return "";
 
-  const store = await loadGlobalWords();
-  const cached = findCachedSentenceTranslation(store, cleaned);
-  if (cached) return cached;
+  const store = await loadGlobalSentences();
+  const cached = store.sentences[sentId];
+  if (cached?.translation) {
+    return cached.translation;
+  }
 
-  const inflight = inFlightSentenceTranslations.get(sentKey);
+  const inflight = inFlightSentenceTranslations.get(sentId);
   if (inflight) return inflight;
 
   const promise = (async (): Promise<string> => {
@@ -1257,7 +749,7 @@ async function translateExampleSentence(
 
     for (const serviceId of candidates) {
       const task: TranslateTask = {
-        id: `vocab-sent-${Zotero.Utilities.randomString()}-${Date.now()}`,
+        id: `sent-${Zotero.Utilities.randomString()}-${Date.now()}`,
         type: "custom",
         raw: cleaned,
         result: "",
@@ -1287,31 +779,35 @@ async function translateExampleSentence(
         }
       } catch (e) {
         Zotero.debug(
-          `Translate Vocab: sentence service "${serviceId}" failed: ${String(e)}`,
+          `Translate Sentence: service "${serviceId}" failed: ${String(e)}`,
         );
       }
     }
     return "";
   })().finally(() => {
-    inFlightSentenceTranslations.delete(sentKey);
+    inFlightSentenceTranslations.delete(sentId);
   });
 
-  inFlightSentenceTranslations.set(sentKey, promise);
+  inFlightSentenceTranslations.set(sentId, promise);
   return promise;
 }
 
-export async function lookupWord(
-  params: LookupWordParams,
-): Promise<VocabEntry | null> {
-  const cleanedWord = cleanWord(params.word);
-  const wordId = normalizeWordId(cleanedWord);
-  if (!wordId || wordId.length < 2) {
+export async function lookupSentence(
+  params: LookupSentenceParams,
+): Promise<SentenceEntry | null> {
+  const cleanSentence = normalizeReadableText(params.sentence || params.word || "");
+  if (!cleanSentence || !hasReadableText(cleanSentence)) {
+    return null;
+  }
+
+  const sentenceId = makeSentenceId(cleanSentence);
+  if (!sentenceId) {
     return null;
   }
 
   const key = sanitizeDocKey(params.docKey);
   const [store, doc] = await Promise.all([
-    loadGlobalWords(),
+    loadGlobalSentences(),
     loadDoc(key, params.docTitle || ""),
     loadIndex(),
   ]);
@@ -1322,97 +818,69 @@ export async function lookupWord(
   const docTitle = doc.title || params.docTitle || "";
 
   const now = Date.now();
-  const cleanSentence = normalizeReadableText(params.sentence || "");
   const pageLabel = params.pageLabel || String(params.pageIndex + 1);
   const voice = getSelectedVoice();
-
-  // Strictly single-copy canonical audio paths (independent of voice & document)
-  const wordAudioInfo = getAudioInfo(cleanedWord, {
-    category: "word",
+  const audioInfo = getAudioInfo(cleanSentence, {
+    category: "sentence",
     voiceId: voice.id,
   });
-  const sentenceAudioInfo = cleanSentence
-    ? getAudioInfo(cleanSentence, {
-        category: "sentence",
-        voiceId: voice.id,
-      })
-    : null;
 
-  // 1. Upsert canonical global word record in words.json
-  let gw = store.words[wordId];
-  if (gw) {
-    gw.lookupCount = (gw.lookupCount || 1) + 1;
-    gw.updatedAt = now;
-    if (!gw.docKeys.includes(key)) {
-      gw.docKeys.push(key);
+  // 1. Upsert canonical global sentence entry in sentences.json
+  let gs = store.sentences[sentenceId];
+  if (gs) {
+    gs.lookupCount = (gs.lookupCount || 1) + 1;
+    gs.updatedAt = now;
+    if (!gs.docKeys.includes(key)) {
+      gs.docKeys.push(key);
     }
-    if (wordAudioInfo && !gw.wordAudio) {
-      gw.wordAudio = wordAudioInfo.relPath;
-      gw.voiceId = gw.voiceId || voice.id;
+    if (audioInfo && !gs.sentenceAudio) {
+      gs.sentenceAudio = audioInfo.relPath;
+      gs.voiceId = gs.voiceId || voice.id;
     }
   } else {
-    gw = {
-      id: wordId,
-      word: cleanedWord,
-      phonetic: undefined,
+    gs = {
+      id: sentenceId,
+      sentence: cleanSentence,
       translation: "",
-      wordAudio: wordAudioInfo?.relPath,
+      sentenceAudio: audioInfo?.relPath,
       voiceId: voice.id,
       docKeys: [key],
-      examples: [],
+      occurrences: [],
       lookupCount: 1,
       createdAt: now,
       updatedAt: now,
     };
-    store.words[wordId] = gw;
+    store.sentences[sentenceId] = gs;
   }
 
-  // Accumulate example sentence from this document alongside examples from all other documents
-  const cachedSentenceTranslation = cleanSentence
-    ? findCachedSentenceTranslation(store, cleanSentence)
-    : "";
-  if (cleanSentence) {
-    upsertGlobalExample(gw, {
+  const occId = makeOccurrenceId(key, params.pageIndex, sentenceId);
+  const existingOcc = gs.occurrences.find((o) => o.id === occId || o.docKey === key);
+  if (existingOcc) {
+    if (docTitle && existingOcc.docTitle !== docTitle) {
+      existingOcc.docTitle = docTitle;
+    }
+    if (params.rects?.length) {
+      existingOcc.pageIndex = params.pageIndex;
+      existingOcc.pageLabel = pageLabel;
+      existingOcc.rects = params.rects.map((r) => [...r]);
+    }
+  } else {
+    gs.occurrences.unshift({
+      id: occId,
       docKey: key,
       docTitle,
       pageIndex: params.pageIndex,
       pageLabel,
-      rects: params.rects || [],
-      sentence: cleanSentence,
-      sentenceTranslation: cachedSentenceTranslation || undefined,
-      sentenceAudio: sentenceAudioInfo?.relPath,
+      rects: (params.rects || []).map((r) => [...r]),
       createdAt: now,
     });
   }
 
-  // 2. Upsert per-document position reference in docs/<docKey>.json
-  let ref = doc.entries.find((e) => e.id === wordId);
+  // 2. Upsert per-document reference in sentence-docs/<docKey>.json
+  let ref = doc.entries.find((e) => e.id === sentenceId);
   if (ref) {
     ref.lookupCount = (ref.lookupCount || 1) + 1;
     ref.updatedAt = now;
-    if (!ref.occurrences) {
-      ref.occurrences = [
-        {
-          pageIndex: ref.pageIndex,
-          pageLabel: ref.pageLabel,
-          rects: ref.rects,
-          sentence: cleanSentence,
-        },
-      ];
-    }
-    const alreadyRecorded = ref.occurrences.some(
-      (o) =>
-        o.pageIndex === params.pageIndex &&
-        rectsApproximatelyEqual(o.rects, params.rects),
-    );
-    if (!alreadyRecorded && params.rects?.length) {
-      ref.occurrences.push({
-        pageIndex: params.pageIndex,
-        pageLabel,
-        rects: params.rects.map((r) => [...r]),
-        sentence: cleanSentence,
-      });
-    }
     if (params.rects?.length) {
       ref.pageIndex = params.pageIndex;
       ref.pageLabel = pageLabel;
@@ -1420,19 +888,11 @@ export async function lookupWord(
     }
   } else {
     ref = {
-      id: wordId,
-      word: gw.word || cleanedWord,
+      id: sentenceId,
+      sentence: cleanSentence,
       pageIndex: params.pageIndex,
       pageLabel,
       rects: (params.rects || []).map((r) => [...r]),
-      occurrences: [
-        {
-          pageIndex: params.pageIndex,
-          pageLabel,
-          rects: (params.rects || []).map((r) => [...r]),
-          sentence: cleanSentence,
-        },
-      ],
       lookupCount: 1,
       createdAt: now,
       updatedAt: now,
@@ -1440,326 +900,153 @@ export async function lookupWord(
     doc.entries.unshift(ref);
   }
 
-  scheduleGlobalWordsSave();
+  scheduleGlobalSentencesSave();
   scheduleDocSave(key);
   emitUpdateToAllSubscribers();
 
-  // 3. Auto-read the clicked word with online neural TTS (reuses single canonical MP3 if already cached!)
+  // 3. Auto-read the full sentence with online neural TTS (single-copy permanent MP3)
   if (params.autoSpeak !== false) {
-    void speakText(cleanedWord, {
-      category: "word",
-      sourceId: `vocab-word:${wordId}`,
-      voiceId: gw.voiceId || voice.id,
+    void speakText(cleanSentence, {
+      category: "sentence",
+      sourceId: `vocab-sent:${sentenceId}`,
+      voiceId: gs.voiceId || voice.id,
     }).then((relPath) => {
-      if (relPath && gw && gw.wordAudio !== relPath) {
-        gw.wordAudio = relPath;
-        scheduleGlobalWordsSave();
+      if (relPath && store.sentences[sentenceId] === gs && gs.sentenceAudio !== relPath) {
+        gs.sentenceAudio = relPath;
+        scheduleGlobalSentencesSave();
       }
     });
   } else {
-    void prefetchSpeech(cleanedWord, {
-      category: "word",
-      voiceId: gw.voiceId || voice.id,
-    });
-  }
-
-  // 4. Background prefetch & single-copy permanent save of the example sentence audio
-  if (cleanSentence && hasReadableText(cleanSentence)) {
     void prefetchSpeech(cleanSentence, {
       category: "sentence",
-      voiceId: voice.id,
-    }).then((relPath) => {
-      if (relPath && gw) {
-        const exId = makeExampleId(key, cleanSentence);
-        const ex = gw.examples.find((e) => e.id === exId);
-        if (ex && ex.sentenceAudio !== relPath) {
-          ex.sentenceAudio = relPath;
-          scheduleGlobalWordsSave();
-        }
-      }
+      voiceId: gs.voiceId || voice.id,
     });
-
-    // 4b. Background Chinese translation of the example sentence (reused across words sharing the sentence)
-    if (!cachedSentenceTranslation) {
-      void translateExampleSentence(cleanSentence, params.itemId).then(
-        (translated) => {
-          if (
-            translated &&
-            applySentenceTranslationToStore(store, cleanSentence, translated)
-          ) {
-            scheduleGlobalWordsSave();
-            emitUpdateToAllSubscribers();
-          }
-        },
-      );
-    }
   }
 
-  // 5. Translate word ONLY if not already cached in global words.json (0ms instant hit across documents!)
-  if (!gw.translation) {
+  // 4. Translate full sentence ONLY if not already cached (0ms instant hit on repeat clicks!)
+  if (!gs.translation) {
     try {
-      const { translation, phonetic } = await translateSingleWord(
-        cleanedWord,
-        params.itemId,
-      );
-      if (translation) {
-        gw.translation = translation;
+      const translated = await translateSentenceText(cleanSentence, params.itemId);
+      if (translated && store.sentences[sentenceId] === gs) {
+        gs.translation = translated;
+        gs.updatedAt = Date.now();
+        scheduleGlobalSentencesSave();
+        emitUpdateToAllSubscribers();
       }
-      if (phonetic && !gw.phonetic) {
-        gw.phonetic = phonetic;
-      }
-      gw.updatedAt = Date.now();
-      scheduleGlobalWordsSave();
-      emitUpdateToAllSubscribers();
     } catch (e) {
-      Zotero.debug(
-        `Translate Vocab: translation failed for "${cleanedWord}": ${String(e)}`,
-      );
+      Zotero.debug(`Translate Sentence: translation failed: ${String(e)}`);
     }
   }
 
   return hydrateDocEntry(ref, doc, store);
 }
 
-async function cleanupUnreferencedAudio(
-  store: GlobalWordsFile,
-  candidateWordAudios: Set<string>,
-  candidateSentenceAudios: Set<string>,
+async function cleanupUnreferencedSentenceAudio(
+  store: GlobalSentencesFile,
+  candidateAudios: Set<string>,
 ): Promise<void> {
-  if (candidateWordAudios.size === 0 && candidateSentenceAudios.size === 0) {
-    return;
+  if (candidateAudios.size === 0) return;
+
+  const activeAudios = new Set<string>();
+  for (const gs of Object.values(store.sentences)) {
+    if (!gs) continue;
+    if (gs.sentenceAudio) activeAudios.add(gs.sentenceAudio);
+    const canonical = getAudioInfo(gs.sentence, { category: "sentence" })?.relPath;
+    if (canonical) activeAudios.add(canonical);
   }
 
-  const activeWordAudios = new Set<string>();
-  const activeSentenceAudios = new Set<string>();
-
-  for (const gw of Object.values(store.words)) {
-    if (!gw) continue;
-    if (gw.wordAudio) activeWordAudios.add(gw.wordAudio);
-    const canonicalWord = getAudioInfo(gw.word || gw.id, {
-      category: "word",
-    })?.relPath;
-    if (canonicalWord) activeWordAudios.add(canonicalWord);
-
-    for (const ex of gw.examples || []) {
-      if (ex.sentenceAudio) activeSentenceAudios.add(ex.sentenceAudio);
-      if (ex.sentence) {
-        const canonicalSent = getAudioInfo(ex.sentence, {
-          category: "sentence",
-        })?.relPath;
-        if (canonicalSent) activeSentenceAudios.add(canonicalSent);
-      }
+  for (const rel of candidateAudios) {
+    if (rel && !activeAudios.has(rel)) {
+      await deleteAudioFile(rel);
     }
-  }
-
-  const toDelete: string[] = [];
-  for (const rel of candidateWordAudios) {
-    if (rel && !activeWordAudios.has(rel)) {
-      toDelete.push(rel);
-    }
-  }
-  for (const rel of candidateSentenceAudios) {
-    if (rel && !activeSentenceAudios.has(rel)) {
-      toDelete.push(rel);
-    }
-  }
-
-  for (const rel of toDelete) {
-    await deleteAudioFile(rel);
   }
 }
 
-export async function deleteWord(
+export async function deleteSentence(
   docKey: string,
-  wordId: string,
+  sentenceId: string,
   scope: "doc" | "all" = "doc",
 ): Promise<VocabSnapshot> {
   const key = sanitizeDocKey(docKey);
-  const normId = normalizeWordId(wordId);
   const [store, doc] = await Promise.all([
-    loadGlobalWords(),
+    loadGlobalSentences(),
     loadDoc(key),
     loadIndex(),
   ]);
 
-  const candidateWordAudios = new Set<string>();
-  const candidateSentenceAudios = new Set<string>();
+  const candidateAudios = new Set<string>();
   const affectedDocKeys = new Set<string>([key]);
+  const gs = store.sentences[sentenceId];
 
-  const gw = store.words[normId];
-  const collectWordAudio = (word?: GlobalVocabWord) => {
-    if (!word) return;
-    if (word.wordAudio) candidateWordAudios.add(word.wordAudio);
-    const canonical = getAudioInfo(word.word || word.id, {
-      category: "word",
-    })?.relPath;
-    if (canonical) candidateWordAudios.add(canonical);
-  };
-  const collectExampleAudio = (ex?: VocabExample) => {
-    if (!ex) return;
-    if (ex.sentenceAudio) candidateSentenceAudios.add(ex.sentenceAudio);
-    if (ex.sentence) {
-      const canonical = getAudioInfo(ex.sentence, {
-        category: "sentence",
-      })?.relPath;
-      if (canonical) candidateSentenceAudios.add(canonical);
-    }
+  const collectAudio = (entry?: GlobalSentenceEntry) => {
+    if (!entry) return;
+    if (entry.sentenceAudio) candidateAudios.add(entry.sentenceAudio);
+    const canonical = getAudioInfo(entry.sentence, { category: "sentence" })?.relPath;
+    if (canonical) candidateAudios.add(canonical);
   };
 
   if (scope === "all") {
-    if (gw) {
-      for (const dk of gw.docKeys || []) {
+    if (gs) {
+      for (const dk of gs.docKeys || []) {
         affectedDocKeys.add(sanitizeDocKey(dk));
       }
-      for (const ex of gw.examples || []) {
-        if (ex.docKey) affectedDocKeys.add(sanitizeDocKey(ex.docKey));
-        collectExampleAudio(ex);
+      for (const occ of gs.occurrences || []) {
+        if (occ.docKey) affectedDocKeys.add(sanitizeDocKey(occ.docKey));
       }
-      collectWordAudio(gw);
+      collectAudio(gs);
     }
-    delete store.words[normId];
-    globalWordsDirty = true;
+    delete store.sentences[sentenceId];
+    globalSentencesDirty = true;
 
     for (const dk of affectedDocKeys) {
       const targetDoc = await loadDoc(dk);
       const before = targetDoc.entries.length;
-      targetDoc.entries = targetDoc.entries.filter((e) => e.id !== normId);
+      targetDoc.entries = targetDoc.entries.filter((e) => e.id !== sentenceId);
       if (targetDoc.entries.length !== before) {
         dirtyDocs.add(dk);
       }
     }
   } else {
     const before = doc.entries.length;
-    doc.entries = doc.entries.filter((e) => e.id !== normId);
+    doc.entries = doc.entries.filter((e) => e.id !== sentenceId);
     if (doc.entries.length !== before) {
       dirtyDocs.add(key);
     }
-    if (gw) {
-      gw.docKeys = (gw.docKeys || []).filter((dk) => dk !== key);
-      const removedExamples = (gw.examples || []).filter(
-        (ex) => ex.docKey === key,
-      );
-      for (const ex of removedExamples) {
-        collectExampleAudio(ex);
-      }
-      gw.examples = (gw.examples || []).filter((ex) => ex.docKey !== key);
-
-      // No document references this word anymore -> remove global index entry & word MP3
-      if (gw.docKeys.length === 0 && gw.examples.length === 0) {
-        collectWordAudio(gw);
-        delete store.words[normId];
+    if (gs) {
+      gs.docKeys = (gs.docKeys || []).filter((dk) => dk !== key);
+      gs.occurrences = (gs.occurrences || []).filter((o) => o.docKey !== key);
+      // No document references this sentence anymore -> delete global entry & MP3
+      if (gs.docKeys.length === 0 && gs.occurrences.length === 0) {
+        collectAudio(gs);
+        delete store.sentences[sentenceId];
       } else {
-        gw.updatedAt = Date.now();
+        gs.updatedAt = Date.now();
       }
-      globalWordsDirty = true;
+      globalSentencesDirty = true;
     }
   }
 
-  // Immediately persist JSON changes (and delete any empty docs/<docKey>.json)
   for (const dk of affectedDocKeys) {
     if (dirtyDocs.has(dk)) {
       await flushDocNow(dk);
     }
   }
-  await flushGlobalWordsNow();
+  await flushGlobalSentencesNow();
   await flushIndexNow();
 
-  // Delete word/sentence MP3 files that now have zero remaining references
-  await cleanupUnreferencedAudio(
-    store,
-    candidateWordAudios,
-    candidateSentenceAudios,
-  );
+  await cleanupUnreferencedSentenceAudio(store, candidateAudios);
 
   emitUpdateToAllSubscribers();
   return buildSnapshotSync(key, doc, store);
 }
 
+// Backwards-compatible aliases used by existing reader bridge wiring
+export const lookupWord = lookupSentence;
+export const deleteWord = deleteSentence;
 export async function deleteExample(
   docKey: string,
-  wordId: string,
-  exampleId: string,
+  sentenceId: string,
+  _exampleId?: string,
 ): Promise<VocabSnapshot> {
-  const key = sanitizeDocKey(docKey);
-  const normId = normalizeWordId(wordId);
-  const [store, doc] = await Promise.all([
-    loadGlobalWords(),
-    loadDoc(key),
-    loadIndex(),
-  ]);
-
-  const gw = store.words[normId];
-  if (!gw) {
-    return buildSnapshotSync(key, doc, store);
-  }
-
-  const targetEx = (gw.examples || []).find((ex) => ex.id === exampleId);
-  if (!targetEx) {
-    return buildSnapshotSync(key, doc, store);
-  }
-
-  const candidateWordAudios = new Set<string>();
-  const candidateSentenceAudios = new Set<string>();
-  const exDocKey = sanitizeDocKey(targetEx.docKey || key);
-
-  if (targetEx.sentenceAudio) candidateSentenceAudios.add(targetEx.sentenceAudio);
-  if (targetEx.sentence) {
-    const canonical = getAudioInfo(targetEx.sentence, {
-      category: "sentence",
-    })?.relPath;
-    if (canonical) candidateSentenceAudios.add(canonical);
-  }
-
-  gw.examples = gw.examples.filter((ex) => ex.id !== exampleId);
-
-  // Sync the source document's occurrences for this word
-  const exDoc = await loadDoc(exDocKey);
-  const ref = exDoc.entries.find((e) => e.id === normId);
-  const stillHasExamplesInExDoc = gw.examples.some((ex) => ex.docKey === exDocKey);
-  if (ref) {
-    const targetSentKey = canonicalAudioKey(targetEx.sentence, "sentence");
-    ref.occurrences = (ref.occurrences || []).filter(
-      (o) => canonicalAudioKey(o.sentence || "", "sentence") !== targetSentKey,
-    );
-    if (ref.occurrences.length === 0 && !stillHasExamplesInExDoc) {
-      exDoc.entries = exDoc.entries.filter((e) => e.id !== normId);
-      gw.docKeys = (gw.docKeys || []).filter((dk) => dk !== exDocKey);
-    } else if (ref.occurrences.length > 0) {
-      const latest = ref.occurrences[ref.occurrences.length - 1];
-      ref.pageIndex = latest.pageIndex;
-      ref.pageLabel = latest.pageLabel;
-      ref.rects = latest.rects.map((r) => [...r]);
-    }
-    dirtyDocs.add(exDocKey);
-  } else if (!stillHasExamplesInExDoc) {
-    gw.docKeys = (gw.docKeys || []).filter((dk) => dk !== exDocKey);
-  }
-
-  // If removing this example left the word with zero document references, remove the word & its audio too
-  if (gw.docKeys.length === 0 && gw.examples.length === 0) {
-    if (gw.wordAudio) candidateWordAudios.add(gw.wordAudio);
-    const canonicalWord = getAudioInfo(gw.word || gw.id, {
-      category: "word",
-    })?.relPath;
-    if (canonicalWord) candidateWordAudios.add(canonicalWord);
-    delete store.words[normId];
-  } else {
-    gw.updatedAt = Date.now();
-  }
-  globalWordsDirty = true;
-
-  if (dirtyDocs.has(exDocKey)) {
-    await flushDocNow(exDocKey);
-  }
-  await flushGlobalWordsNow();
-  await flushIndexNow();
-
-  await cleanupUnreferencedAudio(
-    store,
-    candidateWordAudios,
-    candidateSentenceAudios,
-  );
-
-  emitUpdateToAllSubscribers();
-  return buildSnapshotSync(key, doc, store);
+  return deleteSentence(docKey, sentenceId, "doc");
 }

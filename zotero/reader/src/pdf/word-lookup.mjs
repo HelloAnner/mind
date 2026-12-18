@@ -1,7 +1,7 @@
-const HIT_PADDING_PT = 2.8;
-const MAX_SENTENCE_BACK_CHARS = 280;
-const MAX_SENTENCE_FWD_CHARS = 320;
-const MAX_SENTENCE_LENGTH = 360;
+const HIT_PADDING_PT = 3.2;
+const MAX_SENTENCE_BACK_CHARS = 360;
+const MAX_SENTENCE_FWD_CHARS = 420;
+const MAX_SENTENCE_LENGTH = 500;
 
 const CONTINUATION_END_WORDS = new Set([
 	'a', 'an', 'the', 'and', 'or', 'but', 'nor', 'for', 'yet', 'so',
@@ -114,15 +114,57 @@ function isWordJoinerAt(chars, idx) {
 	return false;
 }
 
-function getWordRectsFromChars(wordChars) {
+function canonicalSentenceKey(raw) {
+	return String(raw || '')
+		.replace(/\u00AD/g, '')
+		.replace(/[\r\n\t]+/g, ' ')
+		.replace(/[\u2018\u2019\u2032]/g, "'")
+		.replace(/[\u201C\u201D]/g, '"')
+		.replace(/[\u2010\u2011\u2012\u2013\u2014]/g, '-')
+		.replace(/\s+/g, ' ')
+		.trim()
+		.toLowerCase();
+}
+
+function fnv1aHex(input) {
+	let h1 = 0x811c9dc5;
+	let h2 = 0x811c9dc5;
+	for (let i = 0; i < input.length; i++) {
+		let ch = input.charCodeAt(i);
+		h1 ^= ch;
+		h1 = Math.imul(h1, 0x01000193);
+		h2 ^= ch ^ (i & 0xff);
+		h2 = Math.imul(h2, 0x01000193);
+	}
+	return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function getSentenceRectsFromChars(sentenceChars) {
 	let lineRects = [];
 	let current = null;
-	for (let ch of wordChars) {
-		if (ch.ignorable) continue;
+	let currentCy = null;
+	let currentFs = 10;
+
+	for (let ch of sentenceChars) {
+		if (!ch || ch.ignorable) continue;
 		let r = getCharRect(ch);
 		if (!r) continue;
+		let cy = (r[1] + r[3]) / 2;
+		let fs = getEffectiveFontSize(ch) || 10;
+
+		if (
+			current
+			&& (Math.abs(cy - currentCy) > Math.max(currentFs, fs) * 0.6
+				|| r[0] < current[0] - Math.max(currentFs, fs) * 0.8)
+		) {
+			lineRects.push(current);
+			current = null;
+		}
+
 		if (!current) {
 			current = r.slice();
+			currentCy = cy;
+			currentFs = fs;
 		}
 		else {
 			current = [
@@ -132,9 +174,10 @@ function getWordRectsFromChars(wordChars) {
 				Math.max(current[3], r[3]),
 			];
 		}
-		if (ch.lineBreakAfter) {
+		if (ch.lineBreakAfter || ch.paragraphBreakAfter) {
 			lineRects.push(current);
 			current = null;
+			currentCy = null;
 		}
 	}
 	if (current) {
@@ -539,21 +582,37 @@ function extractContainingSentence(chars, wordStart, wordEnd, word) {
 		}
 	}
 
+	// Trim leading stray punctuation/bullets on char indices so underlines start cleanly
+	let leadingStrayRe = /^[\s•·▪▫◦‣⁃●○■□\-–—:;,.]$/;
+	while (sentStart <= sentEnd && (!chars[sentStart] || chars[sentStart].ignorable || leadingStrayRe.test(chars[sentStart].c))) {
+		sentStart++;
+	}
+	while (sentEnd >= sentStart && (!chars[sentEnd] || chars[sentEnd].ignorable)) {
+		sentEnd--;
+	}
+	if (sentStart > sentEnd) {
+		return { sentence: '', sentStart, sentEnd };
+	}
+
 	let sentence = buildSentenceText(chars.slice(sentStart, sentEnd + 1));
 
 	// Trim leading stray punctuation/bullets
 	sentence = sentence.replace(/^[\s•·▪▫◦‣⁃●○■□\-–—:;,.]+/, '').trim();
 
-	return trimOverlongSentence(sentence, word);
+	return {
+		sentence: trimOverlongSentence(sentence, word || ''),
+		sentStart,
+		sentEnd,
+	};
 }
 
 /**
- * Hit-test a single PDF click position to extract the clicked English word,
- * its exact PDF rectangles, and the full sentence containing it.
+ * Hit-test a single PDF click position to extract the full containing sentence
+ * and its multi-line PDF rectangles.
  *
  * @param {Array} pdfPages - PDFView's `_pdfPages` array
  * @param {{ pageIndex: number, rects: number[][] }} position
- * @returns {{ word: string, id: string, sentence: string, position: { pageIndex: number, rects: number[][] } } | null}
+ * @returns {{ id: string, sentence: string, position: { pageIndex: number, rects: number[][] } } | null}
  */
 export function getClickedWordAndSentence(pdfPages, position) {
 	if (!position || !Array.isArray(position.rects) || !position.rects.length) {
@@ -572,73 +631,50 @@ export function getClickedWordAndSentence(pdfPages, position) {
 		return null;
 	}
 
-	if (!isWordJoinerAt(chars, hitIdx)) {
+	// Expand anchor around clicked token if possible (used only to center trimOverlongSentence if huge)
+	let anchorStart = hitIdx;
+	let anchorEnd = hitIdx;
+	if (isWordJoinerAt(chars, hitIdx)) {
+		while (anchorStart > 0) {
+			let prev = chars[anchorStart - 1];
+			if (!prev || prev.paragraphBreakAfter || prev.spaceAfter) break;
+			if (prev.lineBreakAfter && !HYPHEN_CHARS.has(prev.c)) break;
+			if (!isWordJoinerAt(chars, anchorStart - 1)) break;
+			anchorStart--;
+		}
+		while (anchorEnd + 1 < chars.length) {
+			let curr = chars[anchorEnd];
+			if (!curr || curr.paragraphBreakAfter || curr.spaceAfter) break;
+			if (curr.lineBreakAfter && !HYPHEN_CHARS.has(curr.c)) break;
+			if (!isWordJoinerAt(chars, anchorEnd + 1)) break;
+			anchorEnd++;
+		}
+	}
+	let anchorWord = buildWordText(chars.slice(anchorStart, anchorEnd + 1));
+
+	let { sentence, sentStart, sentEnd } = extractContainingSentence(
+		chars,
+		anchorStart,
+		anchorEnd,
+		anchorWord,
+	);
+	if (!sentence || !/[A-Za-z0-9\u4e00-\u9fff]{2,}|[A-Za-z].*[A-Za-z]/.test(sentence)) {
 		return null;
 	}
 
-	let startIdx = hitIdx;
-	while (startIdx > 0) {
-		let prev = chars[startIdx - 1];
-		if (!prev || prev.paragraphBreakAfter || prev.spaceAfter) {
-			break;
-		}
-		if (prev.lineBreakAfter && !HYPHEN_CHARS.has(prev.c)) {
-			break;
-		}
-		if (!isWordJoinerAt(chars, startIdx - 1)) {
-			break;
-		}
-		startIdx--;
-	}
-
-	let endIdx = hitIdx;
-	while (endIdx + 1 < chars.length) {
-		let curr = chars[endIdx];
-		if (!curr || curr.paragraphBreakAfter || curr.spaceAfter) {
-			break;
-		}
-		if (curr.lineBreakAfter && !HYPHEN_CHARS.has(curr.c)) {
-			break;
-		}
-		if (!isWordJoinerAt(chars, endIdx + 1)) {
-			break;
-		}
-		endIdx++;
-	}
-
-	// Trim leading/trailing non-letters
-	while (startIdx <= endIdx && !isAsciiLetter(chars[startIdx].c)) {
-		startIdx++;
-	}
-	while (endIdx >= startIdx && !isAsciiLetter(chars[endIdx].c)) {
-		endIdx--;
-	}
-	if (startIdx > endIdx) {
-		return null;
-	}
-
-	let wordChars = chars.slice(startIdx, endIdx + 1);
-	let word = buildWordText(wordChars);
-
-	// Must be a valid English word (at least 2 ASCII letters, reasonable length)
-	if (!/^[A-Za-z][A-Za-z'-]{1,48}$/.test(word)) {
-		return null;
-	}
-	let letterCount = (word.match(/[A-Za-z]/g) || []).length;
-	if (letterCount < 2) {
-		return null;
-	}
-
-	let rects = getWordRectsFromChars(wordChars);
+	let sentenceChars = chars.slice(sentStart, sentEnd + 1);
+	let rects = getSentenceRectsFromChars(sentenceChars);
 	if (!rects.length) {
 		return null;
 	}
 
-	let sentence = extractContainingSentence(chars, startIdx, endIdx, word);
+	let key = canonicalSentenceKey(sentence);
+	if (!key) {
+		return null;
+	}
 
 	return {
-		word,
-		id: word.toLowerCase(),
+		id: fnv1aHex(key),
 		sentence,
 		position: {
 			pageIndex,
@@ -646,3 +682,5 @@ export function getClickedWordAndSentence(pdfPages, position) {
 		},
 	};
 }
+
+export const getClickedSentence = getClickedWordAndSentence;

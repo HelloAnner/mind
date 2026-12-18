@@ -606,14 +606,14 @@ class Reader {
 				for (let key of ['primaryViewWordLookupPopup', 'secondaryViewWordLookupPopup']) {
 					let popup = this._state[key];
 					if (popup) {
-						let match = entries.find(e => e.id === popup.wordId)
-							|| allEntries.find(e => e.id === popup.wordId);
-						if (match && (match.translation || match.phonetic)) {
+						let targetId = popup.sentenceId || popup.wordId;
+						let match = entries.find(e => e.id === targetId)
+							|| allEntries.find(e => e.id === targetId);
+						if (match && match.translation) {
 							patch[key] = {
 								...popup,
 								translation: match.translation || popup.translation,
-								phonetic: match.phonetic || popup.phonetic,
-								loading: match.translation ? false : popup.loading,
+								loading: false,
 							};
 						}
 					}
@@ -634,8 +634,9 @@ class Reader {
 					if (popup && popup.requestId === requestId) {
 						patch[key] = {
 							...popup,
+							sentenceId: entry?.id || popup.sentenceId,
+							sentence: entry?.sentence || popup.sentence,
 							translation: entry?.translation || popup.translation || '',
-							phonetic: entry?.phonetic || popup.phonetic || '',
 							loading: false,
 						};
 						changed = true;
@@ -2908,7 +2909,7 @@ class Reader {
 	}
 
 	_handleWordClick(primary, hit) {
-		if (!hit || !hit.word || !hit.position || !hit.rect) {
+		if (!hit || !hit.sentence || !hit.position || !hit.rect) {
 			return;
 		}
 		let requestId = `wl-${++this._wordLookupSeq}`;
@@ -2916,10 +2917,9 @@ class Reader {
 			|| this._state.allVocabEntries.find(e => e.id === hit.id);
 		let popup = {
 			requestId,
-			word: hit.word,
-			wordId: hit.id,
+			sentenceId: hit.id,
+			sentence: hit.sentence,
 			translation: existing?.translation || '',
-			phonetic: existing?.phonetic || '',
 			loading: !existing?.translation,
 			rect: hit.rect,
 			position: hit.position,
@@ -2931,8 +2931,7 @@ class Reader {
 		window.dispatchEvent(new CustomEvent('zotero-mind-vocab-lookup', {
 			detail: {
 				requestId,
-				word: hit.word,
-				sentence: hit.sentence || '',
+				sentence: hit.sentence,
 				pageIndex: hit.position.pageIndex,
 				pageLabel: hit.pageLabel || '',
 				rects: hit.position.rects,

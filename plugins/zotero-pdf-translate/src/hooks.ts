@@ -21,11 +21,13 @@ import {
 } from "./modules/tts";
 import {
   deleteExample,
+  deleteSentence,
   deleteWord,
   flushAllVocab,
   getAllVocab,
   getDocVocab,
   getVocabSnapshot,
+  lookupSentence,
   lookupWord,
   subscribeVocab,
 } from "./modules/vocab";
@@ -96,7 +98,9 @@ async function onStartup() {
     getVocabSnapshot,
     getDocVocab,
     getAllVocab,
+    lookupSentence,
     lookupWord,
+    deleteSentence,
     deleteWord,
     deleteExample,
     subscribeVocab,
