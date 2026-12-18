@@ -21,6 +21,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	const LS_COLLAPSED = 'zotero.workspace.sidebarCollapsed';
 	const LS_RECENT = 'zotero.workspace.recentDocs';
 	const LS_RECENT_DISMISSED = 'zotero.workspace.recentDismissed';
+	const LS_ADDED_DISMISSED = 'zotero.workspace.addedDismissed';
 	const LS_ACTIVE_PANEL = 'zotero.workspace.activePanel';
 
 	const DEFAULT_WIDTH = 248;
@@ -163,6 +164,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	let _lastActiveDocItemID = null;
 	let _recentDocs = [];
 	let _dismissedRecentIDs = new Set();
+	let _dismissedAddedIDs = new Set();
 	let _lastRecordedActiveItemID = null;
 	let _fallbackRecentDocs = [];
 	let _recentlyAddedDocs = [];
@@ -260,6 +262,11 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				let parsed = JSON.parse(rawDismissed);
 				if (Array.isArray(parsed)) _dismissedRecentIDs = new Set(parsed);
 			}
+			let rawAddedDismissed = window.localStorage?.getItem(LS_ADDED_DISMISSED);
+			if (rawAddedDismissed) {
+				let parsed = JSON.parse(rawAddedDismissed);
+				if (Array.isArray(parsed)) _dismissedAddedIDs = new Set(parsed);
+			}
 		}
 		catch (_) {}
 	}
@@ -284,6 +291,20 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		_dismissedRecentIDs.add(itemID);
 		saveRecentDocs();
 		saveDismissedRecent();
+	}
+
+	function saveDismissedAdded() {
+		try {
+			window.localStorage?.setItem(LS_ADDED_DISMISSED, JSON.stringify([..._dismissedAddedIDs]));
+		}
+		catch (_) {}
+	}
+
+	function dismissAddedDoc(itemID) {
+		if (!itemID) return;
+		_dismissedAddedIDs.add(itemID);
+		_recentlyAddedDocs = _recentlyAddedDocs.filter(x => x.itemID !== itemID);
+		saveDismissedAdded();
 	}
 
 	function recordRecentDoc(entry, { allowUndismiss = true } = {}) {
@@ -380,7 +401,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			let byModified = candidates.slice().sort((a, b) => (b.dateModified || '').localeCompare(a.dateModified || ''));
 			let byAdded = candidates.slice().sort((a, b) => (b.dateAdded || '').localeCompare(a.dateAdded || ''));
 			_fallbackRecentDocs = byModified.slice(0, 14);
-			_recentlyAddedDocs = byAdded.slice(0, 30);
+			_recentlyAddedDocs = byAdded;
 			_unfiledReadableDocs = unfiled;
 			scheduleRender();
 		}
@@ -885,6 +906,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		});
 		let list = [];
 		for (let doc of _recentlyAddedDocs) {
+			if (_dismissedAddedIDs.has(doc.itemID)) continue;
 			let it = Zotero.Items.get(doc.itemID);
 			if (!it || it.deleted) continue;
 			let openInfo = openByItemID.get(doc.itemID) || null;
@@ -1445,6 +1467,14 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 						h('div', { className: 'zws-doc-body' },
 							h('div', { className: 'zws-doc-title' }, doc.title),
 							h('div', { className: 'zws-doc-meta' }, ...metaNodes)
+						),
+						h('div', { className: 'zws-doc-actions' },
+							h('button', {
+								type: 'button',
+								className: 'zws-micro-btn is-close',
+								title: '从最近添加移除',
+								dataset: { action: 'remove-added', itemId: doc.itemID },
+							}, createSvgIcon('close'))
 						)
 					)
 				)
@@ -1919,10 +1949,16 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				});
 			}
 
-			// 5. Remove from Recently Read (when in Recent panel)
+			// 5. Remove from Recently Read / Recently Added list
 			if (_activePanel === 'recent') {
 				addMenuItem('从最近阅读清除', () => {
 					dismissRecentDoc(itemId);
+					scheduleRender(0);
+				});
+			}
+			else if (_activePanel === 'added') {
+				addMenuItem('从最近添加移除', () => {
+					dismissAddedDoc(itemId);
 					scheduleRender(0);
 				});
 			}
@@ -2102,6 +2138,15 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				let itemId = parseInt(actionEl.dataset.itemId, 10);
 				if (!Number.isNaN(itemId)) {
 					dismissRecentDoc(itemId);
+					scheduleRender(0);
+				}
+				return;
+			}
+			if (action === 'remove-added') {
+				e.stopPropagation();
+				let itemId = parseInt(actionEl.dataset.itemId, 10);
+				if (!Number.isNaN(itemId)) {
+					dismissAddedDoc(itemId);
 					scheduleRender(0);
 				}
 				return;
