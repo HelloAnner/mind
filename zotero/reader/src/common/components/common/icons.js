@@ -141,6 +141,15 @@ export function IconCheck20() {
 	);
 }
 
+export function IconCopyTitle20() {
+	return (
+		<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20" fill="none">
+			<rect x="3.25" y="3.75" width="13.5" height="12.5" rx="2" stroke="currentColor" strokeWidth="1.4"/>
+			<path d="M6.5 7.75h7M10 7.75v5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/>
+		</svg>
+	);
+}
+
 export function IconVocab20() {
 	return (
 		<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20" fill="none">

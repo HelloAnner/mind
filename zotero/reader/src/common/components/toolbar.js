@@ -3,7 +3,7 @@ import { Localized, useLocalization } from "@fluent/react";
 import cx from 'classnames';
 import CustomSections from './common/custom-sections';
 import { ReaderContext } from '../reader';
-import { IconColor20, IconCopyFile20, IconCheck20, IconVocab20 } from './common/icons';
+import { IconColor20, IconCopyFile20, IconCopyTitle20, IconCheck20, IconVocab20 } from './common/icons';
 
 import IconSidebar from '../../../res/icons/20/sidebar.svg';
 import IconSidebarBottom from '../../../res/icons/20/sidebar-bottom.svg';
@@ -31,7 +31,9 @@ import ProgressRing from './common/progress-ring';
 function Toolbar(props) {
 	const pageInputRef = useRef();
 	const copyResetTimerRef = useRef(null);
+	const copyTitleResetTimerRef = useRef(null);
 	const [copiedFile, setCopiedFile] = useState(false);
+	const [copiedTitle, setCopiedTitle] = useState(false);
 	const { platform } = useContext(ReaderContext);
 
 	const { l10n } = useLocalization();
@@ -41,8 +43,33 @@ function Toolbar(props) {
 			if (copyResetTimerRef.current) {
 				clearTimeout(copyResetTimerRef.current);
 			}
+			if (copyTitleResetTimerRef.current) {
+				clearTimeout(copyTitleResetTimerRef.current);
+			}
 		};
 	}, []);
+
+	async function handleCopyTitleClick() {
+		if (!props.onCopyTitle) {
+			return;
+		}
+		try {
+			let ok = await props.onCopyTitle();
+			if (ok) {
+				setCopiedTitle(true);
+				if (copyTitleResetTimerRef.current) {
+					clearTimeout(copyTitleResetTimerRef.current);
+				}
+				copyTitleResetTimerRef.current = setTimeout(() => {
+					setCopiedTitle(false);
+					copyTitleResetTimerRef.current = null;
+				}, 1600);
+			}
+		}
+		catch (e) {
+			// Ignore copy errors in UI
+		}
+	}
 
 	async function handleCopyFileClick() {
 		if (!props.onCopyFile) {
@@ -303,6 +330,15 @@ function Toolbar(props) {
 			</div>
 			<div className="end">
 				<CustomSections type="Toolbar"/>
+				{platform === 'zotero' && props.onCopyTitle && (
+					<button
+						id="copyTitle"
+						className={cx('toolbar-button copy-title', { copied: copiedTitle })}
+						title={copiedTitle ? '已复制文档名称' : '复制当前文档名称'}
+						tabIndex={-1}
+						onClick={handleCopyTitleClick}
+					>{copiedTitle ? <IconCheck20/> : <IconCopyTitle20/>}</button>
+				)}
 				{props.type === 'pdf' && (
 					<button
 						id="vocabSidebarToggle"

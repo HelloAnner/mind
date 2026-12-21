@@ -954,6 +954,35 @@ class ReaderInstance {
 				Zotero.debug('toggle context pane');
 				this._window.ZoteroContextPane?.togglePane();
 			},
+			onCopyTitle: () => {
+				let targetWindow = this._iframeWindow;
+				return new targetWindow.Promise(async (resolve) => {
+					let ok = false;
+					try {
+						let parent = this._item?.parentItem && !this._item.parentItem.deleted
+							? this._item.parentItem
+							: null;
+						let title = String(
+							parent?.getField?.('title')
+							|| this._item?.getField?.('title')
+							|| this._title
+							|| ''
+						).trim();
+						if (title) {
+							Components.classes['@mozilla.org/widget/clipboardhelper;1']
+								.getService(Components.interfaces.nsIClipboardHelper)
+								.copyString(title);
+							ok = true;
+						}
+					}
+					catch (e) {
+						Zotero.logError(e);
+					}
+					if (!Components.utils.isDeadWrapper(targetWindow)) {
+						resolve(ok);
+					}
+				});
+			},
 			onCopyFile: () => {
 				let targetWindow = this._iframeWindow;
 				return new targetWindow.Promise(async (resolve) => {
