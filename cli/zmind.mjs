@@ -2,6 +2,14 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {
+	archivePdfSource,
+	findSourceByAnyKey,
+	findSourceRecord,
+	forkSourceToWorkDir,
+	listSourceRecords,
+	removeSourceRecord,
+} from './mind-sources.mjs';
 
 const DEFAULT_PORT = parseInt(process.env.ZMIND_PORT || '23119', 10);
 const TOKEN_PATH = process.env.ZMIND_TOKEN_FILE || path.join(os.homedir(), '.config', 'zmind', 'token');
@@ -69,6 +77,16 @@ Commands:
   item move <key>        Manage collections [--add <key|path>] [--remove <key|path>]
   item import <file>     Import local PDF/EPUB [--collection <key|path>] [--title "..."]
                                                [--tags a,b] [--parent <itemKey>]
+                                               [--source-dir <dir>] [--tex <file.tex>]
+                                               [--based-on <oldKey>] [--note "..."]
+
+  source list            List PDFs with archived native LaTeX/SVG sources [--query q] [--series id]
+  source get [key]       Inspect native LaTeX/SVG source & version lineage (default: active reader)
+  source fork [key]      Copy native .tex + figures/*.svg into an editable work dir for v2/v3 revision
+                         [--out <workDir>] (default: active reader)
+  source attach [key]    Archive & bind native LaTeX/SVG sources to an existing Zotero item
+                         (--source-dir <dir> | --tex <file.tex>) [--based-on <oldKey>] [--note "..."]
+  source remove <key>    Remove source index entry [--delete-files]
 
   ann list [key]         List annotations/highlights (default: active reader)
                          [--color yellow|red|green|blue|purple|magenta|orange|gray|#hex]
@@ -88,6 +106,16 @@ Commands:
                                       [--add-tag a,b] [--remove-tag c] [--html]
   note append <noteKey>  Append content [--text "..." | --file path.md | --stdin] [--html]
   note delete <noteKey>  Move note to trash [--permanent]
+
+PDF Source Provenance & Revision Workflow (for AI):
+  All generated PDF native sources (.tex + figures/*.svg) are stored under ~/Zotero/mind-sources/
+  with index ~/Zotero/mind-sources/index.json (never overwrites historical PDFs or sources).
+  1. New PDF:   Always archive native sources when importing:
+                zmind item import <out.pdf> --collection "<cat>" --title "<title>" --source-dir <srcDir>
+  2. Revise PDF: Check provenance first, then fork & edit original LaTeX/SVG instead of rewriting:
+                zmind source get [key]          # or zmind context / zmind item get [key]
+                zmind source fork [key]         # creates editable copy + prints compile & import cmds
+                # edit .tex & figures/*.svg -> rebuild PDF -> import as v2/v3 with --based-on <oldKey>
 `);
 }
 
@@ -100,6 +128,7 @@ function parseArgs(argv) {
 		'permanent', 'standalone', 'html', 'stdin', 'tree',
 		'parents', 'if-not-exists', 'allow-duplicate', 'root',
 		'delete-items', 'colored', 'include-orphans', 'any',
+		'delete-files',
 	]);
 
 	function setFlag(k, v) {
@@ -327,12 +356,29 @@ async function main() {
 
 	if (cmd === 'context') {
 		const data = await apiRequest('GET', '/mind/context', { port });
+		if (data.activeReader) {
+			const src = findSourceByAnyKey([data.activeReader.itemKey, data.activeReader.parentItemKey]);
+			if (src) {
+				data.activeReader.source = {
+					recordId: src.recordId,
+					versionLabel: src.versionLabel,
+					absSourceDir: src.absSourceDir,
+					absMainTex: src.absMainTex,
+					svgCount: src.svgCount,
+					nextVersionLabel: src.nextVersionLabel,
+				};
+			}
+		}
 		outputResult(data, asJson, (d) => {
 			if (d.activeReader) {
 				const r = d.activeReader;
 				console.log(`Active Reader: [${r.itemKey}] ${r.title}`);
 				console.log(`  Page: ${r.currentPage || '?'}/${r.pagesCount || '?'} | Annotations: ${r.annotationCount} | Parent: ${r.parentItemKey || '-'}`);
 				if (r.filePath) console.log(`  File: ${r.filePath}`);
+				if (r.source) {
+					console.log(`  Source: [${r.source.versionLabel}] ${r.source.absMainTex || r.source.absSourceDir} (${r.source.svgCount} SVG)`);
+					console.log(`  Revise: zmind source fork ${r.itemKey}`);
+				}
 				if (r.selectionText) console.log(`  Selection: ${truncate(r.selectionText, 120)}`);
 			}
 			else {
@@ -842,6 +888,15 @@ async function main() {
 		if (sub === 'get') {
 			const key = rest[0] || '';
 			const data = await apiRequest('GET', '/mind/items/get', { port, query: { key } });
+			const candidateKeys = [
+				data.item?.key,
+				data.item?.parentKey,
+				...(data.item?.attachments || []).map(a => a.key),
+			].filter(Boolean);
+			const src = findSourceByAnyKey(candidateKeys);
+			if (src) {
+				data.item.source = src;
+			}
 			outputResult(data, asJson, (d) => {
 				const it = d.item;
 				console.log(`[${it.key}] (${it.itemType}) ${it.title}`);
@@ -850,6 +905,10 @@ async function main() {
 				if (it.collections.length) console.log(`  Collections: ${it.collections.join(', ')}`);
 				if (it.tags.length) console.log(`  Tags: ${it.tags.join(', ')}`);
 				if (it.filePath) console.log(`  File: ${it.filePath}`);
+				if (it.source) {
+					console.log(`  Source: [${it.source.versionLabel}] ${it.source.absMainTex || it.source.absSourceDir} (${it.source.svgCount} SVG)`);
+					console.log(`  Revise: zmind source fork ${it.source.itemKey}   (next: ${it.source.nextVersionLabel})`);
+				}
 				if (it.attachments?.length) {
 					console.log(`  Attachments (${it.attachments.length}):`);
 					for (const a of it.attachments) {
@@ -919,8 +978,13 @@ async function main() {
 		}
 		if (sub === 'import') {
 			const fileArg = rest[0];
-			if (!fileArg) throw new Error('Usage: zmind item import <filePath> [--collection <key|path>] [--title "..."] [--tags a,b]');
+			if (!fileArg) throw new Error('Usage: zmind item import <filePath> [--collection <key|path>] [--title "..."] [--tags a,b] [--source-dir <dir>] [--tex <file.tex>] [--based-on <oldKey>]');
 			const filePath = path.resolve(fileArg);
+			const sourceDirFlag = flags['source-dir'] && flags['source-dir'] !== true ? String(flags['source-dir']) : null;
+			const texFlag = flags.tex && flags.tex !== true ? String(flags.tex) : null;
+			const basedOnFlag = flags['based-on'] && flags['based-on'] !== true ? String(flags['based-on']) : null;
+			const noteFlag = flags.note && flags.note !== true ? String(flags.note) : '';
+
 			const data = await apiRequest('POST', '/mind/items/import', {
 				port,
 				body: {
@@ -931,12 +995,222 @@ async function main() {
 					parentKey: flags.parent || null,
 				},
 			});
+
+			if (sourceDirFlag || texFlag) {
+				const it = data.item || {};
+				const attKey = it.attachments?.[0]?.key || it.key;
+				const sourceRecord = archivePdfSource({
+					sourceDir: sourceDirFlag,
+					texFile: texFlag,
+					itemKey: it.key,
+					attachmentKey: attKey,
+					parentItemKey: flags.parent && flags.parent !== true ? String(flags.parent) : (it.parentKey || null),
+					title: it.title || (flags.title && flags.title !== true ? String(flags.title) : path.basename(filePath, path.extname(filePath))),
+					collections: Array.isArray(it.collections) ? it.collections : (flags.collection ? [String(flags.collection)] : []),
+					tags: Array.isArray(it.tags) ? it.tags : splitCsv(flags.tags),
+					pdfPath: it.filePath || filePath,
+					basedOn: basedOnFlag,
+					note: noteFlag,
+				});
+				data.source = sourceRecord;
+			}
+
 			outputResult(data, asJson, (d) => {
 				console.log(`Imported [${d.item.key}] ${d.item.title} -> ${d.item.collections.join(', ') || 'My Library'}`);
+				if (d.source) {
+					console.log(`Archived Source [${d.source.versionLabel}]: ${d.source.absSourceDir} (tex: ${d.source.mainTex}, ${d.source.svgCount} SVG)`);
+					if (d.source.basedOnKey) {
+						console.log(`  Lineage: based on [${d.source.basedOnKey}] -> ${d.source.recordId}`);
+					}
+				}
 			});
 			return;
 		}
 		throw new Error(`Unknown item subcommand: ${sub}`);
+	}
+
+	if (cmd === 'source' || cmd === 'sources' || cmd === 'src') {
+		const resolveTargetKey = async (explicitRef) => {
+			if (explicitRef) return String(explicitRef).trim();
+			const ctx = await apiRequest('GET', '/mind/context', { port });
+			if (ctx.activeReader?.itemKey) {
+				return {
+					primaryKey: ctx.activeReader.itemKey,
+					fallbackKey: ctx.activeReader.parentItemKey || null,
+				};
+			}
+			throw new Error('No key specified and no active Reader tab. Pass <itemKey|seriesId> or open a PDF in Zotero.');
+		};
+
+		if (!sub || sub === 'list' || sub === 'ls') {
+			const data = listSourceRecords({
+				query: flags.query && flags.query !== true ? String(flags.query) : '',
+				series: flags.series && flags.series !== true ? String(flags.series) : '',
+				limit: flags.limit ? parseInt(flags.limit, 10) : 50,
+			});
+			outputResult({ ok: true, ...data }, asJson, (d) => {
+				console.log(`Archived PDF Sources (${d.count}/${d.total}) in ${d.sourcesRoot}:`);
+				if (!d.sources.length) {
+					console.log('  (none yet — import with: zmind item import <file.pdf> --source-dir <dir>)');
+					return;
+				}
+				for (const s of d.sources) {
+					const cols = s.collections?.length ? ` · ${s.collections.join(', ')}` : '';
+					const lineage = s.basedOnKey ? ` (from ${s.basedOnKey})` : '';
+					console.log(`[${s.itemKey}] ${s.versionLabel}  ${truncate(s.title, 72)}${cols}${lineage}`);
+					console.log(`    Dir: ${s.absSourceDir}  (${s.mainTex}, ${s.svgCount} SVG${s.exists ? '' : ' — MISSING'})`);
+				}
+			});
+			return;
+		}
+
+		if (sub === 'get' || sub === 'show' || sub === 'info') {
+			const resolved = await resolveTargetKey(rest[0] || flags.key);
+			let source = null;
+			if (typeof resolved === 'string') {
+				source = findSourceRecord(resolved);
+				if (!source) {
+					// Fallback: resolve item -> attachment/parent keys via Zotero bridge
+					try {
+						const itemData = await apiRequest('GET', '/mind/items/get', { port, query: { key: resolved } });
+						const keys = [
+							itemData.item?.key,
+							itemData.item?.parentKey,
+							...(itemData.item?.attachments || []).map(a => a.key),
+						].filter(Boolean);
+						source = findSourceByAnyKey(keys);
+					}
+					catch (_) {}
+				}
+			}
+			else {
+				source = findSourceByAnyKey([resolved.primaryKey, resolved.fallbackKey]);
+			}
+
+			if (!source) {
+				const refLabel = typeof resolved === 'string' ? resolved : resolved.primaryKey;
+				const missingRes = {
+					ok: true,
+					found: false,
+					key: refLabel,
+					source: null,
+					hint: `No native LaTeX/SVG source archived for [${refLabel}]. Attach one with: zmind source attach ${refLabel} --source-dir <dir>`,
+				};
+				outputResult(missingRes, asJson, (d) => {
+					console.log(d.hint);
+				});
+				return;
+			}
+
+			outputResult({ ok: true, found: true, source }, asJson, (d) => {
+				const s = d.source;
+				console.log(`[${s.itemKey}] ${s.versionLabel}  ${s.title}`);
+				console.log(`  Series:      ${s.seriesId} (next: ${s.nextVersionLabel})`);
+				if (s.collections?.length) console.log(`  Collections: ${s.collections.join(', ')}`);
+				console.log(`  Source Dir:  ${s.absSourceDir}${s.exists ? '' : ' (MISSING ON DISK)'}`);
+				console.log(`  Main TeX:    ${s.absMainTex}`);
+				if (s.absSvgFiles.length) {
+					console.log(`  SVG Figures (${s.absSvgFiles.length}):`);
+					for (const f of s.absSvgFiles) {
+						console.log(`    - ${f}`);
+					}
+				}
+				if (s.seriesVersions.length > 1) {
+					console.log(`  Version Chain (${s.seriesVersions.length}):`);
+					for (const v of s.seriesVersions) {
+						const mark = v.recordId === s.recordId ? '*' : ' ';
+						console.log(`   ${mark} ${v.versionLabel} [${v.itemKey}] ${v.title}`);
+					}
+				}
+				console.log(`  Revise Cmd:  zmind source fork ${s.itemKey}`);
+			});
+			return;
+		}
+
+		if (sub === 'fork' || sub === 'edit' || sub === 'revise') {
+			const resolved = await resolveTargetKey(rest[0] || flags.key);
+			let ref = typeof resolved === 'string' ? resolved : resolved.primaryKey;
+			if (typeof resolved !== 'string' && !findSourceRecord(ref) && resolved.fallbackKey) {
+				ref = resolved.fallbackKey;
+			}
+			else if (typeof resolved === 'string' && !findSourceRecord(ref)) {
+				try {
+					const itemData = await apiRequest('GET', '/mind/items/get', { port, query: { key: ref } });
+					const keys = [
+						itemData.item?.key,
+						itemData.item?.parentKey,
+						...(itemData.item?.attachments || []).map(a => a.key),
+					].filter(Boolean);
+					const hit = findSourceByAnyKey(keys);
+					if (hit) ref = hit.itemKey;
+				}
+				catch (_) {}
+			}
+
+			const outDir = flags.out && flags.out !== true ? String(flags.out) : null;
+			const forked = forkSourceToWorkDir(ref, { outDir });
+			outputResult({ ok: true, ...forked }, asJson, (d) => {
+				console.log(`Forked [${d.source.itemKey}] (${d.source.versionLabel}) -> editable workspace for ${d.nextVersionLabel}:`);
+				console.log(`  Work Dir:     ${d.workDir}`);
+				console.log(`  Main TeX:     ${d.mainTexPath}`);
+				if (d.svgFiles.length) {
+					console.log(`  SVG Figures:  ${d.svgFiles.length} file(s)`);
+					for (const f of d.svgFiles) {
+						console.log(`    - ${f}`);
+					}
+				}
+				console.log(`  Next Title:   ${d.suggestedTitle}`);
+				if (d.targetCollection) console.log(`  Collection:   ${d.targetCollection}`);
+				console.log('\nNext steps:');
+				console.log(`  1. Edit ${d.mainTexPath} and figures/*.svg`);
+				console.log(`  2. Compile & QA:\n     ${d.commands.compile}`);
+				console.log(`  3. Import ${d.nextVersionLabel} (preserves old PDF & archives new sources):\n     ${d.commands.import}`);
+			});
+			return;
+		}
+
+		if (sub === 'attach' || sub === 'bind' || sub === 'register') {
+			const sourceDirFlag = flags['source-dir'] && flags['source-dir'] !== true ? String(flags['source-dir']) : null;
+			const texFlag = flags.tex && flags.tex !== true ? String(flags.tex) : null;
+			if (!sourceDirFlag && !texFlag) {
+				throw new Error('Usage: zmind source attach [itemKey] (--source-dir <dir> | --tex <file.tex>) [--based-on <oldKey>] [--note "..."]');
+			}
+			const resolved = await resolveTargetKey(rest[0] || flags.key);
+			const targetKey = typeof resolved === 'string' ? resolved : resolved.primaryKey;
+			const itemData = await apiRequest('GET', '/mind/items/get', { port, query: { key: targetKey } });
+			const it = itemData.item;
+			const attKey = it.attachments?.[0]?.key || it.key;
+			const source = archivePdfSource({
+				sourceDir: sourceDirFlag,
+				texFile: texFlag,
+				itemKey: it.key,
+				attachmentKey: attKey,
+				parentItemKey: it.parentKey || null,
+				title: flags.title && flags.title !== true ? String(flags.title) : it.title,
+				collections: it.collections || [],
+				tags: it.tags || [],
+				pdfPath: it.filePath || it.attachments?.[0]?.filePath || null,
+				basedOn: flags['based-on'] && flags['based-on'] !== true ? String(flags['based-on']) : null,
+				note: flags.note && flags.note !== true ? String(flags.note) : '',
+			});
+			outputResult({ ok: true, source }, asJson, (d) => {
+				console.log(`Attached native source [${d.source.versionLabel}] to [${d.source.itemKey}] ${d.source.title}`);
+				console.log(`  Dir: ${d.source.absSourceDir} (${d.source.mainTex}, ${d.source.svgCount} SVG)`);
+			});
+			return;
+		}
+
+		if (sub === 'remove' || sub === 'rm' || sub === 'delete') {
+			const ref = rest[0];
+			if (!ref) throw new Error('Usage: zmind source remove <itemKey|recordId> [--delete-files]');
+			const res = removeSourceRecord(ref, { deleteFiles: Boolean(flags['delete-files']) });
+			outputResult({ ok: true, ...res }, asJson, (d) => {
+				console.log(`Removed source record [${d.removedRecordId}] (item ${d.itemKey})${d.filesDeleted ? ' and deleted archived files' : ' (archived files kept on disk)'}`);
+			});
+			return;
+		}
+
+		throw new Error(`Unknown source subcommand: ${sub}. Try: list, get, fork, attach, remove`);
 	}
 
 	if (cmd === 'ann' || cmd === 'annotations') {

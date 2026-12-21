@@ -36,6 +36,9 @@ All runtime data, parsed caches, inverted indexes, vector embeddings, and plugin
   - `docs/<docKey>.json` — Per-document position & underline ledger (`id`, `word`, `pageIndex`, `pageLabel`, `rects`, `occurrences[]`, `lookupCount`).
   - `audio/words/<2-char-shard>/<hash>.mp3` — Strictly single-copy permanent neural TTS audio per canonical word across all documents & voices (never duplicated, never evicted).
   - `audio/sentences/<2-char-shard>/<hash>.mp3` — Strictly single-copy permanent neural TTS audio per normalized sentence across all documents & voices (never duplicated, never evicted).
+- `~/Zotero/mind-sources/` — Persistent archive of native LaTeX (`.tex`) and vector SVG (`figures/*.svg`) sources for AI-generated PDFs managed by `cli/zmind.mjs` (`cli/mind-sources.mjs`), sibling to `storage/` and `mind-vocab/`:
+  - `index.json` — Master provenance & version-lineage index mapping Zotero `itemKey` / `attachmentKey` / `parentItemKey` ↔ `seriesId`, version (`v1`, `v2`, `v3`), `mainTex`, `svgFiles[]`, `pdfSha256`, and `basedOnKey`.
+  - `<seriesId>/v<N>/` — Immutable per-version source snapshot (`<main>.tex`, `figures/*.svg`, companion `.sty`/`.bib`, `meta.json`); revisions fork into a new working directory (`zmind source fork`) and import as `v2`/`v3` without ever overwriting historical PDFs or sources.
 
 ## Mandatory Engineering Workflow
 
