@@ -155,7 +155,12 @@
 
 	&.copy-file,
 	&.copy-title {
-		transition: color 140ms ease, background-color 140ms ease;
+		transition: color 140ms ease, background-color 140ms ease, opacity 140ms ease;
+
+		&.copying {
+			opacity: 0.52;
+			cursor: wait;
+		}
 
 		&.copied {
 			color: var(--accent-green);

@@ -33,6 +33,7 @@ function Toolbar(props) {
 	const copyResetTimerRef = useRef(null);
 	const copyTitleResetTimerRef = useRef(null);
 	const [copiedFile, setCopiedFile] = useState(false);
+	const [copyingFile, setCopyingFile] = useState(false);
 	const [copiedTitle, setCopiedTitle] = useState(false);
 	const { platform } = useContext(ReaderContext);
 
@@ -72,9 +73,10 @@ function Toolbar(props) {
 	}
 
 	async function handleCopyFileClick() {
-		if (!props.onCopyFile) {
+		if (!props.onCopyFile || copyingFile) {
 			return;
 		}
+		setCopyingFile(true);
 		try {
 			let ok = await props.onCopyFile();
 			if (ok) {
@@ -90,6 +92,9 @@ function Toolbar(props) {
 		}
 		catch (e) {
 			// Ignore copy errors in UI
+		}
+		finally {
+			setCopyingFile(false);
 		}
 	}
 
@@ -367,9 +372,10 @@ function Toolbar(props) {
 				{platform === 'zotero' && props.onCopyFile && (
 					<button
 						id="copyFile"
-						className={cx('toolbar-button copy-file', { copied: copiedFile })}
-						title={copiedFile ? '已复制文件' : '复制文件（可直接粘贴发送）'}
+						className={cx('toolbar-button copy-file', { copied: copiedFile, copying: copyingFile })}
+						title={copyingFile ? '正在导出含批注文件…' : (copiedFile ? '已复制含批注文件' : '复制文件（含批注，可直接粘贴发送）')}
 						tabIndex={-1}
+						disabled={copyingFile}
 						onClick={handleCopyFileClick}
 					>{copiedFile ? <IconCheck20/> : <IconCopyFile20/>}</button>
 				)}

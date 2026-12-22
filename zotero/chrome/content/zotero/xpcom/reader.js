@@ -43,6 +43,41 @@ const ARRAYBUFFER_MAX_LENGTH = Services.appinfo.is64Bit
 const READER_STATE_FILE_NAME = '.zotero-reader-state';
 const READ_ALOUD_ENABLED_VOICES_PATH = PathUtils.join(Zotero.Profile.dir, 'readAloudEnabledVoices.json');
 const READ_ALOUD_VOICE_DEFAULTS_PATH = PathUtils.join(Zotero.Profile.dir, 'readAloudVoiceDefaults.json');
+const COPY_FILE_TMP_ROOT = (Zotero.isMac || Zotero.isLinux)
+	? '/tmp/zotero-mind-copy-file'
+	: PathUtils.join(Services.dirsvc.get('TmpD', Ci.nsIFile).path, 'zotero-mind-copy-file');
+const COPY_FILE_TTL_MS = 60 * 60 * 1000; // Auto-delete temporary annotated PDF copies after 1 hour
+
+async function pruneExpiredCopyFileTemps(now = Date.now()) {
+	try {
+		if (!(await IOUtils.exists(COPY_FILE_TMP_ROOT))) {
+			return;
+		}
+		let children = await IOUtils.getChildren(COPY_FILE_TMP_ROOT);
+		for (let child of children) {
+			try {
+				let name = PathUtils.filename(child);
+				let m = name.match(/^(\d+)-/);
+				let ts = m ? parseInt(m[1], 10) : NaN;
+				if (!Number.isFinite(ts)) {
+					let stat = await IOUtils.stat(child);
+					ts = stat?.lastModified || 0;
+				}
+				if (now - ts >= COPY_FILE_TTL_MS) {
+					await IOUtils.remove(child, { recursive: true, ignoreAbsent: true });
+				}
+			}
+			catch (_) {}
+		}
+	}
+	catch (_) {}
+}
+
+function scheduleCopyFileTempCleanup(dirPath) {
+	setTimeout(() => {
+		IOUtils.remove(dirPath, { recursive: true, ignoreAbsent: true }).catch(() => {});
+	}, COPY_FILE_TTL_MS);
+}
 
 // Whether the Read Aloud audio cache has been pruned of stale versions this session
 let readAloudCachePruned = false;
@@ -988,15 +1023,55 @@ class ReaderInstance {
 				return new targetWindow.Promise(async (resolve) => {
 					let ok = false;
 					try {
+						void pruneExpiredCopyFileTemps();
 						let filePath = await this._item?.getFilePathAsync();
 						if (filePath && await IOUtils.exists(filePath)) {
+							let targetPath = filePath;
+							let isPDF = this._item?.isPDFAttachment?.();
+							let hasZoteroAnnotations = isPDF
+								&& (this._item.getAnnotations?.() || []).some(x => !x.annotationIsExternal);
+
+							if (hasZoteroAnnotations) {
+								let parent = this._item.parentItem && !this._item.parentItem.deleted
+									? this._item.parentItem
+									: null;
+								let rawBase = parent?.getField?.('title')
+									|| this._item.attachmentFilename
+									|| PathUtils.filename(filePath)
+									|| `${this._item.key}.pdf`;
+								let safeBase = String(rawBase)
+									.replace(/\.pdf$/i, '')
+									.replace(/[\\/:*?"<>|\r\n\t]+/g, ' ')
+									.replace(/\s+/g, ' ')
+									.trim()
+									.slice(0, 120)
+									.trim() || this._item.key;
+								let exportDir = PathUtils.join(COPY_FILE_TMP_ROOT, `${Date.now()}-${this._item.key}`);
+								try {
+									await IOUtils.makeDirectory(exportDir, { ignoreExisting: true, createAncestors: true });
+									let exportedPath = PathUtils.join(exportDir, `${safeBase}.pdf`);
+									await Zotero.PDFWorker.export(this._item.id, exportedPath, true);
+									if (await IOUtils.exists(exportedPath)) {
+										targetPath = exportedPath;
+										scheduleCopyFileTempCleanup(exportDir);
+									}
+									else {
+										void IOUtils.remove(exportDir, { recursive: true, ignoreAbsent: true }).catch(() => {});
+									}
+								}
+								catch (exportErr) {
+									Zotero.logError(exportErr);
+									void IOUtils.remove(exportDir, { recursive: true, ignoreAbsent: true }).catch(() => {});
+								}
+							}
+
 							if (Zotero.isMac) {
 								let out = await Zotero.Utilities.Internal.subprocess('/usr/bin/osascript', [
 									'-l', 'JavaScript',
 									'-e',
 									'function run(argv) { ObjC.import("AppKit"); const pb = $.NSPasteboard.generalPasteboard; pb.clearContents; const url = $.NSURL.fileURLWithPath($(argv[0])); return pb.writeObjects($.NSArray.arrayWithObject(url)) ? "OK" : "FAIL"; }',
 									'--',
-									filePath
+									targetPath
 								]);
 								ok = out.trim() === 'OK';
 							}
