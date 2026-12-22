@@ -749,8 +749,14 @@ var ZoteroModernLibrary = window.ZoteroModernLibrary = (function () {
 			this._gridBtn = null;
 			this._listBtn = null;
 
+			this._swipeAccumX = 0;
+			this._swipeResetTimer = null;
+			this._lastSwipeNavAt = 0;
+
 			this._onGlobalClick = this._handleGlobalClick.bind(this);
 			this._onGlobalKeyDown = this._handleGlobalKeyDown.bind(this);
+			this._onPointerBackForward = this._handlePointerBackForward.bind(this);
+			this._onWheelSwipe = this._handleWheelSwipe.bind(this);
 		}
 
 		mount() {
@@ -761,6 +767,21 @@ var ZoteroModernLibrary = window.ZoteroModernLibrary = (function () {
 
 			document.addEventListener('mousedown', this._onGlobalClick, true);
 			document.addEventListener('keydown', this._onGlobalKeyDown, false);
+			this.root?.addEventListener('mouseup', this._onPointerBackForward, true);
+			this.root?.addEventListener('wheel', this._onWheelSwipe, { passive: true });
+			this.root?.addEventListener('swipe', (e) => {
+				if (this.destroyed || !isEnabled() || !this.libraryView.isVisible || this._openModal) return;
+				// SimpleGestureEvent: DIRECTION_LEFT = 4, DIRECTION_RIGHT = 8
+				// On macOS, swipe right reveals previous page (back); swipe left goes forward.
+				if (e.direction === 8) {
+					e.preventDefault();
+					this.goBack();
+				}
+				else if (e.direction === 4) {
+					e.preventDefault();
+					this.goForward();
+				}
+			});
 
 			if (Zotero.Notifier?.registerObserver) {
 				this._notifierID = Zotero.Notifier.registerObserver({
@@ -783,10 +804,13 @@ var ZoteroModernLibrary = window.ZoteroModernLibrary = (function () {
 		destroy() {
 			this.destroyed = true;
 			clearTimeout(this._refreshTimer);
+			clearTimeout(this._swipeResetTimer);
 			this.closePopover();
 			this.closeModal();
 			document.removeEventListener('mousedown', this._onGlobalClick, true);
 			document.removeEventListener('keydown', this._onGlobalKeyDown, false);
+			this.root?.removeEventListener('mouseup', this._onPointerBackForward, true);
+			this.root?.removeEventListener('wheel', this._onWheelSwipe);
 			if (this._notifierID && Zotero.Notifier?.unregisterObserver) {
 				try {
 					Zotero.Notifier.unregisterObserver(this._notifierID);
@@ -1016,8 +1040,15 @@ var ZoteroModernLibrary = window.ZoteroModernLibrary = (function () {
 				}
 			});
 			this._canvasEl.addEventListener('contextmenu', (e) => {
-				if (e.target.closest('.zml-card, .zml-folder-card, .zml-row')) return;
+				if (e.target.closest('.zml-card, .zml-folder-card, .zml-row, button, input')) return;
 				e.preventDefault();
+				e.stopPropagation();
+				this.openCanvasContextMenu(e.clientX, e.clientY);
+			});
+			root.addEventListener('contextmenu', (e) => {
+				if (e.target.closest('.zml-card, .zml-folder-card, .zml-row, .zml-header, .zml-scope-bar, button, input')) return;
+				e.preventDefault();
+				e.stopPropagation();
 				this.openCanvasContextMenu(e.clientX, e.clientY);
 			});
 
@@ -2315,7 +2346,7 @@ var ZoteroModernLibrary = window.ZoteroModernLibrary = (function () {
 				this.goUp();
 			}
 			else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
-				if (this.root?.contains(active) || active === document.body) {
+				if (this.root?.contains(active) || active === document.documentElement || active === document.body) {
 					e.preventDefault();
 					this._selected.clear();
 					for (let entry of this._entries) this._selected.add(entry.key);
@@ -2691,11 +2722,61 @@ var ZoteroModernLibrary = window.ZoteroModernLibrary = (function () {
 			}
 		}
 
+		_handlePointerBackForward(e) {
+			if (this.destroyed || !isEnabled() || !this.libraryView.isVisible) return;
+			if (this._openModal) return;
+			if (e.button === 3) {
+				e.preventDefault();
+				e.stopPropagation();
+				this.goBack();
+			}
+			else if (e.button === 4) {
+				e.preventDefault();
+				e.stopPropagation();
+				this.goForward();
+			}
+		}
+
+		_handleWheelSwipe(e) {
+			if (this.destroyed || !isEnabled() || !this.libraryView.isVisible) return;
+			if (this._openModal || this._openPopover) return;
+			if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+			// Ignore horizontal scrolls inside horizontally scrollable strips
+			if (e.target?.closest?.('.zml-scope-bar')) return;
+
+			let dx = e.deltaX || 0;
+			let dy = e.deltaY || 0;
+			if (Math.abs(dx) < Math.abs(dy) * 1.4 || Math.abs(dx) < 6) return;
+
+			let now = Date.now();
+			if (now - this._lastSwipeNavAt < 500) return;
+
+			this._swipeAccumX += dx;
+			clearTimeout(this._swipeResetTimer);
+			this._swipeResetTimer = setTimeout(() => {
+				this._swipeAccumX = 0;
+			}, 180);
+
+			if (this._swipeAccumX <= -95) {
+				// Two-finger swipe right (natural scrolling): Go Back
+				this._swipeAccumX = 0;
+				this._lastSwipeNavAt = now;
+				this.goBack();
+			}
+			else if (this._swipeAccumX >= 95) {
+				// Two-finger swipe left (natural scrolling): Go Forward
+				this._swipeAccumX = 0;
+				this._lastSwipeNavAt = now;
+				this.goForward();
+			}
+		}
+
 		_showPopover(items, x, y, width = 220) {
 			this.closePopover();
 			let pop = h('div', { className: 'zml-popover', style: { minWidth: `${width}px` } });
 			for (let node of items) pop.appendChild(node);
-			document.body.appendChild(pop);
+			let host = document.body || document.documentElement;
+			host.appendChild(pop);
 
 			let rect = pop.getBoundingClientRect();
 			let left = Math.min(Math.max(8, x), window.innerWidth - rect.width - 10);
@@ -2949,7 +3030,8 @@ var ZoteroModernLibrary = window.ZoteroModernLibrary = (function () {
 			backdrop.addEventListener('mousedown', (e) => {
 				if (e.target === backdrop) this.closeModal();
 			});
-			document.body.appendChild(backdrop);
+			let host = document.body || document.documentElement;
+			host.appendChild(backdrop);
 			this._openModal = backdrop;
 		}
 
