@@ -6,7 +6,7 @@
  *
  * Replaces the cramped horizontal browser tab bar with a calm, modern left sidebar:
  *   - Library quick switch (⌘0) + Global Search (⌘K) + Collapse toggle (⌘\)
- *   - "正在阅读" (Active Reading Queue): dynamically ordered by most-recently-read first,
+ *   - "正在阅读" (Active Reading Queue): ordered stably by most-recently-added first,
  *     with full 2-line titles, page progress, annotation counts, and pinning
  *   - "同级目录" / "目录" / "最近添加"
  *
@@ -162,9 +162,10 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	let _browseLibraryID = null;
 	let _lastActiveDocItemID = null;
 	let _lastActiveReaderTabID = null;
-	let _readingQueue = new Map(); // itemID -> { itemID, title, format, lastPage, pagesCount, pinned, lastAccessed }
+	let _readingQueue = new Map(); // itemID -> { itemID, title, format, lastPage, pagesCount, pinned, addedAt, lastAccessed }
 	let _readingLastAccessed = new Map();
 	let _readingMruSeq = Date.now();
+	let _readingAddSeq = Date.now();
 	let _libraryLoaded = false;
 	let _dismissedAddedIDs = new Set();
 	let _recentlyAddedDocs = [];
@@ -257,12 +258,15 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				let parsed = JSON.parse(rawQueue);
 				if (Array.isArray(parsed)) {
 					let maxTs = _readingMruSeq;
+					let maxAddTs = _readingAddSeq;
 					for (let rec of parsed) {
 						if (!rec || !rec.itemID) continue;
 						let id = parseInt(rec.itemID, 10);
 						if (Number.isNaN(id)) continue;
 						let ts = Number(rec.lastAccessed) || 0;
+						let addedAt = Number(rec.addedAt) || ts;
 						if (ts > maxTs) maxTs = ts;
+						if (addedAt > maxAddTs) maxAddTs = addedAt;
 						_readingQueue.set(id, {
 							itemID: id,
 							title: rec.title || '(未命名文档)',
@@ -270,11 +274,13 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 							lastPage: rec.lastPage || null,
 							pagesCount: typeof rec.pagesCount === 'number' ? rec.pagesCount : null,
 							pinned: !!rec.pinned,
+							addedAt,
 							lastAccessed: ts,
 						});
 						if (ts > 0) _readingLastAccessed.set(`item:${id}`, ts);
 					}
 					_readingMruSeq = maxTs;
+					_readingAddSeq = maxAddTs;
 				}
 			}
 			let rawMru = window.localStorage?.getItem(LS_READING_MRU);
@@ -311,9 +317,15 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		return _readingMruSeq;
 	}
 
+	function nextReadingAddSeq() {
+		let now = Date.now();
+		_readingAddSeq = now > _readingAddSeq ? now : _readingAddSeq + 1;
+		return _readingAddSeq;
+	}
+
 	function saveReadingQueue() {
 		try {
-			let list = [..._readingQueue.values()].sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+			let list = [..._readingQueue.values()].sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
 			window.localStorage?.setItem(LS_READING_QUEUE, JSON.stringify(list));
 		}
 		catch (_) {}
@@ -509,6 +521,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 
 			let mruKey = getReadingMruKey(itemID, tab.id);
 			let lastAccessed = _readingLastAccessed.get(mruKey) || existingRec?.lastAccessed || 0;
+			let addedAt = existingRec?.addedAt || 0;
 			let pinned = !!tab.pinned || !!existingRec?.pinned;
 
 			if (itemID) {
@@ -518,6 +531,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 						lastAccessed = nextReadingMruSeq();
 						_readingLastAccessed.set(mruKey, lastAccessed);
 					}
+					addedAt = nextReadingAddSeq();
 					_readingQueue.set(itemID, {
 						itemID,
 						title,
@@ -525,11 +539,17 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 						lastPage: effectivePage,
 						pagesCount,
 						pinned,
+						addedAt,
 						lastAccessed,
 					});
 					queueDirty = true;
 				}
 				else {
+					if (!addedAt) {
+						addedAt = lastAccessed || nextReadingAddSeq();
+						existingRec.addedAt = addedAt;
+						queueDirty = true;
+					}
 					if (
 						existingRec.title !== title
 						|| existingRec.format !== format
@@ -559,6 +579,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				format,
 				pinned,
 				active: isActive,
+				addedAt,
 				lastAccessed,
 				currentPage: effectivePage,
 				pagesCount,
@@ -589,6 +610,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				queueDirty = true;
 			}
 			let lastAccessed = _readingLastAccessed.get(`item:${itemID}`) || rec.lastAccessed || 0;
+			let addedAt = rec.addedAt || lastAccessed || 0;
 			entries.push({
 				tabID: null,
 				tabIndex: -1,
@@ -597,6 +619,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				format,
 				pinned: !!rec.pinned,
 				active: false,
+				addedAt,
 				lastAccessed,
 				currentPage: rec.lastPage || null,
 				pagesCount: rec.pagesCount ?? null,
@@ -611,10 +634,10 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			saveReadingQueue();
 		}
 
-		// Dynamic MRU ordering: pinned docs stay on top, then most recently read first
+		// Stable added-order: pinned docs stay on top, then most recently added first
 		entries.sort((a, b) => {
 			if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-			if (a.lastAccessed !== b.lastAccessed) return b.lastAccessed - a.lastAccessed;
+			if (a.addedAt !== b.addedAt) return b.addedAt - a.addedAt;
 			return a.tabIndex - b.tabIndex;
 		});
 		return entries;
