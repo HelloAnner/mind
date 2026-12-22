@@ -386,6 +386,7 @@
 			Zotero.Plugins.notifyLibraryViewLoad(this);
 			await this.restoreLibraryTabState(state);
 			ZoteroPane.updateLayoutConstraints();
+			window.ZoteroModernLibrary?.attach(this);
 		}
 		
 		/**
@@ -470,6 +471,7 @@
 			}
 			this._uninited = true;
 			this.loaded = false;
+			window.ZoteroModernLibrary?.detach(this);
 			if (this._collectionsTreeFocusListener) {
 				let [elem, listener] = this._collectionsTreeFocusListener;
 				elem.removeEventListener("focus", listener);
@@ -733,6 +735,7 @@
 				Zotero.debug('LibraryView.onCollectionSelected: No selected collection found');
 				return;
 			}
+			window.ZoteroModernLibrary?.onLegacyCollectionSelected(this);
 			
 			// Only certain combinations of rows can be shown together in one items view.
 			// Collections, saved searches, and library roots can be mixed freely, within or
@@ -923,6 +926,10 @@
 		 * @return {Promise<Boolean>} - Whether the items were selected
 		 */
 		async selectItems(itemIDs, { inLibraryRoot } = {}) {
+			if (window.ZoteroModernLibrary?.isEnabled?.()) {
+				let revealed = await window.ZoteroModernLibrary.revealItems(this, itemIDs);
+				if (revealed) return true;
+			}
 			if (!this.collectionsView) {
 				return false;
 			}

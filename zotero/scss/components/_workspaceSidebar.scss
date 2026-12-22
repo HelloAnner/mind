@@ -91,11 +91,17 @@
 	#zotero-collections-toolbar {
 		padding-left: 110px !important;
 	}
+	.zml-header {
+		padding-left: 112px !important;
+	}
 }
 
 :root[zws-collapsed][sizemode="fullscreen"] {
 	#zotero-collections-toolbar {
 		padding-left: 42px !important;
+	}
+	.zml-header {
+		padding-left: 44px !important;
 	}
 }
 
