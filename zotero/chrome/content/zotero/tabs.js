@@ -30,10 +30,10 @@ var React = require('react');
 var ReactDOM = require('react-dom');
 import TabBar from 'components/tabBar';
 
-// Reduce loaded tabs limit if the system has 8 GB or less memory.
-// TODO: Revise this after upgrading to Zotero 7
-const MAX_LOADED_TABS = Services.sysinfo.getProperty("memsize") / 1024 / 1024 / 1024 <= 8 ? 3 : 5;
-const UNLOAD_UNUSED_AFTER = 86400; // 24h
+// Scale loaded tab allowance with available system RAM so switching between active docs stays instant
+const _TOTAL_RAM_GB = (Services.sysinfo.getProperty("memsize") || 0) / 1024 / 1024 / 1024;
+const MAX_LOADED_TABS = _TOTAL_RAM_GB >= 24 ? 20 : (_TOTAL_RAM_GB >= 16 ? 12 : (_TOTAL_RAM_GB <= 8 ? 3 : 6));
+const UNLOAD_UNUSED_AFTER = 86400 * 3; // 72h
 
 // Keep in sync with reader/src/common/components/sidebar/sidebar-resizer.js
 const SIDEBAR_DEFAULT_WIDTH = 240; // Pixels
@@ -458,6 +458,8 @@ var Zotero_Tabs = new function () {
 	});
 	
 	window.addEventListener('unload', () => {
+		clearInterval(this._unloadInterval);
+		clearTimeout(this._unloadScheduleTimer);
 		Zotero.Notifier.unregisterObserver(this._notifierID);
 		Zotero.Prefs.unregisterObserver(this._prefsObserverID);
 	});
@@ -1177,10 +1179,10 @@ var Zotero_Tabs = new function () {
 			closedIDs.push(id);
 
 			setTimeout(() => {
-				document.getElementById(tab.id).remove();
+				document.getElementById(tab.id)?.remove();
 				// For unknown reason fx102, unlike 60, sometimes doesn't automatically update selected index
 				let selectedIndex = Array.from(this.deck.children).findIndex(x => x.id == this._selectedID);
-				if (this.deck.selectedIndex !== selectedIndex) {
+				if (selectedIndex !== -1 && this.deck.selectedIndex !== selectedIndex) {
 					this.deck.selectedIndex = selectedIndex;
 				}
 			});
@@ -1614,15 +1616,22 @@ var Zotero_Tabs = new function () {
 
 		if (tabState === 'unloaded') {
 			tab.type = `${tabContentType}-loading`;
-			// Make sure the loading message is displayed first.
-			// Then, open reader and hide the loading message once it has loaded.
-			// A library view shows its own loading message in the items pane.
+			// Delay showing the cover briefly so fast loads never flash a blank overlay.
 			ZoteroContextPane.showLoadingMessage(tabContentType != 'library');
 			let loadHook = this._getHook(tabContentType, 'load');
-			tab.loadPromise = loadHook(tab, tabIndex, options).then(() => {
-				ZoteroContextPane.showLoadingMessage(false);
-				this.markAsLoaded(tab.id);
-			});
+			tab.loadPromise = loadHook(tab, tabIndex, options)
+				.catch(e => {
+					Zotero.logError(e);
+				})
+				.finally(() => {
+					if (this._selectedID === tab.id) {
+						ZoteroContextPane.showLoadingMessage(false);
+					}
+					this.markAsLoaded(tab.id);
+				});
+		}
+		else {
+			ZoteroContextPane.showLoadingMessage(false);
 		}
 		// Notify previously selected tab content about selection change
 		let prevTabContent = this.getTabContent(this._selectedID);
@@ -1666,10 +1675,9 @@ var Zotero_Tabs = new function () {
 		}
 		
 		tab.timeSelected = Zotero.Date.getUnixTimestamp();
-		// Without `setTimeout` the tab closing that happens in `unloadUnusedTabs` results in
-		// tabs deck selection index bigger than the deck children count. It feels like something
-		// isn't update synchronously
-		setTimeout(() => this.unloadUnusedTabs());
+		// Defer unloading unused tabs so background teardown never competes with first paint or causes switch jitter
+		clearTimeout(this._unloadScheduleTimer);
+		this._unloadScheduleTimer = setTimeout(() => this.unloadUnusedTabs(), 2500);
 
 		// Notify tab content about selection change
 		currentTabContent?.onTabSelectionChanged(true);

@@ -141,13 +141,23 @@ library-view toolbarseparator {
 
 #zotero-tab-cover {
 	z-index: 2;
-	left: 0;
-	right: 0;
-	color: var(--fill-primary);
-	background-color: var(--material-background);
-	position: fixed;
-	height: 100%;
+	position: absolute;
+	inset: 0;
+	color: var(--fill-secondary);
+	background-color: #f8f9fb;
 	display: flex;
+	align-items: center;
+	justify-content: center;
+	pointer-events: none;
+	font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+	font-size: 13px;
+}
+
+@media (prefers-color-scheme: dark) {
+	#zotero-tab-cover {
+		background-color: #16171a;
+		color: #94a3b8;
+	}
 }
 
 #zotero-tab-cover.hidden {
@@ -155,9 +165,10 @@ library-view toolbarseparator {
 }
 
 #zotero-tab-cover label {
-	padding-top: 30px;
-	flex-grow: 1;
+	padding-top: 0;
+	flex-grow: 0;
 	text-align: center;
+	opacity: 0.72;
 }
 
 .zotero-box {

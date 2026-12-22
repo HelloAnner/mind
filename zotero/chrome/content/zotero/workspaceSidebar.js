@@ -1544,8 +1544,13 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		_panelBodyEl.replaceChildren(list);
 	}
 
+	let _lastRenderedPanel = null;
+
 	function render() {
 		if (!_sidebarEl || !_panelBodyEl) return;
+		let preserveScroll = _lastRenderedPanel === _activePanel;
+		let prevScrollTop = preserveScroll ? _panelBodyEl.scrollTop : 0;
+		_lastRenderedPanel = _activePanel;
 		let entries = getReaderTabEntries();
 		let active = entries.find(e => e.active);
 		if (active?.itemID) {
@@ -1587,6 +1592,10 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		}
 		else {
 			renderReadingPanel(entries);
+		}
+
+		if (preserveScroll && _panelBodyEl.scrollTop !== prevScrollTop) {
+			_panelBodyEl.scrollTop = prevScrollTop;
 		}
 	}
 
@@ -1652,7 +1661,6 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		if (active.tabID) {
 			Zotero_Tabs.close(active.tabID);
 		}
-		scheduleRender(0);
 		return true;
 	}
 
@@ -2271,8 +2279,8 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			scheduleRender(120);
 			void loadLibraryDocs();
 
-			window.addEventListener('zotero-tabs-updated', () => scheduleRender(20));
-			window.addEventListener('zotero-workspace-reader-update', () => scheduleRender(40));
+			window.addEventListener('zotero-tabs-updated', () => scheduleRender(60));
+			window.addEventListener('zotero-workspace-reader-update', () => scheduleRender(80));
 
 			// Live-refresh "最近添加" and sibling collections whenever items are added/moved/deleted
 			try {

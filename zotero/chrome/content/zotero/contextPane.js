@@ -64,8 +64,20 @@ var ZoteroContextPane = new function () {
 		return _contextPaneInner.handleFocus();
 	};
 
+	let _loadingShowTimer = null;
+
 	this.showLoadingMessage = (isShow) => {
-		_loadingMessageContainer.classList.toggle('hidden', !isShow);
+		clearTimeout(_loadingShowTimer);
+		_loadingShowTimer = null;
+		if (!isShow) {
+			_loadingMessageContainer.classList.toggle('hidden', true);
+			return;
+		}
+		// Avoid flashing a blank cover for fast local/cached tab loads
+		_loadingShowTimer = setTimeout(() => {
+			_loadingShowTimer = null;
+			_loadingMessageContainer.classList.toggle('hidden', false);
+		}, 140);
 	};
 
 	this.init = function () {
