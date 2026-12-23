@@ -2066,7 +2066,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				title: '立即同步 Zotero 云端',
 				dataset: { action: 'sync' },
 			}, createSvgIcon('sync'), h('span', null, '同步')),
-			h('span', { className: 'zws-footer-hint' }, '⌘\\ 侧栏')
+			h('span', { className: 'zws-footer-hint' }, '⌘B 侧栏')
 		);
 
 		_sidebarEl.replaceChildren(topbar, _navEl, _panelBodyEl, footer);
@@ -2356,6 +2356,32 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 					e.preventDefault();
 					e.stopPropagation();
 					toggleSidebar();
+					return;
+				}
+				if (e.code === 'KeyB' || e.key === 'b' || e.key === 'B') {
+					let target = e.target;
+					let tag = target?.localName?.toLowerCase?.() || '';
+					let inEditable = tag === 'input' || tag === 'textarea' || target?.isContentEditable;
+					if (!inEditable) {
+						e.preventDefault();
+						e.stopPropagation();
+						toggleSidebar();
+					}
+					return;
+				}
+				if (e.code === 'KeyI' || e.key === 'i' || e.key === 'I') {
+					let target = e.target;
+					let tag = target?.localName?.toLowerCase?.() || '';
+					let inEditable = tag === 'input' || tag === 'textarea' || target?.isContentEditable;
+					if (!inEditable) {
+						let activeEntry = getReaderTabEntries().find(x => x.active);
+						let internalReader = activeEntry?.reader?._internalReader;
+						if (internalReader?.toggleAnnotationsSidebar) {
+							e.preventDefault();
+							e.stopPropagation();
+							internalReader.toggleAnnotationsSidebar();
+						}
+					}
 					return;
 				}
 				if (e.code === 'KeyW' || e.key === 'w' || e.key === 'W') {

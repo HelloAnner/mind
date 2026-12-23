@@ -270,6 +270,26 @@ export class KeyboardManager {
 			event.stopPropagation();
 			window.dispatchEvent(new CustomEvent('zotero-workspace-shortcut', { detail: { action: 'toggle-sidebar' } }));
 		}
+		else if ((code === `${pm}-KeyB` || key === `${pm}-b`) && !event.altKey && !event.shiftKey) {
+			let target = event.target;
+			let tag = target?.localName?.toLowerCase?.() || '';
+			let inEditable = tag === 'input' || tag === 'textarea' || target?.isContentEditable;
+			if (!inEditable) {
+				event.preventDefault();
+				event.stopPropagation();
+				window.dispatchEvent(new CustomEvent('zotero-workspace-shortcut', { detail: { action: 'toggle-sidebar' } }));
+			}
+		}
+		else if ((code === `${pm}-KeyI` || key === `${pm}-i`) && !event.altKey && !event.shiftKey) {
+			let target = event.target;
+			let tag = target?.localName?.toLowerCase?.() || '';
+			let inEditable = tag === 'input' || tag === 'textarea' || target?.isContentEditable;
+			if (!inEditable) {
+				event.preventDefault();
+				event.stopPropagation();
+				this._reader.toggleAnnotationsSidebar();
+			}
+		}
 		else if ((code === `${pm}-KeyW` || key === `${pm}-w`) && !event.altKey && !event.shiftKey) {
 			event.preventDefault();
 			event.stopPropagation();
