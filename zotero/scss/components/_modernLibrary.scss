@@ -18,15 +18,15 @@ library-view[modern-library="true"] {
 }
 
 .zml-root {
-	--zml-bg: #f8f9fb;
+	--zml-bg: #faf9f5;
 	--zml-surface: #ffffff;
-	--zml-surface-subtle: rgba(15, 23, 42, 0.04);
-	--zml-surface-hover: rgba(15, 23, 42, 0.055);
-	--zml-border: rgba(15, 23, 42, 0.08);
-	--zml-border-strong: rgba(15, 23, 42, 0.16);
-	--zml-text: #0f172a;
-	--zml-text-secondary: #475569;
-	--zml-text-muted: #94a3b8;
+	--zml-surface-subtle: rgba(20, 20, 19, 0.042);
+	--zml-surface-hover: rgba(20, 20, 19, 0.06);
+	--zml-border: rgba(20, 20, 19, 0.085);
+	--zml-border-strong: rgba(20, 20, 19, 0.15);
+	--zml-text: #141413;
+	--zml-text-secondary: #52504a;
+	--zml-text-muted: #8a867d;
 	--zml-accent: #2563eb;
 	--zml-accent-hover: #1d4ed8;
 	--zml-accent-soft: rgba(37, 99, 235, 0.1);
@@ -35,9 +35,9 @@ library-view[modern-library="true"] {
 	--zml-folder-bg: rgba(79, 142, 247, 0.1);
 	--zml-danger: #dc2626;
 	--zml-danger-soft: rgba(220, 38, 38, 0.1);
-	--zml-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
-	--zml-shadow-card-hover: 0 6px 18px rgba(15, 23, 42, 0.075), 0 1px 3px rgba(15, 23, 42, 0.04);
-	--zml-shadow-pop: 0 14px 36px rgba(15, 23, 42, 0.14), 0 2px 8px rgba(15, 23, 42, 0.06);
+	--zml-shadow-card: 0 1px 2px rgba(20, 20, 19, 0.035);
+	--zml-shadow-card-hover: 0 6px 18px rgba(20, 20, 19, 0.07), 0 1px 3px rgba(20, 20, 19, 0.035);
+	--zml-shadow-pop: 0 14px 36px rgba(20, 20, 19, 0.14), 0 2px 8px rgba(20, 20, 19, 0.06);
 
 	position: relative;
 	display: flex;
@@ -96,7 +96,7 @@ library-view[modern-library="true"] {
 	gap: 12px;
 	height: 50px;
 	padding: 0 18px 0 14px;
-	background: var(--zml-surface);
+	background: var(--zml-bg);
 	border-bottom: 1px solid var(--zml-border);
 	flex-shrink: 0;
 	-moz-window-dragging: drag;
@@ -1624,8 +1624,8 @@ library-view[modern-library="true"] {
 	padding: 0 12px;
 	border-radius: 9px;
 	border: 1px solid rgba(15, 23, 42, 0.16);
-	background: #f8f9fb;
-	color: #0f172a;
+	background: #faf9f5;
+	color: #141413;
 	font-size: 13px;
 	outline: none;
 

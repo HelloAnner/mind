@@ -633,6 +633,13 @@ class PDFView {
 		let style = doc.createElement('style');
 		style.id = 'zotero-mind-pdf-theme';
 		style.textContent = `
+			:root[data-color-scheme="light"] body,
+			:root[data-color-scheme="light"] body #viewerContainer {
+				background-color: #faf9f5 !important;
+			}
+			:root[data-color-scheme="light"] .pdfViewer .page {
+				box-shadow: 0 0 0 1px rgba(20, 20, 19, 0.08), 0 1px 4px rgba(20, 20, 19, 0.04) !important;
+			}
 			:root[data-color-scheme="dark"] body,
 			:root[data-color-scheme="dark"] body #viewerContainer {
 				background-color: #16171a !important;
@@ -677,7 +684,7 @@ class PDFView {
 			}
 			else {
 				this._iframeWindow.theme = null;
-				root.style.setProperty('--background-color', '#FFFFFF');
+				root.style.setProperty('--background-color', '#FAF9F5');
 				this._themeColorScheme = 'light';
 			}
 			root.dataset.themeColorScheme = this._themeColorScheme;
