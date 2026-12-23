@@ -182,7 +182,7 @@ class Reader {
 			},
 			image: {
 				type: 'image',
-				color: ANNOTATION_COLORS[0][1],
+				color: ANNOTATION_COLORS[2][1],
 			},
 			text: {
 				type: 'text',
