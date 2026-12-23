@@ -10,6 +10,13 @@ import {
 	listSourceRecords,
 	removeSourceRecord,
 } from './mind-sources.mjs';
+import {
+	addGraphRelationLocal,
+	deleteGraphRelationLocal,
+	getGraphPath,
+	loadGraphFile,
+	updateGraphRelationLocal,
+} from './mind-graph.mjs';
 
 const DEFAULT_PORT = parseInt(process.env.ZMIND_PORT || '23119', 10);
 const TOKEN_PATH = process.env.ZMIND_TOKEN_FILE || path.join(os.homedir(), '.config', 'zmind', 'token');
@@ -106,6 +113,15 @@ Commands:
                                       [--add-tag a,b] [--remove-tag c] [--html]
   note append <noteKey>  Append content [--text "..." | --file path.md | --stdin] [--html]
   note delete <noteKey>  Move note to trash [--permanent]
+
+  graph list             List note/document relations [--key K] [--type T] [--origin O]
+  graph get <key>        Show incoming/outgoing relations & context for a note/document [--depth 1|2]
+  graph add <src> <dst>  Create relation [--type references|extends|supports|contradicts|prerequisite|related|<custom>]
+                                         [--label "..."] [--snippet "..."] [--origin cli]
+  graph update <id>      Update relation [--type T] [--label "..."] [--snippet "..."]
+  graph delete <id>      Delete relation (alias: rm)
+  graph categories       List relation categories
+  graph stats            Show knowledge graph summary & path (~/Zotero/mind-graph/graph.json)
 
 PDF Source Provenance & Revision Workflow (for AI):
   All generated PDF native sources (.tex + figures/*.svg) are stored under ~/Zotero/mind-sources/
@@ -1409,6 +1425,131 @@ async function main() {
 			return;
 		}
 		throw new Error(`Unknown note subcommand: ${sub}`);
+	}
+
+	if (cmd === 'graph') {
+		const action = sub || 'list';
+		const tryBridge = async (method, routePath, opts = {}) => {
+			try {
+				return await apiRequest(method, routePath, { port, ...opts });
+			}
+			catch (err) {
+				const msg = String(err?.message || '');
+				if (/ECONNREFUSED|ECONNRESET|fetch failed|Cannot reach|connect/i.test(msg)) {
+					return null;
+				}
+				throw err;
+			}
+		};
+
+		if (action === 'categories') {
+			const data = (await tryBridge('GET', '/mind/graph/categories')) || { ok: true, categories: loadGraphFile().categories };
+			outputResult(data, asJson, (d) => {
+				for (const c of d.categories) console.log(`${c.id.padEnd(14)} ${c.label.padEnd(8)} ${c.color}  ${c.description || ''}`);
+			});
+			return;
+		}
+		if (action === 'stats') {
+			let data = await tryBridge('GET', '/mind/graph/stats');
+			if (!data) {
+				const g = loadGraphFile();
+				const nodes = new Set();
+				for (const r of g.relations) { nodes.add(r.sourceKey); nodes.add(r.targetKey); }
+				data = { ok: true, graphPath: getGraphPath(), totalRelations: g.relations.length, connectedNodes: nodes.size, categories: g.categories.length, updatedAt: g.updatedAt };
+			}
+			outputResult(data, asJson, (d) => {
+				console.log(`Graph: ${d.graphPath}\nRelations: ${d.totalRelations} | Connected nodes: ${d.connectedNodes} | Categories: ${d.categories}`);
+			});
+			return;
+		}
+		if (action === 'list') {
+			const query = {};
+			if (flags.key) query.key = String(flags.key);
+			if (flags.type) query.type = String(flags.type);
+			if (flags.origin) query.origin = String(flags.origin);
+			let data = await tryBridge('GET', '/mind/graph/list', { query });
+			if (!data) {
+				const g = loadGraphFile();
+				const relations = g.relations.filter(r =>
+					(!query.key || r.sourceKey === query.key || r.targetKey === query.key)
+					&& (!query.type || r.type === query.type)
+					&& (!query.origin || r.origin === query.origin)
+				);
+				data = { ok: true, graphPath: getGraphPath(), relations, categories: g.categories };
+			}
+			outputResult(data, asJson, (d) => {
+				if (!d.relations.length) { console.log('(no relations)'); return; }
+				for (const r of d.relations) {
+					console.log(`[${r.id}] ${r.sourceKey} --(${r.type}${r.label ? ':' + r.label : ''})--> ${r.targetKey} [${r.origin}]${r.snippet ? `  "${r.snippet}"` : ''}`);
+				}
+			});
+			return;
+		}
+		if (action === 'get') {
+			const key = rest[0];
+			if (!key) throw new Error('Usage: zmind graph get <itemKey> [--depth 1|2]');
+			const depth = flags.depth ? parseInt(flags.depth, 10) || 1 : 1;
+			let data = await tryBridge('GET', '/mind/graph/get', { query: { key, depth } });
+			if (!data) {
+				const g = loadGraphFile();
+				const outgoing = g.relations.filter(r => r.sourceKey === key);
+				const incoming = g.relations.filter(r => r.targetKey === key);
+				data = { ok: true, node: { key }, outgoing, incoming, categories: g.categories };
+			}
+			outputResult(data, asJson, (d) => {
+				console.log(`Node: [${d.node?.key || key}] ${d.node?.title || ''}`);
+				console.log(`Outgoing (${d.outgoing.length}):`);
+				for (const r of d.outgoing) console.log(`  --> [${r.targetKey}] ${r.target?.title || ''} (${r.type}${r.label ? ': ' + r.label : ''}) [${r.id}]`);
+				console.log(`Incoming (${d.incoming.length}):`);
+				for (const r of d.incoming) console.log(`  <-- [${r.sourceKey}] ${r.source?.title || ''} (${r.type}${r.label ? ': ' + r.label : ''}) [${r.id}]`);
+			});
+			return;
+		}
+		if (action === 'add') {
+			const [sourceKey, targetKey] = rest;
+			if (!sourceKey || !targetKey) throw new Error('Usage: zmind graph add <sourceKey> <targetKey> [--type T] [--label "..."] [--snippet "..."]');
+			const body = {
+				sourceKey,
+				targetKey,
+				type: flags.type && flags.type !== true ? String(flags.type) : 'references',
+				label: flags.label && flags.label !== true ? String(flags.label) : '',
+				snippet: flags.snippet && flags.snippet !== true ? String(flags.snippet) : '',
+				origin: flags.origin && flags.origin !== true ? String(flags.origin) : 'cli',
+			};
+			let data = await tryBridge('POST', '/mind/graph/add', { body });
+			if (!data) data = { ok: true, relation: addGraphRelationLocal(body) };
+			outputResult(data, asJson, (d) => {
+				const r = d.relation;
+				console.log(`Added relation [${r.id}]: ${r.sourceKey} --(${r.type})--> ${r.targetKey}`);
+			});
+			return;
+		}
+		if (action === 'update') {
+			const id = rest[0];
+			if (!id) throw new Error('Usage: zmind graph update <edgeId> [--type T] [--label "..."] [--snippet "..."]');
+			const body = { id };
+			if (flags.type && flags.type !== true) body.type = String(flags.type);
+			if (flags.label !== undefined && flags.label !== true) body.label = String(flags.label);
+			if (flags.snippet !== undefined && flags.snippet !== true) body.snippet = String(flags.snippet);
+			let data = await tryBridge('POST', '/mind/graph/update', { body });
+			if (!data) data = { ok: true, relation: updateGraphRelationLocal(id, body) };
+			outputResult(data, asJson, (d) => {
+				const r = d.relation;
+				console.log(`Updated relation [${r.id}]: ${r.sourceKey} --(${r.type}${r.label ? ':' + r.label : ''})--> ${r.targetKey}`);
+			});
+			return;
+		}
+		if (action === 'delete' || action === 'rm') {
+			const id = rest[0];
+			if (!id) throw new Error('Usage: zmind graph delete <edgeId>');
+			let data = await tryBridge('POST', '/mind/graph/delete', { body: { id } });
+			if (!data) data = { ok: true, deleted: deleteGraphRelationLocal(id) };
+			outputResult(data, asJson, (d) => {
+				console.log(`Deleted relation [${d.deleted?.id || id}]`);
+			});
+			return;
+		}
+		throw new Error(`Unknown graph subcommand: ${action}`);
 	}
 
 	throw new Error(`Unknown command: ${cmd}. Run "zmind --help" for usage.`);

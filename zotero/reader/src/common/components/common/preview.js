@@ -103,6 +103,7 @@ export function PopupPreview(props) {
 				<div className="comment">
 					<Editor
 						id={annotation.id}
+						annotationKey={annotation.key || annotation.id}
 						text={annotation.comment}
 						ariaLabel={l10n.getString('reader-annotation-comment')}
 						placeholder={
@@ -112,6 +113,7 @@ export function PopupPreview(props) {
 						}
 						readOnly={props.readOnly}
 						enableRichText={annotation.type !== 'text'}
+						enableMentions={true}
 						onChange={handleCommentChange}
 					/>
 				</div>
@@ -352,12 +354,14 @@ export function SidebarPreview(props) {
 		>
 			<ExpandableEditor
 				id={annotation.id}
+				annotationKey={annotation.key || annotation.id}
 				text={annotation.comment}
 				readOnly={props.readOnly || !(state === 1 || state === 2 || state === 3)}
 				expanded={state >= 1}
 				placeholder={l10n.getString('reader-add-comment')}
 				ariaLabel={l10n.getString('reader-annotation-comment')}
 				enableRichText={annotation.type !== 'text'}
+				enableMentions={true}
 				onChange={handleCommentChange}
 			/>
 		</div>;

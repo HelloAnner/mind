@@ -36,6 +36,16 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				['path', { d: 'M13.5 13.5L17.2 17.2' }],
 			],
 		},
+		graph: {
+			viewBox: '0 0 20 20',
+			strokeWidth: '1.55',
+			shapes: [
+				['circle', { cx: '4.8', cy: '6', r: '2.1' }],
+				['circle', { cx: '15.2', cy: '5', r: '2.1' }],
+				['circle', { cx: '11.4', cy: '14.8', r: '2.3' }],
+				['path', { d: 'M6.8 5.8l6.3-.6M6 7.8l3.9 5.3M14.6 7l-2.3 5.7' }],
+			],
+		},
 		sidebar: {
 			viewBox: '0 0 20 20',
 			strokeWidth: '1.6',
@@ -1074,12 +1084,12 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			h('button', {
 				type: 'button',
 				className: 'zws-nav-item',
-				title: '全局搜索文档、全文、标注与笔记 (⌘K)',
-				dataset: { action: 'search' },
+				title: '打开笔记关联图谱 (⌘G)',
+				dataset: { action: 'graph' },
 			},
-				h('span', { className: 'zws-nav-icon' }, createSvgIcon('search')),
-				h('span', { className: 'zws-nav-label' }, '全局搜索'),
-				h('kbd', { className: 'zws-kbd' }, '⌘K')
+				h('span', { className: 'zws-nav-icon' }, createSvgIcon('graph')),
+				h('span', { className: 'zws-nav-label' }, '笔记图谱'),
+				h('kbd', { className: 'zws-kbd' }, '⌘G')
 			),
 			h('div', { className: 'zws-nav-divider' }),
 			h('button', {
@@ -2146,6 +2156,10 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				selectLibrary();
 				return;
 			}
+			if (action === 'graph') {
+				window.ZoteroMindGraphView?.open?.();
+				return;
+			}
 			if (action === 'search') {
 				window.ZoteroGlobalSearch?.open?.();
 				return;
@@ -2372,6 +2386,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			// Global customizable shortcuts driven by ZoteroMindShortcuts (Settings → 快捷键)
 			window.addEventListener('keydown', (e) => {
 				if (window.ZoteroGlobalSearch?.isOpen) return;
+				if (window.ZoteroMindGraphView?.isOpen && e.code !== 'KeyG') return;
 				if (e.isComposing) return;
 
 				let ms = window.ZoteroMindShortcuts;
@@ -2379,6 +2394,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 					toggleSidebar: 'Meta+KeyB',
 					toggleAnnotations: 'Meta+KeyI',
 					toggleOutline: 'Meta+KeyU',
+					openGraph: 'Meta+KeyG',
 					globalSearch: 'Meta+KeyK',
 					selectLibrary: 'Meta+Digit0',
 					prevDoc: 'Alt+ArrowUp',
@@ -2453,6 +2469,12 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 					e.preventDefault();
 					e.stopPropagation();
 					selectLibrary();
+					return;
+				}
+				if (!inEditable && matches(bindings.openGraph)) {
+					e.preventDefault();
+					e.stopPropagation();
+					window.ZoteroMindGraphView?.toggle?.();
 					return;
 				}
 				if (!inEditable && matches(bindings.globalSearch)) {

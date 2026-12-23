@@ -90,6 +90,8 @@
 		Services.scriptloader.loadSubScript("chrome://zotero/content/containers/tagSelectorContainer.js", this);
 		Services.scriptloader.loadSubScript("chrome://zotero/content/globalSearch.js", this);
 		Services.scriptloader.loadSubScript("chrome://zotero/content/mindShortcuts.js", this);
+		Services.scriptloader.loadSubScript("chrome://zotero/content/mindGraph.js", this);
+		Services.scriptloader.loadSubScript("chrome://zotero/content/mindGraphView.js", this);
 		Services.scriptloader.loadSubScript("chrome://zotero/content/workspaceSidebar.js", this);
 		Services.scriptloader.loadSubScript("chrome://zotero/content/modernLibrary.js", this);
 	</script>
@@ -1268,4 +1270,5 @@
 	</hbox>
 	<html:button id="zotero-workspace-expand-btn" type="button" title="展开工作区侧边栏 (⌘B / ⌘\)" hidden="hidden"/>
 	<html:div id="zotero-global-search-root" class="zgs-root" hidden="hidden"/>
+	<html:div id="zotero-mind-graph-root" class="zmg-root" hidden="hidden"/>
 </window>

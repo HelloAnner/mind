@@ -39,6 +39,8 @@ All runtime data, parsed caches, inverted indexes, vector embeddings, and plugin
 - `~/Zotero/mind-sources/` — Persistent archive of native LaTeX (`.tex`) and vector SVG (`figures/*.svg`) sources for AI-generated PDFs managed by `cli/zmind.mjs` (`cli/mind-sources.mjs`), sibling to `storage/` and `mind-vocab/`:
   - `index.json` — Master provenance & version-lineage index mapping Zotero `itemKey` / `attachmentKey` / `parentItemKey` ↔ `seriesId`, version (`v1`, `v2`, `v3`), `mainTex`, `svgFiles[]`, `pdfSha256`, and `basedOnKey`.
   - `<seriesId>/v<N>/` — Immutable per-version source snapshot (`<main>.tex`, `figures/*.svg`, companion `.sty`/`.bib`, `meta.json`); revisions fork into a new working directory (`zmind source fork`) and import as `v2`/`v3` without ever overwriting historical PDFs or sources.
+- `~/Zotero/mind-graph/` — Persistent Obsidian-style knowledge graph connecting Zotero documents, PDF annotations, and notes (`ZoteroMindGraph` in `mindGraph.js`, `zotero-mind-bridge`, and `cli/mind-graph.mjs`), sibling to `storage/` and `mind-sources/`:
+  - `graph.json` — Typed directed relation store (`version`, `updatedAt`, `categories[]`, `relations[]` with `sourceKey`, `targetKey`, `type`, `label`, `origin`, `annotationKey`, `snippet`, timestamps). Built-in categories: `references` (`引用`), `extends` (`延伸`), `supports` (`佐证`), `contradicts` (`矛盾`), `prerequisite` (`前置`), `related` (`相关`), plus custom categories. Automatically synced from `@[标题|ITEMKEY]` mentions in PDF annotation comments and Zotero notes via `Zotero.Notifier`.
 
 ## Mandatory Engineering Workflow
 

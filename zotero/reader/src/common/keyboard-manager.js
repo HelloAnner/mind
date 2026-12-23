@@ -16,6 +16,7 @@ export class KeyboardManager {
 			toggleSidebar: 'Meta+KeyB',
 			toggleAnnotations: 'Meta+KeyI',
 			toggleOutline: 'Meta+KeyU',
+			openGraph: 'Meta+KeyG',
 			globalSearch: 'Meta+KeyK',
 			selectLibrary: 'Meta+Digit0',
 			prevDoc: 'Alt+ArrowUp',
@@ -293,6 +294,12 @@ export class KeyboardManager {
 						event.preventDefault();
 						event.stopPropagation();
 						this._reader.toggleOutlineSidebar();
+						return;
+					}
+					if (ms.openGraph && actual === ms.openGraph) {
+						event.preventDefault();
+						event.stopPropagation();
+						window.dispatchEvent(new CustomEvent('zotero-workspace-shortcut', { detail: { action: 'open-graph' } }));
 						return;
 					}
 					if (ms.globalSearch && actual === ms.globalSearch) {

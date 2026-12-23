@@ -35,6 +35,13 @@ var ZoteroMindShortcuts = window.ZoteroMindShortcuts = (function () {
 			defaultCombo: 'Meta+KeyU',
 		},
 		{
+			id: 'openGraph',
+			group: '界面与侧栏',
+			label: '打开笔记图谱',
+			desc: '查看全部笔记与文档的关联关系图谱',
+			defaultCombo: 'Meta+KeyG',
+		},
+		{
 			id: 'globalSearch',
 			group: '界面与侧栏',
 			label: '全局搜索',

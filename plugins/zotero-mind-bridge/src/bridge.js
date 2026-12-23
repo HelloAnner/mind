@@ -2155,6 +2155,73 @@
 				permanent: !!permanent,
 			};
 		},
+
+		// ---- Knowledge Graph (~/Zotero/mind-graph/graph.json) ----
+		'GET /mind/graph/list': async (req) => {
+			let mg = Zotero.getMainWindow()?.ZoteroMindGraph;
+			if (!mg) throw new Error('ZoteroMindGraph is not available.');
+			let key = req.searchParams.get('key') || '';
+			let type = req.searchParams.get('type') || '';
+			let origin = req.searchParams.get('origin') || '';
+			let relations = await mg.listRelations({ key, type, origin });
+			let categories = await mg.getCategories();
+			return { ok: true, graphPath: mg.getGraphPath(), relations, categories };
+		},
+
+		'GET /mind/graph/get': async (req) => {
+			let mg = Zotero.getMainWindow()?.ZoteroMindGraph;
+			if (!mg) throw new Error('ZoteroMindGraph is not available.');
+			let key = req.searchParams.get('key') || '';
+			if (!key) throw new Error('key is required.');
+			let depth = parseInt(req.searchParams.get('depth') || '1', 10) || 1;
+			let context = await mg.getNodeContext(key, depth);
+			return { ok: true, ...context };
+		},
+
+		'GET /mind/graph/categories': async () => {
+			let mg = Zotero.getMainWindow()?.ZoteroMindGraph;
+			if (!mg) throw new Error('ZoteroMindGraph is not available.');
+			return { ok: true, categories: await mg.getCategories() };
+		},
+
+		'GET /mind/graph/stats': async () => {
+			let mg = Zotero.getMainWindow()?.ZoteroMindGraph;
+			if (!mg) throw new Error('ZoteroMindGraph is not available.');
+			return { ok: true, ...(await mg.getStats()) };
+		},
+
+		'POST /mind/graph/add': async (req) => {
+			let mg = Zotero.getMainWindow()?.ZoteroMindGraph;
+			if (!mg) throw new Error('ZoteroMindGraph is not available.');
+			let edge = await mg.addRelation({
+				sourceKey: req.data?.sourceKey,
+				targetKey: req.data?.targetKey,
+				type: req.data?.type || 'references',
+				label: req.data?.label || '',
+				origin: req.data?.origin || 'cli',
+				annotationKey: req.data?.annotationKey || '',
+				snippet: req.data?.snippet || '',
+			});
+			return { ok: true, relation: edge };
+		},
+
+		'POST /mind/graph/update': async (req) => {
+			let mg = Zotero.getMainWindow()?.ZoteroMindGraph;
+			if (!mg) throw new Error('ZoteroMindGraph is not available.');
+			let { id, type, label, snippet } = req.data || {};
+			if (!id) throw new Error('id is required.');
+			let edge = await mg.updateRelation(id, { type, label, snippet });
+			return { ok: true, relation: edge };
+		},
+
+		'POST /mind/graph/delete': async (req) => {
+			let mg = Zotero.getMainWindow()?.ZoteroMindGraph;
+			if (!mg) throw new Error('ZoteroMindGraph is not available.');
+			let { id } = req.data || {};
+			if (!id) throw new Error('id is required.');
+			let removed = await mg.deleteRelation(id);
+			return { ok: true, deleted: removed };
+		},
 	};
 
 	function registerEndpoints() {

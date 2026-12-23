@@ -591,6 +591,9 @@ class ReaderInstance {
 			else if (detail.action === 'next-doc') {
 				ws.stepActiveListDocument?.(1);
 			}
+			else if (detail.action === 'open-graph') {
+				this._window?.ZoteroMindGraphView?.toggle?.();
+			}
 			else if (detail.action === 'library') {
 				ws.selectLibrary();
 			}
@@ -617,6 +620,67 @@ class ReaderInstance {
 			catch (_) {}
 		}
 		this._shortcutsObserverID = Zotero.Prefs.registerObserver('mind.shortcuts', pushShortcuts);
+
+		// Bridge @ mention autocomplete, relation auto-creation, and mention click-to-open
+		if (this._graphCandidatesHandler) {
+			this._iframeWindow.removeEventListener('zotero-mind-graph-candidates', this._graphCandidatesHandler);
+		}
+		this._graphCandidatesHandler = async (event) => {
+			let detail = event.detail?.wrappedJSObject || event.detail || {};
+			let mg = this._window?.ZoteroMindGraph;
+			if (!mg || !this._iframeWindow || this._isUninitialized) return;
+			try {
+				let owner = mg.resolveOwnerItem(this._item);
+				let list = await mg.searchMentionCandidates(detail.query || '', owner?.key || '', 12);
+				let categories = await mg.getCategories();
+				let payload = Components.utils.cloneInto({
+					requestId: detail.requestId,
+					candidates: list,
+					categories,
+				}, this._iframeWindow);
+				this._iframeWindow.dispatchEvent(new this._iframeWindow.CustomEvent('zotero-mind-graph-candidates-result', { detail: payload }));
+			}
+			catch (e) {
+				Zotero.logError(e);
+			}
+		};
+		this._iframeWindow.addEventListener('zotero-mind-graph-candidates', this._graphCandidatesHandler);
+
+		if (this._graphAddMentionHandler) {
+			this._iframeWindow.removeEventListener('zotero-mind-graph-add-mention', this._graphAddMentionHandler);
+		}
+		this._graphAddMentionHandler = async (event) => {
+			let detail = event.detail?.wrappedJSObject || event.detail || {};
+			let mg = this._window?.ZoteroMindGraph;
+			if (!mg) return;
+			try {
+				let owner = mg.resolveOwnerItem(this._item);
+				if (!owner || !detail.targetKey) return;
+				await mg.addRelation({
+					sourceKey: owner.key,
+					targetKey: detail.targetKey,
+					type: detail.type || 'references',
+					origin: 'annotation',
+					annotationKey: detail.annotationKey || '',
+					snippet: detail.snippet || '',
+				});
+			}
+			catch (e) {
+				Zotero.logError(e);
+			}
+		};
+		this._iframeWindow.addEventListener('zotero-mind-graph-add-mention', this._graphAddMentionHandler);
+
+		if (this._graphOpenItemHandler) {
+			this._iframeWindow.removeEventListener('zotero-mind-graph-open-item', this._graphOpenItemHandler);
+		}
+		this._graphOpenItemHandler = async (event) => {
+			let detail = event.detail?.wrappedJSObject || event.detail || {};
+			let mg = this._window?.ZoteroMindGraph;
+			if (!mg || !detail.key) return;
+			await mg.openItemByKey(detail.key);
+		};
+		this._iframeWindow.addEventListener('zotero-mind-graph-open-item', this._graphOpenItemHandler);
 
 		this._blockingObserver = new BlockingObserver({
 			shouldBlock(uri) {
@@ -1376,6 +1440,27 @@ class ReaderInstance {
 			try { Zotero.Prefs.unregisterObserver(this._shortcutsObserverID); }
 			catch {}
 			this._shortcutsObserverID = null;
+		}
+		if (this._graphCandidatesHandler && this._iframeWindow) {
+			try {
+				this._iframeWindow.removeEventListener('zotero-mind-graph-candidates', this._graphCandidatesHandler);
+			}
+			catch {}
+			this._graphCandidatesHandler = null;
+		}
+		if (this._graphAddMentionHandler && this._iframeWindow) {
+			try {
+				this._iframeWindow.removeEventListener('zotero-mind-graph-add-mention', this._graphAddMentionHandler);
+			}
+			catch {}
+			this._graphAddMentionHandler = null;
+		}
+		if (this._graphOpenItemHandler && this._iframeWindow) {
+			try {
+				this._iframeWindow.removeEventListener('zotero-mind-graph-open-item', this._graphOpenItemHandler);
+			}
+			catch {}
+			this._graphOpenItemHandler = null;
 		}
 		if (this._iframe) {
 			this._iframe.removeEventListener('contextmenu', this._handleReaderTextboxContextMenuOpen);
