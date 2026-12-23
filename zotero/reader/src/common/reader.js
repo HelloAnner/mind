@@ -429,13 +429,6 @@ class Reader {
 						ref={this._readerRef}
 						tools={this._tools}
 						onSelectAnnotations={this.setSelectedAnnotations.bind(this)}
-						onZoomIn={this.zoomIn.bind(this)}
-						onZoomOut={this.zoomOut.bind(this)}
-						onZoomReset={this.zoomReset.bind(this)}
-						onNavigateBack={this.navigateBack.bind(this)}
-						onNavigateToPreviousPage={this.navigateToPreviousPage.bind(this)}
-						onNavigateToNextPage={this.navigateToNextPage.bind(this)}
-						onChangePageNumber={(pageNumber, options) => this._lastView.navigate({ pageNumber }, options)}
 						onChangePageIndex={(pageIndex, options) => this._lastView.navigate({ pageIndex }, options)}
 						onChangeTool={this.setTool.bind(this)}
 						onToggleAppearancePopup={this.toggleAppearancePopup.bind(this)}
@@ -453,10 +446,6 @@ class Reader {
 						onChangeSidebarView={(view) => {
 							this.setSidebarView(view);
 							this._onChangeSidebarView(view);
-						}}
-						onToggleSidebar={(open) => {
-							this.toggleSidebar(open);
-							this._onToggleSidebar(open);
 						}}
 						onResizeSidebar={(width) => {
 							this.setSidebarWidth(width);
