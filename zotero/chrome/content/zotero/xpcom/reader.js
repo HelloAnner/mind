@@ -585,6 +585,12 @@ class ReaderInstance {
 			else if (detail.action === 'close-active') {
 				ws.closeActiveDocument?.();
 			}
+			else if (detail.action === 'prev-doc') {
+				ws.stepActiveListDocument?.(-1);
+			}
+			else if (detail.action === 'next-doc') {
+				ws.stepActiveListDocument?.(1);
+			}
 			else if (detail.action === 'library') {
 				ws.selectLibrary();
 			}
@@ -593,6 +599,24 @@ class ReaderInstance {
 			}
 		};
 		this._iframeWindow.addEventListener('zotero-workspace-shortcut', this._workspaceShortcutHandler);
+
+		// Push live customizable shortcuts from Zotero.Prefs into the reader iframe
+		const pushShortcuts = () => {
+			if (!this._iframeWindow || this._isUninitialized) return;
+			try {
+				let bindings = this._window?.ZoteroMindShortcuts?.getBindings?.() || null;
+				if (!bindings) return;
+				let detail = Components.utils.cloneInto(bindings, this._iframeWindow);
+				this._iframeWindow.dispatchEvent(new this._iframeWindow.CustomEvent('zotero-mind-shortcuts-updated', { detail }));
+			}
+			catch (_) {}
+		};
+		pushShortcuts();
+		if (this._shortcutsObserverID) {
+			try { Zotero.Prefs.unregisterObserver(this._shortcutsObserverID); }
+			catch (_) {}
+		}
+		this._shortcutsObserverID = Zotero.Prefs.registerObserver('mind.shortcuts', pushShortcuts);
 
 		this._blockingObserver = new BlockingObserver({
 			shouldBlock(uri) {
@@ -1347,6 +1371,11 @@ class ReaderInstance {
 			}
 			catch {}
 			this._workspaceShortcutHandler = null;
+		}
+		if (this._shortcutsObserverID) {
+			try { Zotero.Prefs.unregisterObserver(this._shortcutsObserverID); }
+			catch {}
+			this._shortcutsObserverID = null;
 		}
 		if (this._iframe) {
 			this._iframe.removeEventListener('contextmenu', this._handleReaderTextboxContextMenuOpen);

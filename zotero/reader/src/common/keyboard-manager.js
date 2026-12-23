@@ -12,6 +12,26 @@ import { ANNOTATION_COLORS } from './defines';
 export class KeyboardManager {
 	constructor(options) {
 		this._reader = options.reader;
+		this._mindShortcuts = {
+			toggleSidebar: 'Meta+KeyB',
+			toggleAnnotations: 'Meta+KeyI',
+			toggleOutline: 'Meta+KeyU',
+			globalSearch: 'Meta+KeyK',
+			selectLibrary: 'Meta+Digit0',
+			prevDoc: 'Alt+ArrowUp',
+			nextDoc: 'Alt+ArrowDown',
+			closeActive: 'Meta+KeyW',
+			toolArea: 'KeyK',
+			toolHighlight: 'KeyA',
+			toolUnderline: 'KeyL',
+			toolPointer: 'KeyS',
+		};
+		this._onMindShortcutsUpdated = (ev) => {
+			if (ev?.detail && typeof ev.detail === 'object') {
+				this._mindShortcuts = { ...this._mindShortcuts, ...ev.detail };
+			}
+		};
+		window.addEventListener('zotero-mind-shortcuts-updated', this._onMindShortcutsUpdated);
 		window.addEventListener('keydown', this._handleKeyDown.bind(this), true);
 		window.addEventListener('keyup', this._handleKeyUp.bind(this), true);
 		// TODO: Possibly the current file should be renamed to input-manager if also watching pointer state
@@ -236,6 +256,99 @@ export class KeyboardManager {
 			}
 		}
 
+		// Live customizable Mind shortcuts (synced from Settings → 快捷键)
+		if (!event.isComposing && this._mindShortcuts) {
+			let modCodes = new Set(['MetaLeft', 'MetaRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'ShiftLeft', 'ShiftRight', 'OSLeft', 'OSRight']);
+			if (!modCodes.has(event.code)) {
+				let parts = [];
+				if (event.ctrlKey) parts.push('Control');
+				if (event.altKey) parts.push('Alt');
+				if (event.shiftKey) parts.push('Shift');
+				if (event.metaKey) parts.push('Meta');
+				parts.push(event.code);
+				let actual = parts.join('+');
+				let ms = this._mindShortcuts;
+				let inEditable = isTextBox(event.target);
+
+				if (ms.closeActive && actual === ms.closeActive) {
+					event.preventDefault();
+					event.stopPropagation();
+					window.dispatchEvent(new CustomEvent('zotero-workspace-shortcut', { detail: { action: 'close-active' } }));
+					return;
+				}
+				if (!inEditable) {
+					if (ms.toggleSidebar && actual === ms.toggleSidebar) {
+						event.preventDefault();
+						event.stopPropagation();
+						window.dispatchEvent(new CustomEvent('zotero-workspace-shortcut', { detail: { action: 'toggle-sidebar' } }));
+						return;
+					}
+					if (ms.toggleAnnotations && actual === ms.toggleAnnotations) {
+						event.preventDefault();
+						event.stopPropagation();
+						this._reader.toggleAnnotationsSidebar();
+						return;
+					}
+					if (ms.toggleOutline && actual === ms.toggleOutline) {
+						event.preventDefault();
+						event.stopPropagation();
+						this._reader.toggleOutlineSidebar();
+						return;
+					}
+					if (ms.globalSearch && actual === ms.globalSearch) {
+						event.preventDefault();
+						event.stopPropagation();
+						window.dispatchEvent(new CustomEvent('zotero-global-search-toggle'));
+						return;
+					}
+					if (ms.selectLibrary && actual === ms.selectLibrary) {
+						event.preventDefault();
+						event.stopPropagation();
+						window.dispatchEvent(new CustomEvent('zotero-workspace-shortcut', { detail: { action: 'library' } }));
+						return;
+					}
+					if (ms.prevDoc && actual === ms.prevDoc) {
+						event.preventDefault();
+						event.stopPropagation();
+						window.dispatchEvent(new CustomEvent('zotero-workspace-shortcut', { detail: { action: 'prev-doc' } }));
+						return;
+					}
+					if (ms.nextDoc && actual === ms.nextDoc) {
+						event.preventDefault();
+						event.stopPropagation();
+						window.dispatchEvent(new CustomEvent('zotero-workspace-shortcut', { detail: { action: 'next-doc' } }));
+						return;
+					}
+					if (!readAloudActive) {
+						if (this._reader._type === 'pdf' && ms.toolArea && actual === ms.toolArea) {
+							event.preventDefault();
+							event.stopPropagation();
+							this._reader.setTool({ type: 'image' });
+							return;
+						}
+						if (ms.toolHighlight && actual === ms.toolHighlight) {
+							event.preventDefault();
+							event.stopPropagation();
+							this._reader.setTool({ type: 'highlight', color: '#ffd400' });
+							return;
+						}
+						if (ms.toolUnderline && actual === ms.toolUnderline) {
+							event.preventDefault();
+							event.stopPropagation();
+							this._reader.setTool({ type: 'underline' });
+							return;
+						}
+						if (ms.toolPointer && actual === ms.toolPointer) {
+							event.preventDefault();
+							event.stopPropagation();
+							this._reader.setTool({ type: 'pointer' });
+							return;
+						}
+					}
+				}
+			}
+		}
+
 		if (key === `${pm}-a`) {
 			// Prevent text selection if not inside a text box
 			if (!isTextBox(event.target)) {
@@ -260,55 +373,10 @@ export class KeyboardManager {
 			event.preventDefault();
 			this._reader.redo();
 		}
-		else if (key === `${pm}-k`) {
-			event.preventDefault();
-			event.stopPropagation();
-			window.dispatchEvent(new CustomEvent('zotero-global-search-toggle'));
-		}
 		else if (code === `${pm}-Backslash` || key === `${pm}-\\`) {
 			event.preventDefault();
 			event.stopPropagation();
 			window.dispatchEvent(new CustomEvent('zotero-workspace-shortcut', { detail: { action: 'toggle-sidebar' } }));
-		}
-		else if ((code === `${pm}-KeyB` || key === `${pm}-b`) && !event.altKey && !event.shiftKey) {
-			let target = event.target;
-			let tag = target?.localName?.toLowerCase?.() || '';
-			let inEditable = tag === 'input' || tag === 'textarea' || target?.isContentEditable;
-			if (!inEditable) {
-				event.preventDefault();
-				event.stopPropagation();
-				window.dispatchEvent(new CustomEvent('zotero-workspace-shortcut', { detail: { action: 'toggle-sidebar' } }));
-			}
-		}
-		else if ((code === `${pm}-KeyI` || key === `${pm}-i`) && !event.altKey && !event.shiftKey) {
-			let target = event.target;
-			let tag = target?.localName?.toLowerCase?.() || '';
-			let inEditable = tag === 'input' || tag === 'textarea' || target?.isContentEditable;
-			if (!inEditable) {
-				event.preventDefault();
-				event.stopPropagation();
-				this._reader.toggleAnnotationsSidebar();
-			}
-		}
-		else if ((code === `${pm}-KeyU` || key === `${pm}-u`) && !event.altKey && !event.shiftKey) {
-			let target = event.target;
-			let tag = target?.localName?.toLowerCase?.() || '';
-			let inEditable = tag === 'input' || tag === 'textarea' || target?.isContentEditable;
-			if (!inEditable) {
-				event.preventDefault();
-				event.stopPropagation();
-				this._reader.toggleOutlineSidebar();
-			}
-		}
-		else if ((code === `${pm}-KeyW` || key === `${pm}-w`) && !event.altKey && !event.shiftKey) {
-			event.preventDefault();
-			event.stopPropagation();
-			window.dispatchEvent(new CustomEvent('zotero-workspace-shortcut', { detail: { action: 'close-active' } }));
-		}
-		else if (code === `${pm}-Digit0`) {
-			event.preventDefault();
-			event.stopPropagation();
-			window.dispatchEvent(new CustomEvent('zotero-workspace-shortcut', { detail: { action: 'library' } }));
 		}
 		else if (/^(Cmd|Ctrl)-Digit([1-9])$/.test(code) && !event.altKey && !event.shiftKey && code.startsWith(`${pm}-`)) {
 			event.preventDefault();
@@ -469,26 +537,6 @@ export class KeyboardManager {
 			}
 			else if (this._reader._type === 'pdf' && key === 'h' && !readAloudActive) {
 				this._reader.toggleHandTool();
-			}
-			else if (key === 's' && !readAloudActive) {
-				this._reader.setTool({ type: 'pointer' });
-			}
-			else if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.isComposing && !readAloudActive) {
-				if (this._reader._type === 'pdf' && (key === 'k' || code === 'KeyK')) {
-					event.preventDefault();
-					event.stopPropagation();
-					this._reader.setTool({ type: 'image' });
-				}
-				else if (key === 'a' || code === 'KeyA') {
-					event.preventDefault();
-					event.stopPropagation();
-					this._reader.setTool({ type: 'highlight', color: '#ffd400' });
-				}
-				else if (key === 'l' || code === 'KeyL') {
-					event.preventDefault();
-					event.stopPropagation();
-					this._reader.setTool({ type: 'underline' });
-				}
 			}
 			else if (readAloudActive && !event.target.matches('button, select')) {
 				if (key === 'Space') {

@@ -1636,21 +1636,90 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		}
 	}
 
+	async function openDocTarget(target) {
+		if (!target) return;
+		if (target.tabID && window.Zotero_Tabs) {
+			Zotero_Tabs.select(target.tabID);
+			return;
+		}
+		if (target.itemID) {
+			try {
+				let reader = await Zotero.Reader.open(target.itemID);
+				if (reader?.tabID && window.Zotero_Tabs) Zotero_Tabs.select(reader.tabID);
+			}
+			catch (err) {
+				Zotero.logError(err);
+			}
+		}
+	}
+
+	async function stepActiveListDocument(delta) {
+		if (!window.Zotero_Tabs || !delta) return false;
+		let entries = getReaderTabEntries();
+		let active = entries.find(e => e.active);
+		let activeItemID = active?.itemID || _lastActiveDocItemID || null;
+		let list = [];
+
+		if (_activePanel === 'siblings') {
+			let ctx = getSiblingContext(entries);
+			list = ctx?.docs || [];
+		}
+		else if (_activePanel === 'added') {
+			list = getRecentlyAddedList(entries) || [];
+		}
+		else {
+			list = entries;
+		}
+		if (!list.length) return false;
+
+		let curIdx = activeItemID
+			? list.findIndex(x => x.itemID === activeItemID)
+			: list.findIndex(x => x.active);
+
+		let nextIdx;
+		if (curIdx === -1) {
+			nextIdx = delta > 0 ? 0 : list.length - 1;
+		}
+		else {
+			nextIdx = Math.max(0, Math.min(list.length - 1, curIdx + delta));
+			if (nextIdx === curIdx) return true;
+		}
+
+		let target = list[nextIdx];
+		if (!target) return false;
+		await openDocTarget(target);
+		scheduleRender(30);
+		setTimeout(() => {
+			if (target.itemID) {
+				let el = _panelBodyEl?.querySelector(`[data-item-id="${target.itemID}"]`);
+				try { el?.scrollIntoView({ block: 'nearest' }); } catch (_) {}
+			}
+		}, 90);
+		return true;
+	}
+
 	function closeActiveDocument() {
 		if (!window.Zotero_Tabs) return false;
 		let entries = getReaderTabEntries();
 		let active = entries.find(e => e.active);
 		if (!active) return false;
 		if (active.itemID) {
+			// Always remove from "正在阅读" list; if viewing "最近添加", also dismiss from that list.
+			// Never deletes the underlying item from Zotero library.
 			removeFromReadingQueue(active.itemID);
+			if (_activePanel === 'added') {
+				_dismissedAddedIDs.add(active.itemID);
+				saveDismissedAdded();
+			}
 		}
-		// User explicitly pressed Cmd+W in the active document: unpin if needed and close it
+		// User explicitly pressed close shortcut: unpin if needed and close the reader tab
 		if (active.pinned && active.tabID && Zotero_Tabs.setPinned) {
 			try { Zotero_Tabs.setPinned(active.tabID, false); } catch (_) {}
 		}
 		if (active.tabID) {
 			Zotero_Tabs.close(active.tabID);
 		}
+		scheduleRender(40);
 		return true;
 	}
 
@@ -2300,116 +2369,134 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			}
 			catch (_) {}
 
-			// Global keyboard shortcuts: Cmd+\ toggle sidebar, Cmd+0 Library, Cmd+1..9 Reading Docs,
-			// plus bare k/a/l/s tool shortcuts when reading a document (even if focus is on sidebar)
+			// Global customizable shortcuts driven by ZoteroMindShortcuts (Settings → 快捷键)
 			window.addEventListener('keydown', (e) => {
 				if (window.ZoteroGlobalSearch?.isOpen) return;
+				if (e.isComposing) return;
 
+				let ms = window.ZoteroMindShortcuts;
+				let bindings = ms?.getBindings?.() || {
+					toggleSidebar: 'Meta+KeyB',
+					toggleAnnotations: 'Meta+KeyI',
+					toggleOutline: 'Meta+KeyU',
+					globalSearch: 'Meta+KeyK',
+					selectLibrary: 'Meta+Digit0',
+					prevDoc: 'Alt+ArrowUp',
+					nextDoc: 'Alt+ArrowDown',
+					closeActive: 'Meta+KeyW',
+					toolArea: 'KeyK',
+					toolHighlight: 'KeyA',
+					toolUnderline: 'KeyL',
+					toolPointer: 'KeyS',
+				};
+				let matches = (combo) => ms ? ms.matchesCombo(e, combo) : false;
+
+				let target = e.target;
+				let tag = target?.localName?.toLowerCase?.() || '';
+				let inEditable = tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable;
 				let mod = Zotero.isMac ? e.metaKey : e.ctrlKey;
-				if (!mod && !e.altKey && !e.shiftKey && !e.isComposing && !e.repeat) {
-					let target = e.target;
-					let tag = target?.localName?.toLowerCase?.() || '';
-					let inEditable = tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable;
-					if (!inEditable && (e.code === 'KeyK' || e.code === 'KeyA' || e.code === 'KeyL' || e.code === 'KeyS')) {
-						let activeEntry = getReaderTabEntries().find(x => x.active);
-						let readerInst = activeEntry?.reader;
-						let internalReader = readerInst?._internalReader;
-						if (internalReader && readerInst._iframeWindow && !internalReader._state?.readOnly && !internalReader._state?.contextMenu) {
-							let toolParams = null;
-							if (e.code === 'KeyK' && readerInst.type === 'pdf') {
-								toolParams = { type: 'image' };
-							}
-							else if (e.code === 'KeyA') {
-								toolParams = { type: 'highlight', color: '#ffd400' };
-							}
-							else if (e.code === 'KeyL') {
-								toolParams = { type: 'underline' };
-							}
-							else if (e.code === 'KeyS') {
-								toolParams = { type: 'pointer' };
-							}
-							if (toolParams) {
-								e.preventDefault();
-								try {
-									internalReader.setTool(Components.utils.cloneInto(toolParams, readerInst._iframeWindow));
-								}
-								catch (_) {}
-								return;
-							}
-						}
-					}
-					return;
-				}
-				if (!mod || e.altKey || e.shiftKey) return;
 
-				if (e.code === 'Backslash' || e.key === '\\') {
+				// Legacy fallback: Cmd+\ always toggles left sidebar
+				if (mod && !e.altKey && !e.shiftKey && (e.code === 'Backslash' || e.key === '\\')) {
 					e.preventDefault();
 					e.stopPropagation();
 					toggleSidebar();
 					return;
 				}
-				if (e.code === 'KeyB' || e.key === 'b' || e.key === 'B') {
-					let target = e.target;
-					let tag = target?.localName?.toLowerCase?.() || '';
-					let inEditable = tag === 'input' || tag === 'textarea' || target?.isContentEditable;
-					if (!inEditable) {
+
+				if (!inEditable && matches(bindings.toggleSidebar)) {
+					e.preventDefault();
+					e.stopPropagation();
+					toggleSidebar();
+					return;
+				}
+				if (!inEditable && matches(bindings.toggleAnnotations)) {
+					let activeEntry = getReaderTabEntries().find(x => x.active);
+					let internalReader = activeEntry?.reader?._internalReader;
+					if (internalReader?.toggleAnnotationsSidebar) {
 						e.preventDefault();
 						e.stopPropagation();
-						toggleSidebar();
+						internalReader.toggleAnnotationsSidebar();
 					}
 					return;
 				}
-				if (e.code === 'KeyI' || e.key === 'i' || e.key === 'I') {
-					let target = e.target;
-					let tag = target?.localName?.toLowerCase?.() || '';
-					let inEditable = tag === 'input' || tag === 'textarea' || target?.isContentEditable;
-					if (!inEditable) {
-						let activeEntry = getReaderTabEntries().find(x => x.active);
-						let internalReader = activeEntry?.reader?._internalReader;
-						if (internalReader?.toggleAnnotationsSidebar) {
-							e.preventDefault();
-							e.stopPropagation();
-							internalReader.toggleAnnotationsSidebar();
-						}
+				if (!inEditable && matches(bindings.toggleOutline)) {
+					let activeEntry = getReaderTabEntries().find(x => x.active);
+					let internalReader = activeEntry?.reader?._internalReader;
+					if (internalReader?.toggleOutlineSidebar) {
+						e.preventDefault();
+						e.stopPropagation();
+						internalReader.toggleOutlineSidebar();
 					}
 					return;
 				}
-				if (e.code === 'KeyU' || e.key === 'u' || e.key === 'U') {
-					let target = e.target;
-					let tag = target?.localName?.toLowerCase?.() || '';
-					let inEditable = tag === 'input' || tag === 'textarea' || target?.isContentEditable;
-					if (!inEditable) {
-						let activeEntry = getReaderTabEntries().find(x => x.active);
-						let internalReader = activeEntry?.reader?._internalReader;
-						if (internalReader?.toggleOutlineSidebar) {
-							e.preventDefault();
-							e.stopPropagation();
-							internalReader.toggleOutlineSidebar();
-						}
-					}
+				if (!inEditable && matches(bindings.prevDoc)) {
+					e.preventDefault();
+					e.stopPropagation();
+					void stepActiveListDocument(-1);
 					return;
 				}
-				if (e.code === 'KeyW' || e.key === 'w' || e.key === 'W') {
+				if (!inEditable && matches(bindings.nextDoc)) {
+					e.preventDefault();
+					e.stopPropagation();
+					void stepActiveListDocument(1);
+					return;
+				}
+				if (matches(bindings.closeActive)) {
 					if (closeActiveDocument()) {
 						e.preventDefault();
 						e.stopPropagation();
 					}
 					return;
 				}
-				if (e.code === 'Digit0') {
+				if (!inEditable && matches(bindings.selectLibrary)) {
 					e.preventDefault();
 					e.stopPropagation();
 					selectLibrary();
 					return;
 				}
-				let m = e.code?.match(/^Digit([1-9])$/);
-				if (m) {
-					let idx = parseInt(m[1], 10);
-					let entries = getReaderTabEntries();
-					if (idx <= entries.length) {
-						e.preventDefault();
-						e.stopPropagation();
-						selectReadingIndex(idx);
+				if (!inEditable && matches(bindings.globalSearch)) {
+					e.preventDefault();
+					e.stopPropagation();
+					window.ZoteroGlobalSearch?.toggle?.();
+					return;
+				}
+
+				// Customizable annotation tool shortcuts (when reading a document)
+				if (!inEditable && !e.repeat) {
+					let toolParams = null;
+					if (matches(bindings.toolArea)) toolParams = { type: 'image' };
+					else if (matches(bindings.toolHighlight)) toolParams = { type: 'highlight', color: '#ffd400' };
+					else if (matches(bindings.toolUnderline)) toolParams = { type: 'underline' };
+					else if (matches(bindings.toolPointer)) toolParams = { type: 'pointer' };
+					if (toolParams) {
+						let activeEntry = getReaderTabEntries().find(x => x.active);
+						let readerInst = activeEntry?.reader;
+						let internalReader = readerInst?._internalReader;
+						if (internalReader && readerInst._iframeWindow && !internalReader._state?.readOnly && !internalReader._state?.contextMenu) {
+							if (toolParams.type === 'image' && readerInst.type !== 'pdf') return;
+							e.preventDefault();
+							e.stopPropagation();
+							try {
+								internalReader.setTool(Components.utils.cloneInto(toolParams, readerInst._iframeWindow));
+							}
+							catch (_) {}
+							return;
+						}
+					}
+				}
+
+				// Keep Cmd+1..9 quick jump for "正在阅读"
+				if (mod && !e.altKey && !e.shiftKey) {
+					let m = e.code?.match(/^Digit([1-9])$/);
+					if (m) {
+						let idx = parseInt(m[1], 10);
+						let entries = getReaderTabEntries();
+						if (idx <= entries.length) {
+							e.preventDefault();
+							e.stopPropagation();
+							selectReadingIndex(idx);
+						}
 					}
 				}
 			}, true);
@@ -2444,6 +2531,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		refresh: () => scheduleRender(0),
 		selectLibrary,
 		selectReadingIndex,
+		stepActiveListDocument,
 		closeActiveDocument,
 	};
 })();

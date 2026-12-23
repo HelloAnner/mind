@@ -73,6 +73,15 @@ Zotero.PreferencePanes = {
 			helpURL: 'https://www.zotero.org/support/preferences/cite',
 		},
 		{
+			id: 'zotero-prefpane-shortcuts',
+			rawLabel: '快捷键',
+			image: 'chrome://zotero/skin/20/universal/keyboard.svg',
+			src: 'chrome://zotero/content/preferences/preferences_shortcuts.xhtml',
+			scripts: ['chrome://zotero/content/preferences/preferences_shortcuts.js'],
+			defaultXUL: true,
+			helpURL: 'https://www.zotero.org/support/kb/keyboard_shortcuts',
+		},
+		{
 			id: 'zotero-prefpane-advanced',
 			label: 'zotero.preferences.prefpane.advanced',
 			image: 'chrome://zotero/skin/20/universal/wrench-screwdriver.svg',

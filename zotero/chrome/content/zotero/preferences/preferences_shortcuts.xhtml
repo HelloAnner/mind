@@ -1,0 +1,17 @@
+<vbox id="zotero-prefpane-shortcuts"
+	onload="Zotero_Preferences.Shortcuts.init()"
+	onunload="Zotero_Preferences.Shortcuts.uninit()"
+>
+	<vbox class="main-section">
+		<groupbox aria-labelledby="preferences-shortcuts-title">
+			<hbox align="center" style="justify-content: space-between; margin-bottom: 6px;">
+				<label><html:h2 id="preferences-shortcuts-title" style="margin: 0;">自定义快捷键</html:h2></label>
+				<button id="zms-reset-all-btn" label="恢复全部默认" oncommand="Zotero_Preferences.Shortcuts.resetAll()"/>
+			</hbox>
+			<description style="margin-bottom: 12px; opacity: 0.72;">
+				点击右侧快捷键按钮即可录制新组合键（支持 ⌘ / ⌥ / ⇧ / ⌃ 与单键）；按 Esc 取消录制，按 Backspace / Delete 清空禁用。修改会立即同步到所有已打开的文档。
+			</description>
+			<html:div id="zms-shortcuts-container" style="display: flex; flex-direction: column; gap: 14px;"/>
+		</groupbox>
+	</vbox>
+</vbox>
