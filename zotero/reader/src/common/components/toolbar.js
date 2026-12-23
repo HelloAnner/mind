@@ -3,7 +3,7 @@ import { Localized, useLocalization } from "@fluent/react";
 import cx from 'classnames';
 import CustomSections from './common/custom-sections';
 import { ReaderContext } from '../reader';
-import { IconColor20, IconCopyFile20, IconCopyTitle20, IconCheck20, IconVocab20 } from './common/icons';
+import { IconColor20, IconCopyFile20, IconCopyTitle20, IconCheck20 } from './common/icons';
 
 import IconSidebar from '../../../res/icons/20/sidebar.svg';
 import IconSidebarBottom from '../../../res/icons/20/sidebar-bottom.svg';
@@ -23,6 +23,7 @@ import IconInk from '../../../res/icons/20/annotate-ink.svg';
 import IconEraser from '../../../res/icons/20/annotate-eraser.svg';
 import IconFind from '../../../res/icons/20/magnifier.svg';
 import IconAnnotations from '../../../res/icons/20/annotation.svg';
+import IconOutline from '../../../res/icons/20/outline.svg';
 import IconReadAloud from '../../../res/icons/20/read-aloud.svg';
 import IconChevronDown8 from '../../../res/icons/8/chevron-8.svg';
 import IconGoBack from '../../../res/icons/20/go-back.svg';
@@ -344,16 +345,14 @@ function Toolbar(props) {
 						onClick={handleCopyTitleClick}
 					>{copiedTitle ? <IconCheck20/> : <IconCopyTitle20/>}</button>
 				)}
-				{props.type === 'pdf' && (
-					<button
-						id="vocabSidebarToggle"
-						className={cx('toolbar-button vocab-sidebar-toggle', { active: props.vocabSidebarOpen })}
-						title="句子本"
-						tabIndex={-1}
-						aria-pressed={props.vocabSidebarOpen}
-						onClick={() => props.onToggleVocabSidebar(!props.vocabSidebarOpen)}
-					><IconVocab20/></button>
-				)}
+				<button
+					id="outlineSidebarToggle"
+					className={cx('toolbar-button outline-sidebar-toggle', { active: props.outlineSidebarOpen })}
+					title="目录 (⌘U)"
+					tabIndex={-1}
+					aria-pressed={props.outlineSidebarOpen}
+					onClick={() => props.onToggleOutlineSidebar(!props.outlineSidebarOpen)}
+				><IconOutline/></button>
 				<button
 					id="annotationsSidebarToggle"
 					className={cx('toolbar-button annotations-sidebar-toggle', { active: props.annotationsSidebarOpen })}

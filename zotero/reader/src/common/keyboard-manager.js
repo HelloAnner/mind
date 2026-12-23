@@ -290,6 +290,16 @@ export class KeyboardManager {
 				this._reader.toggleAnnotationsSidebar();
 			}
 		}
+		else if ((code === `${pm}-KeyU` || key === `${pm}-u`) && !event.altKey && !event.shiftKey) {
+			let target = event.target;
+			let tag = target?.localName?.toLowerCase?.() || '';
+			let inEditable = tag === 'input' || tag === 'textarea' || target?.isContentEditable;
+			if (!inEditable) {
+				event.preventDefault();
+				event.stopPropagation();
+				this._reader.toggleOutlineSidebar();
+			}
+		}
 		else if ((code === `${pm}-KeyW` || key === `${pm}-w`) && !event.altKey && !event.shiftKey) {
 			event.preventDefault();
 			event.stopPropagation();

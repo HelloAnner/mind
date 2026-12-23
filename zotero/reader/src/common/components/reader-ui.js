@@ -3,7 +3,7 @@ import { LocalizationProvider, ReactLocalization } from "@fluent/react";
 import Toolbar from './toolbar';
 import Sidebar from './sidebar/sidebar';
 import AnnotationsSidebar from './sidebar/annotations-sidebar';
-import VocabSidebar from './sidebar/vocab-sidebar';
+import OutlineSidebar from './sidebar/outline-sidebar';
 import SelectionPopup from './view-popup/selection-popup';
 import WordLookupPopup from './view-popup/word-lookup-popup';
 import FindPopup from './view-popup/find-popup';
@@ -141,7 +141,7 @@ const ReaderUI = React.forwardRef((props, ref) => {
 						percentage={viewStats.percentage || ''}
 						sidebarOpen={state.sidebarOpen}
 						annotationsSidebarOpen={state.annotationsSidebarOpen}
-						vocabSidebarOpen={state.vocabSidebarOpen}
+						outlineSidebarOpen={state.outlineSidebarOpen}
 						enableZoomOut={viewStats.canZoomOut}
 						enableZoomIn={viewStats.canZoomIn}
 						enableZoomReset={viewStats.canZoomReset}
@@ -163,7 +163,7 @@ const ReaderUI = React.forwardRef((props, ref) => {
 						showReadAloudToggle={props.enableReadAloud}
 						onToggleSidebar={props.onToggleSidebar}
 						onToggleAnnotationsSidebar={props.onToggleAnnotationsSidebar}
-						onToggleVocabSidebar={props.onToggleVocabSidebar}
+						onToggleOutlineSidebar={props.onToggleOutlineSidebar}
 						onZoomIn={props.onZoomIn}
 						onZoomOut={props.onZoomOut}
 						onZoomReset={props.onZoomReset}
@@ -224,18 +224,21 @@ const ReaderUI = React.forwardRef((props, ref) => {
 					<SplitViewResizer onResize={props.onResizeSplitView}/>
 					{state.splitType && <View {...props} primary={false} state={state} />}
 				</div>
-				{(state.annotationsSidebarOpen === true || state.vocabSidebarOpen === true) &&
+				{(state.annotationsSidebarOpen === true || state.outlineSidebarOpen === true) &&
 					<Fragment>
 						<SidebarResizer side="right" onResize={props.onResizeAnnotationsSidebar}/>
-						{state.vocabSidebarOpen === true ? (
-							<VocabSidebar
-								currentDocKey={state.vocabDocKey}
-								entries={state.vocabEntries}
-								allEntries={state.allVocabEntries}
-								stats={state.vocabStats}
-								onLocateEntry={props.onLocateVocabEntry}
-								onDeleteEntry={props.onDeleteVocabEntry}
-								onDeleteExample={props.onDeleteVocabExample}
+						{state.outlineSidebarOpen === true ? (
+							<OutlineSidebar
+								outline={state.outline}
+								outlineView={
+									<OutlineView
+										outline={state.outline}
+										currentOutlinePath={viewStats.outlinePath}
+										onNavigate={props.onNavigate}
+										onOpenLink={props.onOpenLink}
+										onUpdate={props.onUpdateOutline}
+									/>
+								}
 							/>
 						) : (
 							<AnnotationsSidebar

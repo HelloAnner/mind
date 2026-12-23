@@ -227,20 +227,17 @@ class Reader {
 		});
 
 		let savedAnnotationsSidebarOpen = false;
-		let savedVocabSidebarOpen = false;
+		let savedOutlineSidebarOpen = false;
 		let savedAnnotationsSidebarWidth = 280;
 		try {
 			savedAnnotationsSidebarOpen = window.localStorage?.getItem('zotero.reader.annotationsSidebarOpen') === 'true';
-			savedVocabSidebarOpen = window.localStorage?.getItem('zotero.reader.vocabSidebarOpen') === 'true';
+			savedOutlineSidebarOpen = window.localStorage?.getItem('zotero.reader.outlineSidebarOpen') === 'true';
 			let parsedWidth = parseInt(window.localStorage?.getItem('zotero.reader.annotationsSidebarWidth'), 10);
 			if (parsedWidth >= 180 && parsedWidth <= 1000) {
 				savedAnnotationsSidebarWidth = parsedWidth;
 			}
 		} catch (e) {}
-		if (this._type !== 'pdf') {
-			savedVocabSidebarOpen = false;
-		}
-		if (savedVocabSidebarOpen && savedAnnotationsSidebarOpen) {
+		if (savedOutlineSidebarOpen && savedAnnotationsSidebarOpen) {
 			savedAnnotationsSidebarOpen = false;
 		}
 		this._wordLookupSeq = 0;
@@ -289,7 +286,7 @@ class Reader {
 			sidebarWidth: options.sidebarWidth !== undefined ? options.sidebarWidth : 240,
 			sidebarView: initialSidebarView,
 			annotationsSidebarOpen: options.annotationsSidebarOpen !== undefined ? options.annotationsSidebarOpen : savedAnnotationsSidebarOpen,
-			vocabSidebarOpen: options.annotationsSidebarOpen ? false : savedVocabSidebarOpen,
+			outlineSidebarOpen: options.annotationsSidebarOpen ? false : savedOutlineSidebarOpen,
 			vocabDocKey: '',
 			vocabEntries: [],
 			allVocabEntries: [],
@@ -468,8 +465,8 @@ class Reader {
 						onToggleAnnotationsSidebar={(open) => {
 							this.toggleAnnotationsSidebar(open);
 						}}
-						onToggleVocabSidebar={(open) => {
-							this.toggleVocabSidebar(open);
+						onToggleOutlineSidebar={(open) => {
+							this.toggleOutlineSidebar(open);
 						}}
 						onLocateVocabEntry={this.locateVocabEntry.bind(this)}
 						onDeleteVocabEntry={this.deleteVocabEntry.bind(this)}
@@ -895,11 +892,11 @@ class Reader {
 		if (
 			init
 			|| this._state.annotationsSidebarOpen !== previousState.annotationsSidebarOpen
-			|| this._state.vocabSidebarOpen !== previousState.vocabSidebarOpen
+			|| this._state.outlineSidebarOpen !== previousState.outlineSidebarOpen
 		) {
 			document.body.classList.toggle(
 				'annotations-sidebar-open',
-				!!(this._state.annotationsSidebarOpen || this._state.vocabSidebarOpen)
+				!!(this._state.annotationsSidebarOpen || this._state.outlineSidebarOpen)
 			);
 		}
 
@@ -2868,10 +2865,10 @@ class Reader {
 		}
 		let nextOpen = !!open;
 		let patch = { annotationsSidebarOpen: nextOpen };
-		if (nextOpen && this._state.vocabSidebarOpen) {
-			patch.vocabSidebarOpen = false;
+		if (nextOpen && this._state.outlineSidebarOpen) {
+			patch.outlineSidebarOpen = false;
 			try {
-				window.localStorage?.setItem('zotero.reader.vocabSidebarOpen', 'false');
+				window.localStorage?.setItem('zotero.reader.outlineSidebarOpen', 'false');
 			} catch (e) {}
 		}
 		try {
@@ -2880,15 +2877,12 @@ class Reader {
 		this._updateState(patch);
 	}
 
-	toggleVocabSidebar(open) {
-		if (this._type !== 'pdf') {
-			return;
-		}
+	toggleOutlineSidebar(open) {
 		if (open === undefined) {
-			open = !this._state.vocabSidebarOpen;
+			open = !this._state.outlineSidebarOpen;
 		}
 		let nextOpen = !!open;
-		let patch = { vocabSidebarOpen: nextOpen };
+		let patch = { outlineSidebarOpen: nextOpen };
 		if (nextOpen && this._state.annotationsSidebarOpen) {
 			patch.annotationsSidebarOpen = false;
 			try {
@@ -2896,7 +2890,7 @@ class Reader {
 			} catch (e) {}
 		}
 		try {
-			window.localStorage?.setItem('zotero.reader.vocabSidebarOpen', String(nextOpen));
+			window.localStorage?.setItem('zotero.reader.outlineSidebarOpen', String(nextOpen));
 		} catch (e) {}
 		this._updateState(patch);
 	}

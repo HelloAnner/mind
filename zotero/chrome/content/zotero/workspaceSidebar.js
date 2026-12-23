@@ -250,8 +250,11 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			if (w >= MIN_WIDTH && w <= MAX_WIDTH) _width = w;
 			_collapsed = window.localStorage?.getItem(LS_COLLAPSED) === 'true';
 			let savedPanel = window.localStorage?.getItem(LS_ACTIVE_PANEL);
-			if (savedPanel === 'reading' || savedPanel === 'siblings' || savedPanel === 'outline' || savedPanel === 'added') {
+			if (savedPanel === 'reading' || savedPanel === 'siblings' || savedPanel === 'added') {
 				_activePanel = savedPanel;
+			}
+			else if (savedPanel === 'outline') {
+				_activePanel = 'reading';
 			}
 			let rawQueue = window.localStorage?.getItem(LS_READING_QUEUE);
 			if (rawQueue) {
@@ -1101,16 +1104,6 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			),
 			h('button', {
 				type: 'button',
-				className: `zws-nav-item${_activePanel === 'outline' ? ' is-active' : ''}`,
-				title: '查看当前阅读文档的目录大纲',
-				dataset: { action: 'panel', panel: 'outline' },
-			},
-				h('span', { className: 'zws-nav-icon' }, createSvgIcon('outline')),
-				h('span', { className: 'zws-nav-label' }, '目录'),
-				outlineCount > 0 ? h('span', { className: 'zws-nav-badge' }, outlineCount) : null
-			),
-			h('button', {
-				type: 'button',
 				className: `zws-nav-item${_activePanel === 'added' ? ' is-active' : ''}`,
 				title: '查看最近添加到书库的文档',
 				dataset: { action: 'panel', panel: 'added' },
@@ -1583,9 +1576,6 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 
 		if (_activePanel === 'siblings') {
 			renderSiblingsPanel(siblingCtx);
-		}
-		else if (_activePanel === 'outline') {
-			renderOutlinePanel(entries);
 		}
 		else if (_activePanel === 'added') {
 			renderAddedPanel(addedDocs);
@@ -2380,6 +2370,21 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 							e.preventDefault();
 							e.stopPropagation();
 							internalReader.toggleAnnotationsSidebar();
+						}
+					}
+					return;
+				}
+				if (e.code === 'KeyU' || e.key === 'u' || e.key === 'U') {
+					let target = e.target;
+					let tag = target?.localName?.toLowerCase?.() || '';
+					let inEditable = tag === 'input' || tag === 'textarea' || target?.isContentEditable;
+					if (!inEditable) {
+						let activeEntry = getReaderTabEntries().find(x => x.active);
+						let internalReader = activeEntry?.reader?._internalReader;
+						if (internalReader?.toggleOutlineSidebar) {
+							e.preventDefault();
+							e.stopPropagation();
+							internalReader.toggleOutlineSidebar();
 						}
 					}
 					return;

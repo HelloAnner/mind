@@ -46,6 +46,154 @@ body.annotations-sidebar-open {
 	}
 }
 
+#outlineSidebarContainer {
+	display: flex;
+	flex-direction: column;
+	position: absolute;
+	top: 41px;
+	bottom: var(--bottom-placeholder-height);
+	inset-inline-end: 0;
+	width: var(--annotations-sidebar-width);
+	z-index: $z-index-sidebar;
+	border-inline-start: 1px solid rgba(20, 20, 19, 0.085);
+	background-color: #faf9f5;
+	font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
+
+	@media (prefers-color-scheme: dark) {
+		border-inline-start-color: rgba(255, 255, 255, 0.08);
+		background-color: #16171a;
+	}
+
+	.sidebar-toolbar {
+		display: flex;
+		justify-content: space-between;
+		height: 36px;
+		align-items: center;
+		padding: 0 10px;
+		gap: 6px;
+		border-bottom: 1px solid rgba(20, 20, 19, 0.065);
+		flex-shrink: 0;
+
+		@media (prefers-color-scheme: dark) {
+			border-bottom-color: rgba(255, 255, 255, 0.06);
+		}
+
+		.start {
+			display: flex;
+			align-items: center;
+			min-width: 0;
+			flex-shrink: 0;
+		}
+
+		.end {
+			display: flex;
+			align-items: center;
+			min-width: 0;
+		}
+
+		.outline-sidebar-title {
+			display: flex;
+			align-items: center;
+			gap: 7px;
+			color: var(--fill-primary);
+			font-size: 13px;
+			font-weight: 600;
+			letter-spacing: -0.01em;
+
+			svg {
+				width: 15px;
+				height: 15px;
+				opacity: 0.72;
+				flex-shrink: 0;
+			}
+		}
+
+		.outline-shortcut-hint {
+			font-family: ui-monospace, "SF Mono", Menlo, monospace;
+			font-size: 10.5px;
+			color: var(--fill-secondary);
+			padding: 2px 5px;
+			border-radius: 5px;
+			background: rgba(20, 20, 19, 0.045);
+
+			@media (prefers-color-scheme: dark) {
+				background: rgba(255, 255, 255, 0.07);
+			}
+		}
+	}
+
+	.sidebar-content {
+		flex: 1;
+		min-height: 0;
+		overflow: auto;
+	}
+
+	#rightOutlineView {
+		padding: 6px 4px 18px;
+		height: 100%;
+		box-sizing: border-box;
+
+		.outline-view {
+			padding: 2px 4px;
+
+			ul li .item {
+				.title {
+					font-size: 12.8px;
+					line-height: 1.45;
+					padding: 5px 8px;
+					border-radius: 7px;
+					color: var(--fill-primary);
+					transition: background-color 110ms ease, color 110ms ease;
+				}
+
+				&:hover .title {
+					background-color: rgba(20, 20, 19, 0.05);
+
+					@media (prefers-color-scheme: dark) {
+						background-color: rgba(255, 255, 255, 0.065);
+					}
+				}
+
+				&.active .title {
+					background-color: rgba(37, 99, 235, 0.1);
+					color: #2563eb;
+					font-weight: 560;
+					outline: none;
+
+					@media (prefers-color-scheme: dark) {
+						background-color: rgba(96, 165, 250, 0.16);
+						color: #60a5fa;
+					}
+				}
+			}
+		}
+	}
+
+	.outline-empty-state {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		text-align: center;
+		padding: 48px 20px;
+		color: var(--fill-secondary);
+
+		.outline-empty-title {
+			font-size: 13px;
+			font-weight: 550;
+			color: var(--fill-primary);
+			opacity: 0.72;
+		}
+
+		.outline-empty-hint {
+			margin-top: 6px;
+			font-size: 12px;
+			line-height: 1.5;
+			opacity: 0.65;
+		}
+	}
+}
+
 #annotationsSidebarContainer {
 	display: flex;
 	flex-direction: column;
