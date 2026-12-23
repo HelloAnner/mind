@@ -103,15 +103,15 @@ notes-context search-textbox {
 
 // Command Palette Overlay Root
 .zgs-root {
-	--zgs-surface: rgba(255, 255, 255, 0.96);
-	--zgs-surface-subtle: #f7f8fa;
-	--zgs-surface-hover: rgba(15, 23, 42, 0.045);
+	--zgs-surface: rgba(250, 249, 245, 0.98);
+	--zgs-surface-subtle: #f3f1ea;
+	--zgs-surface-hover: rgba(20, 20, 19, 0.045);
 	--zgs-surface-selected: rgba(37, 99, 235, 0.09);
-	--zgs-border: rgba(15, 23, 42, 0.09);
-	--zgs-border-strong: rgba(15, 23, 42, 0.15);
-	--zgs-text: #0f172a;
-	--zgs-text-secondary: #475569;
-	--zgs-text-muted: #94a3b8;
+	--zgs-border: rgba(20, 20, 19, 0.09);
+	--zgs-border-strong: rgba(20, 20, 19, 0.15);
+	--zgs-text: #141413;
+	--zgs-text-secondary: #52504a;
+	--zgs-text-muted: #8a867d;
 	--zgs-accent: #2563eb;
 	--zgs-accent-hover: #1d4ed8;
 	--zgs-accent-soft: rgba(37, 99, 235, 0.11);

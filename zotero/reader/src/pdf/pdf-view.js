@@ -638,7 +638,10 @@ class PDFView {
 				background-color: #faf9f5 !important;
 			}
 			:root[data-color-scheme="light"] .pdfViewer .page {
-				box-shadow: 0 0 0 1px rgba(20, 20, 19, 0.08), 0 1px 4px rgba(20, 20, 19, 0.04) !important;
+				box-shadow: none !important;
+				border-color: transparent !important;
+				border-image: none !important;
+				outline: none !important;
 			}
 			:root[data-color-scheme="dark"] body,
 			:root[data-color-scheme="dark"] body #viewerContainer {

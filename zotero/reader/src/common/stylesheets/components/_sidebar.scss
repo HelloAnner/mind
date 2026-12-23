@@ -55,8 +55,8 @@ body.annotations-sidebar-open {
 	inset-inline-end: 0;
 	width: var(--annotations-sidebar-width);
 	z-index: $z-index-sidebar;
-	border-inline-start: 1px solid rgba(15, 23, 42, 0.08);
-	background-color: #f8f9fb;
+	border-inline-start: 1px solid rgba(20, 20, 19, 0.085);
+	background-color: #faf9f5;
 
 	@media (prefers-color-scheme: dark) {
 		border-inline-start-color: rgba(255, 255, 255, 0.08);
@@ -70,7 +70,7 @@ body.annotations-sidebar-open {
 		align-items: center;
 		padding: 0 10px;
 		gap: 6px;
-		border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+		border-bottom: 1px solid rgba(20, 20, 19, 0.065);
 		flex-shrink: 0;
 
 		@media (prefers-color-scheme: dark) {
