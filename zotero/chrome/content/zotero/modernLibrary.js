@@ -2315,6 +2315,7 @@ var ZoteroModernLibrary = window.ZoteroModernLibrary = (function () {
 		_handleGlobalKeyDown(e) {
 			if (this.destroyed || !isEnabled() || !this.libraryView.isVisible) return;
 			if (document.getElementById('zotero-global-search-root')?.hidden === false) return;
+			if (window.ZoteroMindPlanView?.isOpen || window.ZoteroMindGraphView?.isOpen) return;
 			let active = document.activeElement;
 			let inInput = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable);
 

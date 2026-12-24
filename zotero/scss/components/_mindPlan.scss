@@ -390,7 +390,6 @@
 	min-height: 0;
 	overflow: hidden;
 	cursor: grab;
-	user-select: none;
 	background-color: var(--zmp-bg);
 	background-image: radial-gradient(circle, var(--zmp-dot) 1.15px, transparent 1.15px);
 	background-size: 24px 24px;
@@ -398,6 +397,7 @@
 	&.is-panning,
 	&.is-space-pan {
 		cursor: grabbing;
+		user-select: none;
 	}
 }
 
@@ -523,14 +523,20 @@
 	position: relative;
 	width: max-content;
 	min-width: 168px;
-	max-width: 480px;
-	padding: 9px 13px;
+	max-width: 500px;
+	padding: 9px 16px 9px 13px;
 	border-radius: 11px;
 	background: var(--zmp-surface);
 	border: 1px solid var(--zmp-border);
 	box-shadow: var(--zmp-shadow-card);
 	cursor: grab;
+	user-select: none;
 	transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease, opacity 0.16s ease;
+
+	&.is-editing {
+		cursor: text;
+		user-select: text;
+	}
 
 	&:hover {
 		border-color: var(--zmp-border-strong);
@@ -539,7 +545,7 @@
 
 	&.is-selected {
 		border-color: var(--zmp-border-strong);
-		box-shadow: 0 0 0 2.5px var(--zmp-ring-sel), var(--zmp-shadow-lift);
+		box-shadow: 0 0 0 1px var(--zmp-border-strong), 0 0 0 4px rgba(24, 24, 22, 0.055), var(--zmp-shadow-lift);
 	}
 
 	&.is-drop-target {
@@ -566,9 +572,10 @@
 	}
 
 	&.is-root {
-		padding: 10px 15px;
+		padding: 10px 18px 10px 15px;
 
-		.zmp-node-title {
+		.zmp-node-title,
+		.zmp-node-title-input {
 			font-size: 14px;
 			font-weight: 620;
 		}
@@ -689,22 +696,67 @@
 	word-break: break-word;
 	overflow-wrap: anywhere;
 
-	&.is-editing {
-		outline: none !important;
-		border: none !important;
-		box-shadow: none !important;
-		background: transparent !important;
-		cursor: text;
-		user-select: text;
-		caret-color: var(--zmp-live);
-		min-height: 1.44em;
+	&.is-placeholder {
+		color: var(--zmp-text-muted);
+	}
+}
 
-		&:focus,
-		&:focus-visible {
-			outline: none !important;
-			border: none !important;
-			box-shadow: none !important;
-		}
+.zmp-node-title-input {
+	-moz-appearance: none;
+	appearance: none;
+	display: block;
+	box-sizing: content-box;
+	border: none !important;
+	outline: none !important;
+	box-shadow: none !important;
+	background: transparent !important;
+	padding: 0 !important;
+	margin: 0 !important;
+	resize: none;
+	overflow: hidden;
+	min-width: 96px;
+	max-width: 440px;
+	font-size: 13.5px;
+	font-weight: 540;
+	line-height: 1.44;
+	letter-spacing: -0.008em;
+	color: var(--zmp-text);
+	caret-color: var(--zmp-live);
+	white-space: pre-wrap;
+	word-break: break-word;
+	overflow-wrap: anywhere;
+	user-select: text !important;
+	cursor: text;
+
+	&::placeholder {
+		color: var(--zmp-text-muted);
+		font-weight: 450;
+	}
+
+	&:focus,
+	&:focus-visible {
+		border: none !important;
+		outline: none !important;
+		box-shadow: none !important;
+	}
+}
+
+.zmp-measure-span {
+	position: fixed;
+	top: -9999px;
+	left: -9999px;
+	visibility: hidden;
+	pointer-events: none;
+	white-space: pre;
+	font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
+	font-size: 13.5px;
+	font-weight: 540;
+	line-height: 1.44;
+	letter-spacing: -0.008em;
+
+	&.is-root {
+		font-size: 14px;
+		font-weight: 620;
 	}
 }
 
@@ -780,7 +832,7 @@
 	-moz-appearance: none;
 	appearance: none;
 	position: absolute;
-	right: -11px;
+	right: -14px;
 	top: 50%;
 	transform: translateY(-50%);
 	width: 20px;
@@ -1182,7 +1234,8 @@
 	text-align: left;
 	cursor: pointer;
 
-	&:hover { background: var(--zmp-hover); }
+	&:hover,
+	&.is-kbd-active { background: var(--zmp-hover); }
 
 	&.is-linked .zmp-pop-doc-mark {
 		color: var(--zmp-done);
@@ -1209,6 +1262,11 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+
+	&.is-reading {
+		color: var(--zmp-live-deep);
+		font-weight: 560;
+	}
 }
 
 .zmp-pop-doc-mark {

@@ -41,7 +41,10 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 	let _store = null;
 	let _selectedId = null;
 	let _editingId = null;
-	let _activeEditor = null; // { nodeId, inputEl, originalTitle, committed }
+	let _editingSelectAll = false;
+	let _editingIsNewDraft = false;
+	let _activeEditor = null; // { nodeId, inputEl, originalTitle, isNewDraft, committed, undoRecorded }
+	let _measureSpanEl = null;
 	let _activeFilter = 'all'; // 'all' | 'active-now' | 'pending' | 'overdue' | 'done'
 	let _searchQuery = '';
 	let _focusLiveIdx = 0;
@@ -480,7 +483,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		);
 
 		let kbdHint = h('div', { className: 'zmp-kbd-hint' },
-			'双击空白新建 · Tab 裂变 · 拖到其他节点切换关联 · 右键菜单 · ⌘W 关闭'
+			'双击新建 · 方向键导航 · Tab 裂变 · 拖到其他节点换父级 · ⌘Z 撤销 · ⌘W 关闭'
 		);
 
 		_popoverLayerEl = h('div', { className: 'zmp-popover-layer' });
@@ -513,18 +516,39 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		});
 	}
 
-	// ---- Synchronous Inline Editor Auto-Save ----
+	// ---- Synchronous Inline Editor Auto-Save & Exact Text Measurement ----
 
-	function readEditableText(el) {
-		if (!el) return '';
-		let raw = typeof el.innerText === 'string' ? el.innerText : (el.textContent || '');
-		return raw.replace(/\r\n/g, '\n').replace(/\u200b/g, '').replace(/\n$/, '');
+	function measureLineWidthPx(text, isRoot) {
+		if (!_measureSpanEl) {
+			_measureSpanEl = h('span', { className: 'zmp-measure-span', 'aria-hidden': 'true' });
+			(_rootEl || document.body || document.documentElement).appendChild(_measureSpanEl);
+		}
+		_measureSpanEl.className = `zmp-measure-span${isRoot ? ' is-root' : ''}`;
+		let lines = String(text || '').split('\n');
+		let maxW = 0;
+		for (let line of lines) {
+			_measureSpanEl.textContent = line || ' ';
+			let w = _measureSpanEl.getBoundingClientRect().width;
+			if (w > maxW) maxW = w;
+		}
+		return maxW;
+	}
+
+	function syncTextareaSize(textareaEl, isRoot) {
+		if (!textareaEl) return;
+		let val = textareaEl.value || '';
+		let contentW = measureLineWidthPx(val || textareaEl.placeholder || '', isRoot);
+		let targetW = Math.ceil(Math.max(104, Math.min(440, contentW + 14)));
+		textareaEl.style.width = `${targetW}px`;
+		textareaEl.style.height = '0px';
+		let lineH = isRoot ? 21 : 20;
+		textareaEl.style.height = `${Math.max(lineH, textareaEl.scrollHeight)}px`;
 	}
 
 	function flushActiveEditor({ cancel = false, rerender = false } = {}) {
 		if (!_activeEditor || _activeEditor.committed) return false;
 		let ed = _activeEditor;
-		// Force blur first so macOS IME commits any active composition buffer before reading text
+		// Force blur first so macOS IME commits any active composition buffer into inputEl.value
 		if (document.activeElement === ed.inputEl) {
 			ed.committed = true; // prevent re-entrant blur handler recursion
 			try { ed.inputEl.blur(); } catch (_) {}
@@ -536,10 +560,18 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		_editingId = null;
 
 		if (cancel) {
-			ZoteroMindPlan.updateNodeSync(ed.nodeId, { title: ed.originalTitle }, { silent: true, immediatePersist: true });
+			if (ed.isNewDraft && !ed.originalTitle) {
+				let curNode = _store?.nodes?.find(n => n.id === ed.nodeId);
+				if (curNode && !curNode.docs?.length && !curNode.schedule?.date && !ZoteroMindPlan.getChildren(ed.nodeId).length) {
+					_selectedId = curNode.parentId || null;
+					void ZoteroMindPlan.deleteNode(ed.nodeId, false);
+					return true;
+				}
+			}
+			ZoteroMindPlan.updateNodeSync(ed.nodeId, { title: ed.originalTitle || '未命名计划' }, { silent: true, immediatePersist: true });
 		}
 		else {
-			let raw = readEditableText(ed.inputEl);
+			let raw = ed.inputEl?.value ?? '';
 			let next = String(raw).trim() || ed.originalTitle || '未命名计划';
 			ZoteroMindPlan.updateNodeSync(ed.nodeId, { title: next }, { silent: true, immediatePersist: true });
 		}
@@ -566,7 +598,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		}
 		let node = await ZoteroMindPlan.createNode({
 			parentId,
-			title: parentId ? '新子计划' : '新计划',
+			title: '',
 			x: pos?.x ?? null,
 			y: pos?.y ?? null,
 			measuredSizes: boxes,
@@ -574,6 +606,8 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		_store = await ZoteroMindPlan.getState();
 		_selectedId = node.id;
 		_editingId = node.id;
+		_editingSelectAll = false;
+		_editingIsNewDraft = true;
 		renderAll();
 		focusNode(node.id);
 	}
@@ -584,12 +618,14 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		let boxes = measureVisibleWrapBoxes();
 		let node = await ZoteroMindPlan.createNode({
 			parentId,
-			title: '新子计划',
+			title: '',
 			measuredSizes: boxes,
 		});
 		_store = await ZoteroMindPlan.getState();
 		_selectedId = node.id;
 		_editingId = node.id;
+		_editingSelectAll = false;
+		_editingIsNewDraft = true;
 		renderAll();
 		focusNode(node.id);
 	}
@@ -603,12 +639,14 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		let boxes = measureVisibleWrapBoxes();
 		let node = await ZoteroMindPlan.createNode({
 			parentId: cur.parentId || null,
-			title: cur.parentId ? '新子计划' : '新计划',
+			title: '',
 			measuredSizes: boxes,
 		});
 		_store = await ZoteroMindPlan.getState();
 		_selectedId = node.id;
 		_editingId = node.id;
+		_editingSelectAll = false;
+		_editingIsNewDraft = true;
 		renderAll();
 		focusNode(node.id);
 	}
@@ -765,18 +803,24 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		renderEdges(visibleNodes, evalMap);
 
 		if (_editingId) {
-			let inp = _nodeCardMap.get(_editingId)?.querySelector('.zmp-node-title.is-editing');
+			let inp = _nodeCardMap.get(_editingId)?.querySelector('.zmp-node-title-input');
+			let node = _store.nodes.find(n => n.id === _editingId);
 			if (inp) {
+				syncTextareaSize(inp, !node?.parentId);
+				renderEdges();
+				let selectAll = _editingSelectAll;
+				_editingSelectAll = false;
 				setTimeout(() => {
+					syncTextareaSize(inp, !node?.parentId);
 					inp.focus();
-					try {
-						let range = document.createRange();
-						range.selectNodeContents(inp);
-						let sel = window.getSelection();
-						sel.removeAllRanges();
-						sel.addRange(range);
+					if (selectAll) {
+						inp.select();
 					}
-					catch (_) {}
+					else {
+						let end = (inp.value || '').length;
+						try { inp.setSelectionRange(end, end); } catch (_) {}
+					}
+					renderEdges();
 				}, 0);
 			}
 		}
@@ -807,77 +851,82 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 
 		let titleEl;
 		if (isEditing) {
-			let editEl = h('div', {
-				className: 'zmp-node-title is-editing',
-				contenteditable: 'true',
+			let placeholderText = isRoot ? '输入计划内容…' : '输入子计划…';
+			let inputEl = h('textarea', {
+				className: 'zmp-node-title-input',
+				rows: '1',
+				placeholder: placeholderText,
 				spellcheck: 'false',
-				role: 'textbox',
-			}, node.title || '');
+			});
+			inputEl.value = node.title || '';
 
+			let isNewDraft = _editingIsNewDraft;
+			_editingIsNewDraft = false;
 			_activeEditor = {
 				nodeId: node.id,
-				inputEl: editEl,
+				inputEl,
 				originalTitle: node.title,
+				isNewDraft,
 				committed: false,
+				undoRecorded: false,
 			};
 			const syncLiveTitle = () => {
-				let live = readEditableText(editEl).trim();
-				if (live) {
+				syncTextareaSize(inputEl, isRoot);
+				let live = (inputEl.value || '').trim();
+				if (live && live !== node.title) {
+					if (_activeEditor && !_activeEditor.undoRecorded) {
+						_activeEditor.undoRecorded = true;
+						ZoteroMindPlan.recordUndoSnapshot();
+					}
 					ZoteroMindPlan.updateNodeSync(node.id, { title: live }, { silent: true });
 				}
 				renderEdges();
 			};
-			editEl.addEventListener('mousedown', (e) => e.stopPropagation());
-			editEl.addEventListener('input', syncLiveTitle);
-			editEl.addEventListener('compositionupdate', () => {
+			inputEl.addEventListener('mousedown', (e) => e.stopPropagation());
+			inputEl.addEventListener('input', syncLiveTitle);
+			inputEl.addEventListener('compositionupdate', () => {
+				syncTextareaSize(inputEl, isRoot);
 				renderEdges();
 			});
-			editEl.addEventListener('compositionend', syncLiveTitle);
-			editEl.addEventListener('paste', (e) => {
-				e.preventDefault();
-				let txt = e.clipboardData?.getData('text/plain') || '';
-				if (txt) {
-					try {
-						document.execCommand('insertText', false, txt);
-					}
-					catch (_) {
-						editEl.textContent = `${readEditableText(editEl)}${txt}`;
-					}
-					syncLiveTitle();
-				}
-			});
-			editEl.addEventListener('keydown', (e) => {
+			inputEl.addEventListener('compositionend', syncLiveTitle);
+			inputEl.addEventListener('keyup', () => syncTextareaSize(inputEl, isRoot));
+			inputEl.addEventListener('keydown', (e) => {
+				let mod = Zotero.isMac ? e.metaKey : e.ctrlKey;
+				// Let Cmd+W bubble up to close the Plan board cleanly
+				if (mod && !e.altKey && !e.shiftKey && e.code === 'KeyW') return;
+				// Stop propagation for all text editing keys (ArrowLeft/Right/Up/Down, Backspace, Cmd+A/Z/C/V/X)
+				// so Zotero window/tree listeners never hijack caret movement!
+				e.stopPropagation();
 				if (e.isComposing) return;
 				if (e.key === 'Enter' && !e.shiftKey) {
 					e.preventDefault();
-					e.stopPropagation();
 					flushActiveEditor({ rerender: true });
 				}
 				else if (e.key === 'Escape') {
 					e.preventDefault();
-					e.stopPropagation();
 					flushActiveEditor({ cancel: true, rerender: true });
 				}
 				else if (e.key === 'Tab') {
 					e.preventDefault();
-					e.stopPropagation();
 					flushActiveEditor({ rerender: false });
 					void fissionChild(node.id);
 				}
 			});
-			editEl.addEventListener('blur', () => {
+			inputEl.addEventListener('blur', () => {
 				flushActiveEditor({ rerender: true });
 			});
-			titleEl = editEl;
+			titleEl = inputEl;
 		}
 		else {
-			titleEl = h('div', { className: 'zmp-node-title' }, node.title);
+			titleEl = h('div', { className: `zmp-node-title${!node.title ? ' is-placeholder' : ''}` }, node.title || '未命名计划');
 			titleEl.addEventListener('dblclick', (e) => {
 				e.stopPropagation();
 				flushActiveEditor({ rerender: false });
 				closePopover();
 				_selectedId = node.id;
 				_editingId = node.id;
+				_editingSelectAll = false;
+				_editingIsNewDraft = false;
 				renderCanvas();
 			});
 		}
@@ -925,7 +974,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		});
 
 		let cardEl = h('div', {
-			className: `zmp-node-card is-${state}${isRoot ? ' is-root' : ''}${isSelected ? ' is-selected' : ''}`,
+			className: `zmp-node-card is-${state}${isRoot ? ' is-root' : ''}${isSelected ? ' is-selected' : ''}${isEditing ? ' is-editing' : ''}`,
 		},
 			ev.isActiveNow ? h('div', { className: 'zmp-live-halo', 'aria-hidden': 'true' }) : null,
 			h('div', { className: 'zmp-node-row' },
@@ -1269,11 +1318,14 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				schedule: { date: fmtLocalDate(d), endDate: '', startTime: '09:00', endTime: '18:00' },
 			});
 		});
-		let pWeek = makePreset('3天后', () => {
+		let pWeekend = makePreset('本周末', () => {
 			let d = new Date();
-			d.setDate(d.getDate() + 3);
+			let day = d.getDay(); // 0=Sun..6=Sat
+			let daysToSat = (6 - day + 7) % 7;
+			let sat = new Date(d.getFullYear(), d.getMonth(), d.getDate() + daysToSat);
+			let sun = new Date(sat.getFullYear(), sat.getMonth(), sat.getDate() + 1);
 			void ZoteroMindPlan.updateNode(node.id, {
-				schedule: { date: fmtLocalDate(d), endDate: '', startTime: '', endTime: '18:00' },
+				schedule: { date: fmtLocalDate(sat), endDate: fmtLocalDate(sun), startTime: '09:00', endTime: '21:00' },
 			});
 		});
 
@@ -1304,7 +1356,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		}
 
 		return h('div', { className: 'zmp-popover is-time' },
-			h('div', { className: 'zmp-pop-presets' }, pNow, pToday, pTomorrow, pWeek),
+			h('div', { className: 'zmp-pop-presets' }, pNow, pToday, pTomorrow, pWeekend),
 			h('div', { className: 'zmp-pop-row' },
 				h('span', { className: 'zmp-pop-lbl' }, '日期'),
 				dateInp,
@@ -1334,41 +1386,86 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		let searchInp = h('input', {
 			type: 'text',
 			className: 'zmp-pop-search',
-			placeholder: '搜索书库文档或笔记…',
+			placeholder: '搜索书库文档或笔记（↑↓ 选择，↵ 关联）…',
 			spellcheck: 'false',
 		});
 		let listEl = h('div', { className: 'zmp-pop-doc-list' });
+		let curResults = [];
+		let activeIdx = 0;
 
-		const runSearch = async (q) => {
-			let results = await ZoteroMindPlan.searchDocuments(q, 14);
+		const renderDocRows = () => {
 			let curNode = _store?.nodes?.find(n => n.id === node.id) || node;
 			let linkedKeys = new Set((curNode.docs || []).map(d => d.key));
-			if (!results.length) {
+			if (!curResults.length) {
 				listEl.replaceChildren(h('div', { className: 'zmp-pop-empty' }, '未找到匹配文档'));
 				return;
 			}
-			let rows = results.map(item => {
+			activeIdx = Math.max(0, Math.min(curResults.length - 1, activeIdx));
+			let rows = curResults.map((item, idx) => {
 				let linked = linkedKeys.has(item.key);
+				let isReading = item.path === '正在阅读';
 				let row = h('button', {
 					type: 'button',
-					className: `zmp-pop-doc-row${linked ? ' is-linked' : ''}`,
+					className: `zmp-pop-doc-row${linked ? ' is-linked' : ''}${idx === activeIdx ? ' is-kbd-active' : ''}`,
 				},
 					h('span', { className: `zmp-micro-fmt is-${(item.format || 'doc').toLowerCase()}` }, item.format || 'DOC'),
 					h('div', { className: 'zmp-pop-doc-meta' },
 						h('div', { className: 'zmp-pop-doc-title' }, item.title),
-						item.path ? h('div', { className: 'zmp-pop-doc-path' }, item.path) : null,
+						item.path ? h('div', { className: `zmp-pop-doc-path${isReading ? ' is-reading' : ''}` }, item.path) : null,
 					),
 					h('span', { className: 'zmp-pop-doc-mark' }, linked ? '已关联' : '+'),
 				);
+				row.addEventListener('mouseenter', () => {
+					activeIdx = idx;
+				});
 				row.addEventListener('click', async () => {
 					if (linked) await ZoteroMindPlan.detachDoc(node.id, item.key);
 					else await ZoteroMindPlan.attachDoc(node.id, item);
-					void runSearch(searchInp.value || '');
+					renderDocRows();
 				});
 				return row;
 			});
 			listEl.replaceChildren(...rows);
+			let activeRow = rows[activeIdx];
+			if (activeRow) {
+				try { activeRow.scrollIntoView({ block: 'nearest' }); } catch (_) {}
+			}
 		};
+
+		const runSearch = async (q) => {
+			curResults = await ZoteroMindPlan.searchDocuments(q, 14);
+			activeIdx = 0;
+			renderDocRows();
+		};
+
+		searchInp.addEventListener('keydown', (e) => {
+			if (e.isComposing) return;
+			if (e.key === 'ArrowDown') {
+				e.preventDefault();
+				e.stopPropagation();
+				if (curResults.length) {
+					activeIdx = (activeIdx + 1) % curResults.length;
+					renderDocRows();
+				}
+			}
+			else if (e.key === 'ArrowUp') {
+				e.preventDefault();
+				e.stopPropagation();
+				if (curResults.length) {
+					activeIdx = (activeIdx - 1 + curResults.length) % curResults.length;
+					renderDocRows();
+				}
+			}
+			else if (e.key === 'Enter' && curResults[activeIdx]) {
+				e.preventDefault();
+				e.stopPropagation();
+				let item = curResults[activeIdx];
+				let curNode = _store?.nodes?.find(n => n.id === node.id) || node;
+				let linked = (curNode.docs || []).some(d => d.key === item.key);
+				void (linked ? ZoteroMindPlan.detachDoc(node.id, item.key) : ZoteroMindPlan.attachDoc(node.id, item))
+					.then(() => renderDocRows());
+			}
+		});
 
 		searchInp.addEventListener('input', () => {
 			clearTimeout(_docSearchTimer);
@@ -1483,13 +1580,15 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		void (async () => {
 			let node = await ZoteroMindPlan.createNode({
 				parentId: null,
-				title: '新计划',
+				title: '',
 				x: w.x - DEFAULT_CARD_W / 2,
 				y: w.y - DEFAULT_CARD_H / 2,
 			});
 			_store = await ZoteroMindPlan.getState();
 			_selectedId = node.id;
 			_editingId = node.id;
+			_editingSelectAll = false;
+			_editingIsNewDraft = true;
 			renderAll();
 		})();
 	}
@@ -1574,7 +1673,10 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			let rawDx = e.clientX - _dragState.startClientX;
 			let rawDy = e.clientY - _dragState.startClientY;
 			if (!_dragState.moved && Math.hypot(rawDx, rawDy) < 4) return;
-			if (!_dragState.moved) closePopover();
+			if (!_dragState.moved) {
+				closePopover();
+				ZoteroMindPlan.recordUndoSnapshot();
+			}
 			_dragState.moved = true;
 			let wDx = Math.round(rawDx / _zoom);
 			let wDy = Math.round(rawDy / _zoom);
@@ -1713,6 +1815,16 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 
 		if (inEditable) return;
 
+		// Undo / Redo (Cmd+Z / Cmd+Shift+Z)
+		if (mod && !e.altKey && e.code === 'KeyZ') {
+			e.preventDefault();
+			e.stopPropagation();
+			closePopover();
+			if (e.shiftKey) void ZoteroMindPlan.redo();
+			else void ZoteroMindPlan.undo();
+			return;
+		}
+
 		if (mod && (e.code === 'Equal' || e.code === 'NumpadAdd')) {
 			e.preventDefault();
 			e.stopPropagation();
@@ -1733,6 +1845,12 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		}
 
 		if (_selectedId) {
+			if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+				e.preventDefault();
+				e.stopPropagation();
+				navigateSelection(e.key);
+				return;
+			}
 			if (e.key === 'Tab') {
 				e.preventDefault();
 				e.stopPropagation();
@@ -1750,6 +1868,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				e.stopPropagation();
 				closePopover();
 				_editingId = _selectedId;
+				_editingSelectAll = false;
 				renderCanvas();
 				return;
 			}
@@ -1765,6 +1884,61 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 					void ZoteroMindPlan.deleteNode(node.id, true);
 				}
 			}
+		}
+	}
+
+	function navigateSelection(key) {
+		if (!_store || !_selectedId) return;
+		let cur = _store.nodes.find(n => n.id === _selectedId);
+		if (!cur) return;
+		let nextId = null;
+
+		if (key === 'ArrowLeft') {
+			if (cur.parentId) nextId = cur.parentId;
+		}
+		else if (key === 'ArrowRight') {
+			let kids = ZoteroMindPlan.getChildren(cur.id);
+			if (kids.length) {
+				if (cur.collapsed) {
+					ZoteroMindPlan.updateNodeSync(cur.id, { collapsed: false }, { silent: true });
+				}
+				nextId = kids[0].id;
+			}
+		}
+		else if (key === 'ArrowUp' || key === 'ArrowDown') {
+			let siblings = ZoteroMindPlan.getChildren(cur.parentId || null)
+				.slice()
+				.sort((a, b) => (a.y - b.y) || (a.order - b.order));
+			let idx = siblings.findIndex(s => s.id === cur.id);
+			if (idx !== -1) {
+				let nextIdx = key === 'ArrowUp' ? idx - 1 : idx + 1;
+				if (nextIdx >= 0 && nextIdx < siblings.length) {
+					nextId = siblings[nextIdx].id;
+				}
+			}
+		}
+
+		if (nextId && nextId !== _selectedId) {
+			closePopover();
+			_selectedId = nextId;
+			renderAll();
+			ensureNodeInView(nextId);
+		}
+	}
+
+	function ensureNodeInView(nodeId) {
+		let cardEl = _nodeCardMap.get(nodeId);
+		let st = getStageSize();
+		if (!cardEl) return;
+		let rect = cardEl.getBoundingClientRect();
+		let margin = 72;
+		if (
+			rect.left < st.left + margin
+			|| rect.right > st.left + st.w - margin
+			|| rect.top < st.top + margin
+			|| rect.bottom > st.top + st.h - margin
+		) {
+			focusNode(nodeId);
 		}
 	}
 

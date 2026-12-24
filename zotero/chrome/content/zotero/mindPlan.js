@@ -27,6 +27,42 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 	let _saveTimer = null;
 	let _persistChain = Promise.resolve();
 	let _initialized = false;
+	let _undoStack = [];
+	let _redoStack = [];
+	const MAX_HISTORY = 50;
+
+	function cloneNodes(nodes) {
+		return JSON.parse(JSON.stringify(nodes || []));
+	}
+
+	function recordUndoSnapshot() {
+		if (!_store) return;
+		let snap = JSON.stringify(_store.nodes);
+		if (_undoStack.length && _undoStack[_undoStack.length - 1] === snap) return;
+		_undoStack.push(snap);
+		if (_undoStack.length > MAX_HISTORY) _undoStack.shift();
+		_redoStack.length = 0;
+	}
+
+	async function undo() {
+		if (!_store || !_undoStack.length) return false;
+		let prevSnap = _undoStack.pop();
+		_redoStack.push(JSON.stringify(_store.nodes));
+		_store.nodes = cloneNodes(JSON.parse(prevSnap));
+		void persistNow(false);
+		emitUpdated('undo');
+		return true;
+	}
+
+	async function redo() {
+		if (!_store || !_redoStack.length) return false;
+		let nextSnap = _redoStack.pop();
+		_undoStack.push(JSON.stringify(_store.nodes));
+		_store.nodes = cloneNodes(JSON.parse(nextSnap));
+		void persistNow(false);
+		emitUpdated('redo');
+		return true;
+	}
 
 	function getPlanDir() {
 		return PathUtils.join(Zotero.DataDirectory.dir, 'mind-plan');
@@ -522,6 +558,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		measuredSizes = null,
 	} = {}) {
 		let store = _store || await ensureLoaded();
+		recordUndoSnapshot();
 		let pId = parentId && store.nodes.some(n => n.id === parentId) ? parentId : null;
 		let siblings = getChildren(pId);
 		let nextOrder = siblings.length ? Math.max(...siblings.map(s => s.order)) + 1 : 0;
@@ -542,7 +579,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		let node = {
 			id: makeNodeID(),
 			parentId: pId,
-			title: String(title || '').trim() || (pId ? '新子计划' : '新计划'),
+			title: title === '' ? '' : (String(title || '').trim() || (pId ? '新子计划' : '新计划')),
 			note: String(note || ''),
 			status: cleanStatus,
 			prevStatus: cleanStatus === 'done' ? 'todo' : cleanStatus,
@@ -649,6 +686,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 
 		let prevParentId = node.parentId || null;
 		if (prevParentId === nextParentId) return node;
+		recordUndoSnapshot();
 
 		let existingSiblings = getChildren(nextParentId).filter(s => s.id !== node.id);
 		node.parentId = nextParentId;
@@ -754,6 +792,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		let store = await ensureLoaded();
 		let target = store.nodes.find(n => n.id === id);
 		if (!target) return [];
+		recordUndoSnapshot();
 		let removeIDs = new Set([id]);
 		if (deleteSubtree) {
 			for (let cid of getDescendantIDs(id)) removeIDs.add(cid);
@@ -772,6 +811,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 	async function autoLayout(measuredSizes = null) {
 		let store = await ensureLoaded();
 		if (!store.nodes.length) return;
+		recordUndoSnapshot();
 
 		let childrenMap = new Map();
 		for (let n of store.nodes) {
@@ -873,34 +913,65 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 	// ---- Zotero Document Search & Jump ----
 
 	async function searchDocuments(query = '', limit = 18) {
+		let q = String(query || '').trim().toLowerCase();
+		let results = [];
 		if (window.ZoteroMindGraph?.searchMentionCandidates) {
 			try {
-				return await ZoteroMindGraph.searchMentionCandidates(query, '', limit);
+				results = await ZoteroMindGraph.searchMentionCandidates(query, '', limit);
 			}
 			catch (_) {}
 		}
-		// Standalone fallback
-		try {
-			let items = await Zotero.Items.getAll(Zotero.Libraries.userLibraryID, true, false, false);
-			let q = String(query || '').trim().toLowerCase();
-			let list = [];
-			for (let it of items) {
-				if (!it || it.deleted || it.isAnnotation?.()) continue;
-				if (it.isAttachment?.() && it.parentItemID) continue;
-				if (it.isNote?.() && it.parentItemID) continue;
-				let title = it.isNote?.() ? (it.getNoteTitle?.() || '(未命名笔记)') : (it.getField?.('title') || '(未命名文档)');
-				let format = it.isNote?.() ? 'NOTE' : 'DOC';
-				let rec = { key: it.key, title, format, path: '' };
-				if (!q || title.toLowerCase().includes(q) || it.key.toLowerCase().includes(q)) {
-					list.push(rec);
+		if (!results.length) {
+			// Standalone fallback
+			try {
+				let items = await Zotero.Items.getAll(Zotero.Libraries.userLibraryID, true, false, false);
+				for (let it of items) {
+					if (!it || it.deleted || it.isAnnotation?.()) continue;
+					if (it.isAttachment?.() && it.parentItemID) continue;
+					if (it.isNote?.() && it.parentItemID) continue;
+					let title = it.isNote?.() ? (it.getNoteTitle?.() || '(未命名笔记)') : (it.getField?.('title') || '(未命名文档)');
+					let format = it.isNote?.() ? 'NOTE' : 'DOC';
+					let rec = { key: it.key, title, format, path: '' };
+					if (!q || title.toLowerCase().includes(q) || it.key.toLowerCase().includes(q)) {
+						results.push(rec);
+					}
 				}
+				results = results.slice(0, limit);
 			}
-			return list.slice(0, limit);
+			catch (e) {
+				Zotero.logError(e);
+				return [];
+			}
 		}
-		catch (e) {
-			Zotero.logError(e);
-			return [];
+
+		// When query is empty, bubble currently-open Reader documents to the very top for 1-click linking
+		if (!q && window.Zotero_Tabs?._tabs?.length) {
+			let openKeys = [];
+			let openSeen = new Set();
+			for (let tab of window.Zotero_Tabs._tabs) {
+				if (tab?.type !== 'reader' || !tab.data?.itemID) continue;
+				try {
+					let att = Zotero.Items.get(tab.data.itemID);
+					if (!att || att.deleted) continue;
+					let owner = (att.parentItem && !att.parentItem.deleted) ? att.parentItem : att;
+					if (openSeen.has(owner.key)) continue;
+					openSeen.add(owner.key);
+					let fmt = att.isPDFAttachment?.() ? 'PDF' : (att.isEPUBAttachment?.() ? 'EPUB' : 'DOC');
+					openKeys.push({
+						key: owner.key,
+						title: owner.getField?.('title') || att.getField?.('title') || owner.key,
+						format: fmt,
+						path: '正在阅读',
+					});
+				}
+				catch (_) {}
+			}
+			if (openKeys.length) {
+				let rest = results.filter(r => !openSeen.has(r.key));
+				return [...openKeys, ...rest].slice(0, limit);
+			}
 		}
+		return results;
 	}
 
 	async function openDocument(key) {
@@ -974,6 +1045,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		detachDoc,
 		deleteNode,
 		autoLayout,
+		recordUndoSnapshot,
+		undo,
+		redo,
 		setViewport,
 		searchDocuments,
 		openDocument,
