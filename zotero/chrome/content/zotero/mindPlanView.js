@@ -236,7 +236,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		let map = new Map();
 		for (let [id, wrapEl] of _nodeWrapMap.entries()) {
 			let cardEl = _nodeCardMap.get(id);
-			let w = Math.max(cardEl?.offsetWidth || DEFAULT_CARD_W, Math.min(320, wrapEl.offsetWidth || DEFAULT_CARD_W));
+			let w = Math.max(cardEl?.offsetWidth || DEFAULT_CARD_W, Math.min(500, wrapEl.offsetWidth || DEFAULT_CARD_W));
 			let hVal = wrapEl.offsetHeight || DEFAULT_WRAP_H;
 			map.set(id, { w, h: hVal });
 		}
@@ -787,33 +787,38 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 
 		let titleEl;
 		if (isEditing) {
-			titleEl = h('input', {
-				type: 'text',
+			let mirrorEl = h('span', { className: 'zmp-title-mirror', 'aria-hidden': 'true' }, `${node.title || ''}\u200b`);
+			let inputEl = h('textarea', {
 				className: 'zmp-node-title-input',
-				value: node.title,
+				rows: '1',
 				spellcheck: 'false',
-				size: String(Math.max(8, Math.min(28, (node.title || '').length + 4))),
 			});
+			inputEl.value = node.title || '';
+
 			_activeEditor = {
 				nodeId: node.id,
-				inputEl: titleEl,
+				inputEl,
 				originalTitle: node.title,
 				committed: false,
 			};
 			const syncLiveTitle = () => {
-				titleEl.size = String(Math.max(8, Math.min(28, (titleEl.value || '').length + 4)));
-				let live = (titleEl.value || '').trim();
+				mirrorEl.textContent = `${inputEl.value || ''}\u200b`;
+				let live = (inputEl.value || '').trim();
 				if (live) {
 					ZoteroMindPlan.updateNodeSync(node.id, { title: live }, { silent: true });
 				}
 				renderEdges();
 			};
-			titleEl.addEventListener('mousedown', (e) => e.stopPropagation());
-			titleEl.addEventListener('input', syncLiveTitle);
-			titleEl.addEventListener('compositionend', syncLiveTitle);
-			titleEl.addEventListener('keydown', (e) => {
+			inputEl.addEventListener('mousedown', (e) => e.stopPropagation());
+			inputEl.addEventListener('input', syncLiveTitle);
+			inputEl.addEventListener('compositionupdate', () => {
+				mirrorEl.textContent = `${inputEl.value || ''}\u200b`;
+				renderEdges();
+			});
+			inputEl.addEventListener('compositionend', syncLiveTitle);
+			inputEl.addEventListener('keydown', (e) => {
 				if (e.isComposing) return;
-				if (e.key === 'Enter') {
+				if (e.key === 'Enter' && !e.shiftKey) {
 					e.preventDefault();
 					e.stopPropagation();
 					flushActiveEditor({ rerender: true });
@@ -830,9 +835,10 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 					void fissionChild(node.id);
 				}
 			});
-			titleEl.addEventListener('blur', () => {
+			inputEl.addEventListener('blur', () => {
 				flushActiveEditor({ rerender: true });
 			});
+			titleEl = h('div', { className: 'zmp-title-editor-wrap' }, mirrorEl, inputEl);
 		}
 		else {
 			titleEl = h('div', { className: 'zmp-node-title' }, node.title);

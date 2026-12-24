@@ -93,7 +93,8 @@
 		font-family: inherit;
 	}
 
-	input {
+	input,
+	textarea {
 		font-family: inherit;
 		color-scheme: light dark;
 	}
@@ -504,7 +505,7 @@
 	position: relative;
 	width: max-content;
 	min-width: 168px;
-	max-width: 296px;
+	max-width: 480px;
 	padding: 9px 13px;
 	border-radius: 11px;
 	background: var(--zmp-surface);
@@ -527,6 +528,7 @@
 		padding: 10px 15px;
 
 		.zmp-node-title,
+		.zmp-title-mirror,
 		.zmp-node-title-input {
 			font-size: 14px;
 			font-weight: 620;
@@ -580,7 +582,7 @@
 
 .zmp-node-row {
 	display: flex;
-	align-items: center;
+	align-items: flex-start;
 	gap: 9px;
 }
 
@@ -590,6 +592,7 @@
 	appearance: none;
 	width: 16.5px;
 	height: 16.5px;
+	margin-top: 1.5px;
 	padding: 0;
 	border-radius: 50%;
 	border: 1.5px solid var(--zmp-border-strong);
@@ -638,13 +641,41 @@
 .zmp-node-title {
 	font-size: 13.5px;
 	font-weight: 540;
-	line-height: 1.38;
+	line-height: 1.42;
 	color: var(--zmp-text);
 	letter-spacing: -0.008em;
+	white-space: pre-wrap;
 	word-break: break-word;
+	overflow-wrap: anywhere;
 }
 
-// Completely borderless seamless inline editing (zero blue input box!)
+// Auto-growing width & height borderless inline editor (CSS Grid mirror)
+.zmp-title-editor-wrap {
+	display: grid;
+	min-width: 72px;
+	max-width: 420px;
+}
+
+.zmp-title-mirror,
+.zmp-node-title-input {
+	grid-area: 1 / 1 / 2 / 2;
+	font-size: 13.5px;
+	font-weight: 540;
+	line-height: 1.42;
+	letter-spacing: -0.008em;
+	white-space: pre-wrap;
+	word-break: break-word;
+	overflow-wrap: anywhere;
+	padding: 0 !important;
+	margin: 0 !important;
+}
+
+.zmp-title-mirror {
+	visibility: hidden;
+	pointer-events: none;
+	min-height: 1.42em;
+}
+
 .zmp-node-title-input {
 	-moz-appearance: none;
 	appearance: none;
@@ -652,15 +683,12 @@
 	outline: none !important;
 	box-shadow: none !important;
 	background: transparent !important;
-	padding: 0 !important;
-	margin: 0 !important;
-	min-width: 72px;
-	max-width: 230px;
-	font-size: 13.5px;
-	font-weight: 540;
-	line-height: 1.38;
+	resize: none;
+	overflow: hidden;
+	width: 100%;
+	height: 100%;
+	min-width: 0;
 	color: var(--zmp-text);
-	letter-spacing: -0.008em;
 	caret-color: var(--zmp-live);
 
 	&:focus,
