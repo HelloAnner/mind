@@ -236,9 +236,10 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		let map = new Map();
 		for (let [id, wrapEl] of _nodeWrapMap.entries()) {
 			let cardEl = _nodeCardMap.get(id);
-			let w = Math.max(cardEl?.offsetWidth || DEFAULT_CARD_W, Math.min(500, wrapEl.offsetWidth || DEFAULT_CARD_W));
+			let cardW = cardEl?.offsetWidth || DEFAULT_CARD_W;
+			let w = Math.max(cardW, Math.min(500, wrapEl.offsetWidth || cardW));
 			let hVal = wrapEl.offsetHeight || DEFAULT_WRAP_H;
-			map.set(id, { w, h: hVal });
+			map.set(id, { cardW, w, h: hVal });
 		}
 		return map;
 	}
@@ -479,7 +480,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		);
 
 		let kbdHint = h('div', { className: 'zmp-kbd-hint' },
-			'双击空白新建 · Tab 裂变 · Enter 同级 · 右键菜单 · ⌘W 关闭'
+			'双击空白新建 · Tab 裂变 · 拖到其他节点切换关联 · 右键菜单 · ⌘W 关闭'
 		);
 
 		_popoverLayerEl = h('div', { className: 'zmp-popover-layer' });
@@ -547,6 +548,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 	async function createPlanAtCenter(parentId = null) {
 		flushActiveEditor({ rerender: false });
 		closePopover();
+		let boxes = measureVisibleWrapBoxes();
 		let pos = null;
 		if (!parentId) {
 			let st = getStageSize();
@@ -561,6 +563,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			title: parentId ? '新子计划' : '新计划',
 			x: pos?.x ?? null,
 			y: pos?.y ?? null,
+			measuredSizes: boxes,
 		});
 		_store = await ZoteroMindPlan.getState();
 		_selectedId = node.id;
@@ -572,9 +575,11 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 	async function fissionChild(parentId) {
 		flushActiveEditor({ rerender: false });
 		closePopover();
+		let boxes = measureVisibleWrapBoxes();
 		let node = await ZoteroMindPlan.createNode({
 			parentId,
 			title: '新子计划',
+			measuredSizes: boxes,
 		});
 		_store = await ZoteroMindPlan.getState();
 		_selectedId = node.id;
@@ -589,9 +594,11 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		if (!_store) return;
 		let cur = _store.nodes.find(n => n.id === nodeId);
 		if (!cur) return;
+		let boxes = measureVisibleWrapBoxes();
 		let node = await ZoteroMindPlan.createNode({
 			parentId: cur.parentId || null,
 			title: cur.parentId ? '新子计划' : '新计划',
+			measuredSizes: boxes,
 		});
 		_store = await ZoteroMindPlan.getState();
 		_selectedId = node.id;
@@ -1067,12 +1074,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		let now = Date.now();
 		let frag = document.createDocumentFragment();
 
-		for (let child of nodes) {
-			if (!child.parentId) continue;
-			let parent = nodeMap.get(child.parentId);
-			if (!parent) continue;
-
-			// Anchor cleanly to the capsule card's vertical center (ignoring satellite shelf below)
+		const buildCurvePath = (parent, child) => {
 			let pCard = _nodeCardMap.get(parent.id);
 			let cCard = _nodeCardMap.get(child.id);
 			let pw = pCard?.offsetWidth || DEFAULT_CARD_W;
@@ -1080,7 +1082,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			let cw = cCard?.offsetWidth || DEFAULT_CARD_W;
 			let ch = cCard?.offsetHeight || DEFAULT_CARD_H;
 
-			let childIsLeft = (child.x + cw) < parent.x;
+			let childIsLeft = (child.x + cw / 2) < (parent.x + pw / 2);
 			let x1 = childIsLeft ? parent.x : (parent.x + pw);
 			let y1 = parent.y + ph / 2;
 			let x2 = childIsLeft ? (child.x + cw) : child.x;
@@ -1091,16 +1093,38 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			let cx1 = childIsLeft ? (x1 - bend) : (x1 + bend);
 			let cx2 = childIsLeft ? (x2 + bend) : (x2 - bend);
 
-			let d = `M ${x1} ${y1} C ${cx1} ${y1}, ${cx2} ${y2}, ${x2} ${y2}`;
+			return { d: `M ${x1} ${y1} C ${cx1} ${y1}, ${cx2} ${y2}, ${x2} ${y2}`, x2, y2 };
+		};
+
+		let detachingChildId = (_dragState?.moved && _dragState?.dropTargetId) ? _dragState.id : null;
+
+		for (let child of nodes) {
+			if (!child.parentId) continue;
+			let parent = nodeMap.get(child.parentId);
+			if (!parent) continue;
+
+			let { d, x2, y2 } = buildCurvePath(parent, child);
 			let ev = evalMap?.get(child.id) || ZoteroMindPlan.evaluateNodeTime(child, now);
 			let isRelatedSel = _selectedId && (child.id === _selectedId || parent.id === _selectedId);
-			let edgeCls = `zmp-edge is-${ev.effectiveState}${isRelatedSel ? ' is-highlighted' : ''}`;
+			let isDetaching = child.id === detachingChildId;
+			let edgeCls = `zmp-edge is-${ev.effectiveState}${isRelatedSel ? ' is-highlighted' : ''}${isDetaching ? ' is-detaching' : ''}`;
 
 			frag.appendChild(svgNode('path', { class: edgeCls, d }));
-			if (ev.isActiveNow) {
+			if (ev.isActiveNow && !isDetaching) {
 				frag.appendChild(svgNode('path', { class: 'zmp-edge-flow', d }));
 			}
-			frag.appendChild(svgNode('circle', { class: `zmp-edge-dot is-${ev.effectiveState}`, cx: x2, cy: y2, r: 2.8 }));
+			frag.appendChild(svgNode('circle', { class: `zmp-edge-dot is-${ev.effectiveState}${isDetaching ? ' is-detaching' : ''}`, cx: x2, cy: y2, r: 2.8 }));
+		}
+
+		// Live magnetic preview connector when dragging onto a new parent node
+		if (_dragState?.moved && _dragState?.dropTargetId) {
+			let newParent = nodeMap.get(_dragState.dropTargetId);
+			let dragged = nodeMap.get(_dragState.id);
+			if (newParent && dragged) {
+				let { d, x2, y2 } = buildCurvePath(newParent, dragged);
+				frag.appendChild(svgNode('path', { class: 'zmp-edge-preview', d }));
+				frag.appendChild(svgNode('circle', { class: 'zmp-edge-preview-dot', cx: x2, cy: y2, r: 3.4 }));
+			}
 		}
 
 		_edgesSvgEl.replaceChildren(frag);
@@ -1397,6 +1421,11 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				let cardRect = _nodeCardMap.get(node.id)?.getBoundingClientRect();
 				if (cardRect) openPopover('docs', node.id, cardRect.left, cardRect.bottom + 8);
 			}),
+			node.parentId
+				? makeItem('断开父级关联（独立）', '', () => {
+					void ZoteroMindPlan.reparentNode(node.id, null, { autoPosition: false });
+				})
+				: null,
 			h('div', { className: 'zmp-pop-sep' }),
 			makeItem(descCount > 0 ? `删除及 ${descCount} 个子计划` : '删除计划', '⌫', () => {
 				if (descCount > 0 && !window.confirm(`确定删除「${node.title}」及其下属 ${descCount} 个子计划吗？`)) return;
@@ -1454,7 +1483,8 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		cancelCameraAnim();
 
 		let moveSubtree = !e.shiftKey;
-		let subtreeIds = moveSubtree ? [node.id, ...ZoteroMindPlan.getDescendantIDs(node.id)] : [node.id];
+		let descSet = ZoteroMindPlan.getDescendantIDs(node.id);
+		let subtreeIds = moveSubtree ? [node.id, ...descSet] : [node.id];
 		let origins = new Map();
 		let wraps = new Map();
 		for (let id of subtreeIds) {
@@ -1465,12 +1495,54 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		}
 		_dragState = {
 			id: node.id,
+			origParentId: node.parentId || null,
+			moveSubtree,
+			descSet,
+			dropTargetId: null,
 			startClientX: e.clientX,
 			startClientY: e.clientY,
 			moved: false,
 			origins,
 			wraps,
 		};
+	}
+
+	function findDropTargetNode(clientX, clientY, dragState) {
+		const PAD = 16;
+		let bestId = null;
+		let bestDist = Infinity;
+		for (let [candId, cardEl] of _nodeCardMap.entries()) {
+			if (candId === dragState.id) continue;
+			if (candId === dragState.origParentId) continue;
+			if (dragState.descSet.has(candId)) continue;
+			let rect = cardEl.getBoundingClientRect();
+			if (
+				clientX >= rect.left - PAD
+				&& clientX <= rect.right + PAD
+				&& clientY >= rect.top - PAD
+				&& clientY <= rect.bottom + PAD
+			) {
+				let cx = (rect.left + rect.right) / 2;
+				let cy = (rect.top + rect.bottom) / 2;
+				let dist = Math.hypot(clientX - cx, clientY - cy);
+				if (dist < bestDist) {
+					bestDist = dist;
+					bestId = candId;
+				}
+			}
+		}
+		return bestId;
+	}
+
+	function setDropTargetHighlight(nextTargetId) {
+		if (!_dragState || _dragState.dropTargetId === nextTargetId) return;
+		if (_dragState.dropTargetId) {
+			_nodeCardMap.get(_dragState.dropTargetId)?.classList.remove('is-drop-target');
+		}
+		_dragState.dropTargetId = nextTargetId;
+		if (nextTargetId) {
+			_nodeCardMap.get(nextTargetId)?.classList.add('is-drop-target');
+		}
 	}
 
 	function onWindowMouseMove(e) {
@@ -1496,6 +1568,8 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 					el.classList.add('is-dragging');
 				}
 			}
+			let hitTarget = findDropTargetNode(e.clientX, e.clientY, _dragState);
+			setDropTargetHighlight(hitTarget);
 			renderEdges();
 			return;
 		}
@@ -1515,9 +1589,21 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		if (!_isOpen) return;
 		if (_dragState) {
 			let st = _dragState;
+			if (st.dropTargetId) {
+				_nodeCardMap.get(st.dropTargetId)?.classList.remove('is-drop-target');
+			}
 			_dragState = null;
 			for (let el of st.wraps.values()) el.classList.remove('is-dragging');
-			if (st.moved) {
+			if (st.moved && st.dropTargetId) {
+				let boxes = measureVisibleWrapBoxes();
+				_selectedId = st.id;
+				void ZoteroMindPlan.reparentNode(st.id, st.dropTargetId, {
+					autoPosition: true,
+					shiftSubtree: st.moveSubtree,
+					measuredSizes: boxes,
+				});
+			}
+			else if (st.moved) {
 				let rootNode = st.origins.get(st.id)?.node;
 				if (rootNode) {
 					void ZoteroMindPlan.updateNode(st.id, { x: rootNode.x, y: rootNode.y }, { silent: true });

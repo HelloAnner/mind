@@ -434,6 +434,23 @@
 	&.is-done { stroke: rgba(47, 133, 90, 0.3); }
 	&.is-paused { stroke: rgba(140, 135, 125, 0.28); stroke-dasharray: 4 4; }
 	&.is-highlighted { stroke-width: 2.1; }
+	&.is-detaching {
+		opacity: 0.24;
+		stroke-dasharray: 4 5;
+	}
+}
+
+.zmp-edge-preview {
+	fill: none;
+	stroke: var(--zmp-progress);
+	stroke-width: 2.1;
+	stroke-linecap: round;
+	stroke-dasharray: 6 5;
+	animation: zmp-edge-dash 0.9s linear infinite;
+}
+
+.zmp-edge-preview-dot {
+	fill: var(--zmp-progress);
 }
 
 .zmp-edge-flow {
@@ -454,6 +471,7 @@
 	&.is-overdue { fill: var(--zmp-overdue); }
 	&.is-done { fill: var(--zmp-done); }
 	&.is-paused { fill: var(--zmp-paused); }
+	&.is-detaching { opacity: 0.24; }
 }
 
 .zmp-nodes-layer {
@@ -522,6 +540,29 @@
 	&.is-selected {
 		border-color: var(--zmp-border-strong);
 		box-shadow: 0 0 0 2.5px var(--zmp-ring-sel), var(--zmp-shadow-lift);
+	}
+
+	&.is-drop-target {
+		border-color: var(--zmp-progress) !important;
+		box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18), var(--zmp-shadow-lift) !important;
+		transform: scale(1.02);
+
+		&::after {
+			content: '松手关联到此节点';
+			position: absolute;
+			left: 50%;
+			top: -24px;
+			transform: translateX(-50%);
+			padding: 2px 8px;
+			border-radius: 999px;
+			background: var(--zmp-progress);
+			color: #ffffff;
+			font-size: 10px;
+			font-weight: 600;
+			white-space: nowrap;
+			box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28);
+			pointer-events: none;
+		}
 	}
 
 	&.is-root {

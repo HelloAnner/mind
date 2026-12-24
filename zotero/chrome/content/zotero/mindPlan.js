@@ -437,27 +437,75 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		return counts;
 	}
 
-	function computeNextPosition(parentId) {
+	function getMeasuredBox(node, measuredSizes) {
+		let m = measuredSizes?.get?.(node.id);
+		let cardW = m?.cardW ? Math.max(168, m.cardW) : (m?.w ? Math.max(168, m.w) : DEFAULT_NODE_W);
+		let w = m?.w ? Math.max(cardW, m.w) : cardW;
+		let h = m?.h ? Math.max(68, m.h) : DEFAULT_NODE_H;
+		return { cardW, w, h };
+	}
+
+	function avoidCollisions(x, y, candW, candH, measuredSizes, ignoreIds = null) {
+		if (!_store || !_store.nodes.length) return { x: Math.round(x), y: Math.round(y) };
+		const PAD_X = 24;
+		const PAD_Y = 22;
+		let curY = Math.round(y);
+		for (let iter = 0; iter < 30; iter++) {
+			let hitBottom = null;
+			for (let n of _store.nodes) {
+				if (ignoreIds && ignoreIds.has(n.id)) continue;
+				let b = getMeasuredBox(n, measuredSizes);
+				let overlapX = x < (n.x + b.w + PAD_X) && (x + candW + PAD_X) > n.x;
+				let overlapY = curY < (n.y + b.h + PAD_Y) && (curY + candH + PAD_Y) > n.y;
+				if (overlapX && overlapY) {
+					let nextBottom = n.y + b.h + LAYOUT_V_GAP;
+					if (hitBottom === null || nextBottom > hitBottom) {
+						hitBottom = nextBottom;
+					}
+				}
+			}
+			if (hitBottom === null) break;
+			curY = Math.round(hitBottom);
+		}
+		return { x: Math.round(x), y: curY };
+	}
+
+	function computeNextPosition(parentId, measuredSizes = null) {
 		if (!_store) return { x: -120, y: -40 };
 		if (parentId) {
 			let parent = _store.nodes.find(n => n.id === parentId);
 			if (parent) {
+				let pBox = getMeasuredBox(parent, measuredSizes);
 				let siblings = getChildren(parentId);
-				let x = parent.x + DEFAULT_NODE_W + LAYOUT_H_GAP;
-				if (!siblings.length) {
-					return { x, y: parent.y };
+				let x = Math.round(parent.x + pBox.cardW + LAYOUT_H_GAP);
+				let y = parent.y;
+				if (siblings.length) {
+					let maxBottom = -Infinity;
+					for (let s of siblings) {
+						let subIds = [s.id, ...getDescendantIDs(s.id)];
+						for (let sid of subIds) {
+							let sn = _store.nodes.find(item => item.id === sid);
+							if (!sn) continue;
+							let sb = getMeasuredBox(sn, measuredSizes);
+							if (sn.y + sb.h > maxBottom) maxBottom = sn.y + sb.h;
+						}
+					}
+					y = Math.round(maxBottom + LAYOUT_V_GAP);
 				}
-				let maxY = Math.max(...siblings.map(s => s.y));
-				return { x, y: maxY + DEFAULT_NODE_H + LAYOUT_V_GAP };
+				return avoidCollisions(x, y, 220, 82, measuredSizes);
 			}
 		}
 		let roots = getChildren(null);
 		if (!roots.length) {
 			return { x: -240, y: -60 };
 		}
-		let maxY = Math.max(..._store.nodes.map(n => n.y));
+		let maxBottom = -Infinity;
+		for (let n of _store.nodes) {
+			let nb = getMeasuredBox(n, measuredSizes);
+			if (n.y + nb.h > maxBottom) maxBottom = n.y + nb.h;
+		}
 		let minRootX = Math.min(...roots.map(r => r.x));
-		return { x: minRootX, y: maxY + DEFAULT_NODE_H + LAYOUT_TREE_GAP };
+		return avoidCollisions(minRootX, maxBottom + LAYOUT_TREE_GAP, 220, 82, measuredSizes);
 	}
 
 	// ---- Mutations ----
@@ -471,14 +519,15 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		y = null,
 		schedule = null,
 		docs = [],
+		measuredSizes = null,
 	} = {}) {
-		let store = await ensureLoaded();
+		let store = _store || await ensureLoaded();
 		let pId = parentId && store.nodes.some(n => n.id === parentId) ? parentId : null;
 		let siblings = getChildren(pId);
 		let nextOrder = siblings.length ? Math.max(...siblings.map(s => s.order)) + 1 : 0;
 		let pos = (Number.isFinite(Number(x)) && Number.isFinite(Number(y)))
 			? { x: Math.round(Number(x)), y: Math.round(Number(y)) }
-			: computeNextPosition(pId);
+			: computeNextPosition(pId, measuredSizes);
 
 		// Auto-expand parent if collapsed so new child is immediately visible
 		if (pId) {
@@ -578,6 +627,70 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			? (VALID_STATUSES.has(node.prevStatus) && node.prevStatus !== 'done' ? node.prevStatus : 'todo')
 			: 'done';
 		return updateNode(id, { status: nextStatus });
+	}
+
+	async function reparentNode(id, newParentId = null, { autoPosition = true, shiftSubtree = true, measuredSizes = null } = {}) {
+		let store = _store || await ensureLoaded();
+		let node = store.nodes.find(n => n.id === id);
+		if (!node) return null;
+
+		let nextParentId = newParentId ? String(newParentId) : null;
+		if (nextParentId === node.id) return null;
+
+		let desc = getDescendantIDs(node.id);
+		if (nextParentId) {
+			if (desc.has(nextParentId)) return null; // Prevent cycle
+			let newParent = store.nodes.find(n => n.id === nextParentId);
+			if (!newParent) return null;
+			if (newParent.collapsed) newParent.collapsed = false;
+		}
+
+		let prevParentId = node.parentId || null;
+		if (prevParentId === nextParentId) return node;
+
+		let existingSiblings = getChildren(nextParentId).filter(s => s.id !== node.id);
+		node.parentId = nextParentId;
+		node.order = existingSiblings.length ? Math.max(...existingSiblings.map(s => s.order)) + 1 : 0;
+
+		if (autoPosition && nextParentId) {
+			let newParent = store.nodes.find(n => n.id === nextParentId);
+			let pBox = getMeasuredBox(newParent, measuredSizes);
+			let selfBox = getMeasuredBox(node, measuredSizes);
+			let rawX = Math.round(newParent.x + pBox.cardW + LAYOUT_H_GAP);
+			let rawY = newParent.y;
+			if (existingSiblings.length) {
+				let maxBottom = -Infinity;
+				for (let s of existingSiblings) {
+					let subIds = [s.id, ...getDescendantIDs(s.id)];
+					for (let sid of subIds) {
+						let sn = store.nodes.find(item => item.id === sid);
+						if (!sn) continue;
+						let sb = getMeasuredBox(sn, measuredSizes);
+						if (sn.y + sb.h > maxBottom) maxBottom = sn.y + sb.h;
+					}
+				}
+				rawY = Math.round(maxBottom + LAYOUT_V_GAP);
+			}
+			let ignoreSet = new Set([node.id, ...desc]);
+			let safePos = avoidCollisions(rawX, rawY, selfBox.w, selfBox.h, measuredSizes, ignoreSet);
+			let dx = safePos.x - node.x;
+			let dy = safePos.y - node.y;
+			node.x = safePos.x;
+			node.y = safePos.y;
+			if (shiftSubtree && (dx || dy)) {
+				for (let n of store.nodes) {
+					if (desc.has(n.id)) {
+						n.x += dx;
+						n.y += dy;
+					}
+				}
+			}
+		}
+
+		node.updatedAt = new Date().toISOString();
+		void persistNow(false);
+		emitUpdated('reparent');
+		return node;
 	}
 
 	async function moveNodeDelta(id, dx, dy, moveSubtree = true) {
@@ -853,6 +966,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		updateNode,
 		updateNodeSync,
 		toggleDone,
+		reparentNode,
 		moveNodeDelta,
 		attachDoc,
 		detachDoc,
