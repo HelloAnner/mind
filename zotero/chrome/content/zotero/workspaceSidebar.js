@@ -47,6 +47,16 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				['path', { d: 'M6.8 5.8l6.3-.6M6 7.8l3.9 5.3M14.6 7l-2.3 5.7' }],
 			],
 		},
+		plan: {
+			viewBox: '0 0 20 20',
+			strokeWidth: '1.55',
+			shapes: [
+				['rect', { x: '2.6', y: '7', width: '5', height: '6', rx: '1.4' }],
+				['rect', { x: '12.4', y: '3', width: '5', height: '5', rx: '1.3' }],
+				['rect', { x: '12.4', y: '12', width: '5', height: '5', rx: '1.3' }],
+				['path', { d: 'M7.6 10h2.2c1.1 0 1.1-4.5 2.6-4.5M7.6 10h2.2c1.1 0 1.1 4.5 2.6 4.5' }],
+			],
+		},
 		sidebar: {
 			viewBox: '0 0 20 20',
 			strokeWidth: '1.6',
@@ -1080,6 +1090,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		};
 		let libKey = fmt('selectLibrary', '⌘0');
 		let graphKey = fmt('openGraph', '⌘G');
+		let planKey = fmt('openPlan', '⌘P');
 		let prevPanelKey = fmt('prevPanel', '⌘↑');
 		let nextPanelKey = fmt('nextPanel', '⌘↓');
 		let closeActiveKey = fmt('closeActive', '⌘W');
@@ -1087,6 +1098,12 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			? `${prevPanelKey}/${nextPanelKey} 切换入口`
 			: (prevPanelKey || nextPanelKey ? `${prevPanelKey || nextPanelKey} 切换入口` : '');
 		let readingHints = [panelSwitchHint, closeActiveKey ? `${closeActiveKey} 关闭当前文档` : ''].filter(Boolean).join('，');
+		let planSummary = window.ZoteroMindPlan?.getSummary?.() || null;
+		let planDot = planSummary?.activeNow > 0
+			? h('span', { className: 'zws-plan-dot is-live', title: `当前时段进行中：${planSummary.activeNow}` })
+			: (planSummary?.overdue > 0
+				? h('span', { className: 'zws-plan-dot is-overdue', title: `已逾期计划：${planSummary.overdue}` })
+				: null);
 
 		_navEl.replaceChildren(
 			h('button', {
@@ -1108,6 +1125,17 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				h('span', { className: 'zws-nav-icon' }, createSvgIcon('graph')),
 				h('span', { className: 'zws-nav-label' }, '笔记图谱'),
 				graphKey ? h('kbd', { className: 'zws-kbd' }, graphKey) : null
+			),
+			h('button', {
+				type: 'button',
+				className: 'zws-nav-item',
+				title: planKey ? `打开我的计划无限画布看板 (${planKey})` : '打开我的计划无限画布看板',
+				dataset: { action: 'plan' },
+			},
+				h('span', { className: 'zws-nav-icon' }, createSvgIcon('plan')),
+				h('span', { className: 'zws-nav-label' }, '我的计划'),
+				planDot,
+				planKey ? h('kbd', { className: 'zws-kbd' }, planKey) : null
 			),
 			h('div', { className: 'zws-nav-divider' }),
 			h('button', {
@@ -2201,6 +2229,10 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				window.ZoteroMindGraphView?.open?.();
 				return;
 			}
+			if (action === 'plan') {
+				window.ZoteroMindPlanView?.open?.();
+				return;
+			}
 			if (action === 'search') {
 				window.ZoteroGlobalSearch?.open?.();
 				return;
@@ -2386,6 +2418,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 
 			window.addEventListener('zotero-tabs-updated', () => scheduleRender(60));
 			window.addEventListener('zotero-workspace-reader-update', () => scheduleRender(80));
+			window.addEventListener('zotero-mind-plan-updated', () => scheduleRender(120));
 
 			// Live-refresh "最近添加" and sibling collections whenever items are added/moved/deleted
 			try {
@@ -2434,6 +2467,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 					toggleAnnotations: 'Meta+KeyI',
 					toggleOutline: 'Meta+KeyU',
 					openGraph: 'Meta+KeyG',
+					openPlan: 'Meta+KeyP',
 					globalSearch: 'Meta+KeyK',
 					selectLibrary: 'Meta+Digit0',
 					prevPanel: 'Meta+ArrowUp',
@@ -2452,6 +2486,15 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				let tag = target?.localName?.toLowerCase?.() || '';
 				let inEditable = tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable;
 				let mod = Zotero.isMac ? e.metaKey : e.ctrlKey;
+
+				if (window.ZoteroMindPlanView?.isOpen) {
+					if (!inEditable && matches(bindings.openPlan)) {
+						e.preventDefault();
+						e.stopPropagation();
+						window.ZoteroMindPlanView.toggle();
+					}
+					return;
+				}
 
 				// Legacy fallback: Cmd+\ always toggles left sidebar
 				if (mod && !e.altKey && !e.shiftKey && (e.code === 'Backslash' || e.key === '\\')) {
@@ -2528,6 +2571,12 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 					e.preventDefault();
 					e.stopPropagation();
 					window.ZoteroMindGraphView?.toggle?.();
+					return;
+				}
+				if (!inEditable && matches(bindings.openPlan)) {
+					e.preventDefault();
+					e.stopPropagation();
+					window.ZoteroMindPlanView?.toggle?.();
 					return;
 				}
 				if (!inEditable && matches(bindings.globalSearch)) {

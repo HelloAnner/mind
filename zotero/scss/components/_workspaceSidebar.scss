@@ -378,6 +378,23 @@
 	}
 }
 
+.zws-plan-dot {
+	width: 6.5px;
+	height: 6.5px;
+	border-radius: 50%;
+	flex-shrink: 0;
+
+	&.is-live {
+		background: #d97757;
+		box-shadow: 0 0 0 3px rgba(217, 119, 87, 0.22);
+	}
+
+	&.is-overdue {
+		background: #c83e4d;
+		box-shadow: 0 0 0 3px rgba(200, 62, 77, 0.18);
+	}
+}
+
 // Single-Focus Content Area ("点什么展示什么")
 .zws-scroll {
 	flex: 1;

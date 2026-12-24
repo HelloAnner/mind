@@ -1504,6 +1504,14 @@ var ZoteroPane = new function () {
 	
 	
 	this.handleClose = function (event) {
+		if (window.ZoteroMindPlanView?.isOpen) {
+			window.ZoteroMindPlanView.close();
+			return;
+		}
+		if (window.ZoteroMindGraphView?.isOpen) {
+			window.ZoteroMindGraphView.close();
+			return;
+		}
 		// Close the selected tab if it can be closed, which closes the window when it's the
 		// window's last tab
 		if (Zotero_Tabs.canClose()) {

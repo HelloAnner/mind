@@ -17,6 +17,7 @@ export class KeyboardManager {
 			toggleAnnotations: 'Meta+KeyI',
 			toggleOutline: 'Meta+KeyU',
 			openGraph: 'Meta+KeyG',
+			openPlan: 'Meta+KeyP',
 			globalSearch: 'Meta+KeyK',
 			selectLibrary: 'Meta+Digit0',
 			prevPanel: 'Meta+ArrowUp',
@@ -302,6 +303,12 @@ export class KeyboardManager {
 						event.preventDefault();
 						event.stopPropagation();
 						window.dispatchEvent(new CustomEvent('zotero-workspace-shortcut', { detail: { action: 'open-graph' } }));
+						return;
+					}
+					if (ms.openPlan && actual === ms.openPlan) {
+						event.preventDefault();
+						event.stopPropagation();
+						window.dispatchEvent(new CustomEvent('zotero-workspace-shortcut', { detail: { action: 'open-plan' } }));
 						return;
 					}
 					if (ms.globalSearch && actual === ms.globalSearch) {

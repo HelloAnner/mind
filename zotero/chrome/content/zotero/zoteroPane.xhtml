@@ -92,6 +92,8 @@
 		Services.scriptloader.loadSubScript("chrome://zotero/content/mindShortcuts.js", this);
 		Services.scriptloader.loadSubScript("chrome://zotero/content/mindGraph.js", this);
 		Services.scriptloader.loadSubScript("chrome://zotero/content/mindGraphView.js", this);
+		Services.scriptloader.loadSubScript("chrome://zotero/content/mindPlan.js", this);
+		Services.scriptloader.loadSubScript("chrome://zotero/content/mindPlanView.js", this);
 		Services.scriptloader.loadSubScript("chrome://zotero/content/workspaceSidebar.js", this);
 		Services.scriptloader.loadSubScript("chrome://zotero/content/modernLibrary.js", this);
 	</script>
@@ -1271,4 +1273,5 @@
 	<html:button id="zotero-workspace-expand-btn" type="button" title="展开工作区侧边栏 (⌘B / ⌘\)" hidden="hidden"/>
 	<html:div id="zotero-global-search-root" class="zgs-root" hidden="hidden"/>
 	<html:div id="zotero-mind-graph-root" class="zmg-root" hidden="hidden"/>
+	<html:div id="zotero-mind-plan-root" class="zmp-root" hidden="hidden"/>
 </window>

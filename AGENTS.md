@@ -41,6 +41,8 @@ All runtime data, parsed caches, inverted indexes, vector embeddings, and plugin
   - `<seriesId>/v<N>/` — Immutable per-version source snapshot (`<main>.tex`, `figures/*.svg`, companion `.sty`/`.bib`, `meta.json`); revisions fork into a new working directory (`zmind source fork`) and import as `v2`/`v3` without ever overwriting historical PDFs or sources.
 - `~/Zotero/mind-graph/` — Persistent Obsidian-style knowledge graph connecting Zotero documents, PDF annotations, and notes (`ZoteroMindGraph` in `mindGraph.js`, `zotero-mind-bridge`, and `cli/mind-graph.mjs`), sibling to `storage/` and `mind-sources/`:
   - `graph.json` — Typed directed relation store (`version`, `updatedAt`, `categories[]`, `relations[]` with `sourceKey`, `targetKey`, `type`, `label`, `origin`, `annotationKey`, `snippet`, timestamps). Built-in categories: `references` (`引用`), `extends` (`延伸`), `supports` (`佐证`), `contradicts` (`矛盾`), `prerequisite` (`前置`), `related` (`相关`), plus custom categories. Automatically synced from `@[标题|ITEMKEY]` mentions in PDF annotation comments and Zotero notes via `Zotero.Notifier`.
+- `~/Zotero/mind-plan/` — Persistent infinite-canvas mind-map plan board (`ZoteroMindPlan` in `mindPlan.js` and `ZoteroMindPlanView` in `mindPlanView.js`, sidebar entry「我的计划」 / `⌘P`), sibling to `storage/` and `mind-graph/`:
+  - `plans.json` — Plan tree & viewport store (`version`, `updatedAt`, `viewport`, `nodes[]` with `id`, `parentId`, `title`, `note`, `status`, `(x, y)`, `collapsed`, `schedule` `{ date, endDate, startTime, endTime }`, `docs[]`, timestamps). Supports parent→child plan fission, live overdue detection, active time-window visual pulse & progress tracking, and 1-click Zotero document links.
 
 ## Mandatory Engineering Workflow
 

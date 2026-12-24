@@ -899,6 +899,9 @@ var ZoteroMindGraphView = window.ZoteroMindGraphView = (function () {
 	}
 
 	async function open() {
+		if (window.ZoteroMindPlanView?.isOpen) {
+			try { window.ZoteroMindPlanView.close(); } catch (_) {}
+		}
 		ensureDOM();
 		_isOpen = true;
 		_rootEl.hidden = false;

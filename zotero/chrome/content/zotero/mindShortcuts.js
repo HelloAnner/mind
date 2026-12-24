@@ -42,6 +42,13 @@ var ZoteroMindShortcuts = window.ZoteroMindShortcuts = (function () {
 			defaultCombo: 'Meta+KeyG',
 		},
 		{
+			id: 'openPlan',
+			group: '界面与侧栏',
+			label: '打开我的计划',
+			desc: '打开无限画布思维导图式计划看板',
+			defaultCombo: 'Meta+KeyP',
+		},
+		{
 			id: 'globalSearch',
 			group: '界面与侧栏',
 			label: '全局搜索',

@@ -1,0 +1,1618 @@
+// ============================================================================
+// ZoteroMindPlanView — Modern Infinite-Canvas Mind-Map Plan Board (Cmd+P)
+// Warm-Stone Editorial + Linear/Craft spatial design language (Light & Dark)
+// ============================================================================
+
+@keyframes zmp-live-halo {
+	0% {
+		opacity: 0.72;
+		transform: scale(0.992);
+		box-shadow: 0 0 0 1px rgba(217, 119, 87, 0.55), 0 0 22px rgba(217, 119, 87, 0.22);
+	}
+	50% {
+		opacity: 1;
+		transform: scale(1.008);
+		box-shadow: 0 0 0 4px rgba(217, 119, 87, 0.22), 0 0 34px rgba(217, 119, 87, 0.34);
+	}
+	100% {
+		opacity: 0.72;
+		transform: scale(0.992);
+		box-shadow: 0 0 0 1px rgba(217, 119, 87, 0.55), 0 0 22px rgba(217, 119, 87, 0.22);
+	}
+}
+
+@keyframes zmp-dot-pulse {
+	0%, 100% {
+		transform: scale(1);
+		box-shadow: 0 0 0 0 rgba(217, 119, 87, 0.55);
+	}
+	50% {
+		transform: scale(1.12);
+		box-shadow: 0 0 0 5px rgba(217, 119, 87, 0);
+	}
+}
+
+@keyframes zmp-edge-dash {
+	to {
+		stroke-dashoffset: -28;
+	}
+}
+
+.zmp-root {
+	--zmp-bg: #f6f5f1;
+	--zmp-dot: rgba(20, 20, 19, 0.1);
+	--zmp-surface: #ffffff;
+	--zmp-surface-glass: rgba(252, 251, 248, 0.86);
+	--zmp-surface-subtle: #f1efe9;
+	--zmp-border: rgba(20, 20, 19, 0.085);
+	--zmp-border-strong: rgba(20, 20, 19, 0.16);
+	--zmp-text: #161614;
+	--zmp-text-sec: #54524c;
+	--zmp-text-muted: #8a877f;
+	--zmp-hover: rgba(20, 20, 19, 0.05);
+	--zmp-shadow-sm: 0 1px 2px rgba(20, 20, 19, 0.04), 0 4px 12px rgba(20, 20, 19, 0.04);
+	--zmp-shadow-md: 0 4px 14px rgba(20, 20, 19, 0.07), 0 14px 32px rgba(20, 20, 19, 0.06);
+
+	// Semantic modern palette (restrained, editorial, never neon/tacky)
+	--zmp-accent: #2563eb;
+	--zmp-accent-soft: rgba(37, 99, 235, 0.1);
+	--zmp-todo: #5b63d3;
+	--zmp-todo-bg: #ffffff;
+	--zmp-progress: #2563eb;
+	--zmp-progress-bg: #f3f7fe;
+	--zmp-live: #d97757;
+	--zmp-live-deep: #b85334;
+	--zmp-live-bg: #fffaf6;
+	--zmp-overdue: #c83e4d;
+	--zmp-overdue-bg: #fef6f7;
+	--zmp-done: #2e7d5b;
+	--zmp-done-bg: #f4faf7;
+	--zmp-paused: #78716c;
+	--zmp-paused-bg: #f4f3ef;
+
+	position: fixed;
+	inset: 0;
+	z-index: 99991;
+	display: flex;
+	flex-direction: column;
+	background: var(--zmp-bg);
+	color: var(--zmp-text);
+	font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
+	-webkit-font-smoothing: antialiased;
+
+	&[hidden] {
+		display: none !important;
+	}
+
+	button {
+		max-height: none;
+		margin: 0;
+		font-family: inherit;
+	}
+
+	input,
+	textarea {
+		font-family: inherit;
+		color-scheme: light dark;
+	}
+
+	@media (prefers-color-scheme: dark) {
+		--zmp-bg: #121316;
+		--zmp-dot: rgba(255, 255, 255, 0.08);
+		--zmp-surface: #1b1d22;
+		--zmp-surface-glass: rgba(24, 26, 31, 0.84);
+		--zmp-surface-subtle: #23262d;
+		--zmp-border: rgba(255, 255, 255, 0.085);
+		--zmp-border-strong: rgba(255, 255, 255, 0.17);
+		--zmp-text: #f3f4f6;
+		--zmp-text-sec: #a1a8b5;
+		--zmp-text-muted: #6c7382;
+		--zmp-hover: rgba(255, 255, 255, 0.07);
+		--zmp-shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.28), 0 6px 18px rgba(0, 0, 0, 0.22);
+		--zmp-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.36), 0 18px 40px rgba(0, 0, 0, 0.32);
+
+		--zmp-accent: #60a5fa;
+		--zmp-accent-soft: rgba(96, 165, 250, 0.16);
+		--zmp-todo: #818cf8;
+		--zmp-todo-bg: #1b1d22;
+		--zmp-progress: #60a5fa;
+		--zmp-progress-bg: #162131;
+		--zmp-live: #e88b6b;
+		--zmp-live-deep: #f4a589;
+		--zmp-live-bg: #251b18;
+		--zmp-overdue: #f06d7a;
+		--zmp-overdue-bg: #28181b;
+		--zmp-done: #4ade9d;
+		--zmp-done-bg: #15231d;
+		--zmp-paused: #9ca3af;
+		--zmp-paused-bg: #1d1e21;
+	}
+}
+
+// ---- Top Header ----
+
+.zmp-topbar {
+	height: 52px;
+	padding: 0 16px 0 80px;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	background: var(--zmp-surface-glass);
+	backdrop-filter: blur(16px);
+	border-bottom: 1px solid var(--zmp-border);
+	flex-shrink: 0;
+	z-index: 20;
+}
+
+.zmp-topbar-left,
+.zmp-topbar-center,
+.zmp-topbar-right {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.zmp-topbar-center {
+	flex: 1;
+	justify-content: center;
+	min-width: 0;
+	overflow-x: auto;
+}
+
+.zmp-title-icon {
+	width: 18px;
+	height: 18px;
+	color: var(--zmp-live);
+	display: inline-flex;
+
+	svg {
+		width: 100%;
+		height: 100%;
+	}
+}
+
+.zmp-title {
+	font-size: 14.5px;
+	font-weight: 650;
+	letter-spacing: -0.01em;
+	white-space: nowrap;
+}
+
+.zmp-stats-wrap {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin-left: 4px;
+}
+
+.zmp-stat-pill {
+	-moz-appearance: none;
+	appearance: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	height: 23px;
+	padding: 0 9px;
+	border-radius: 999px;
+	border: 1px solid transparent;
+	background: var(--zmp-hover);
+	color: var(--zmp-text-sec);
+	font-size: 11.5px;
+	font-weight: 550;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+
+	&.is-live {
+		background: rgba(217, 119, 87, 0.14);
+		border-color: rgba(217, 119, 87, 0.34);
+		color: var(--zmp-live-deep);
+		cursor: pointer;
+
+		&:hover {
+			background: rgba(217, 119, 87, 0.22);
+		}
+	}
+
+	&.is-overdue {
+		background: rgba(200, 62, 77, 0.12);
+		border-color: rgba(200, 62, 77, 0.3);
+		color: var(--zmp-overdue);
+		cursor: pointer;
+
+		&:hover {
+			background: rgba(200, 62, 77, 0.2);
+		}
+	}
+}
+
+.zmp-live-dot {
+	width: 6.5px;
+	height: 6.5px;
+	border-radius: 50%;
+	background: var(--zmp-live);
+	display: inline-block;
+	flex-shrink: 0;
+	animation: zmp-dot-pulse 2.2s ease-in-out infinite;
+}
+
+.zmp-filter-wrap {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	padding: 3px;
+	border-radius: 10px;
+	background: var(--zmp-surface-subtle);
+	border: 1px solid var(--zmp-border);
+}
+
+.zmp-filter-chip {
+	-moz-appearance: none;
+	appearance: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	height: 24px;
+	padding: 0 10px;
+	border-radius: 7px;
+	border: none;
+	background: transparent;
+	color: var(--zmp-text-sec);
+	font-size: 12px;
+	font-weight: 500;
+	cursor: pointer;
+	white-space: nowrap;
+	transition: background 0.15s ease, color 0.15s ease;
+
+	&:hover {
+		color: var(--zmp-text);
+	}
+
+	&.is-active {
+		background: var(--zmp-surface);
+		color: var(--zmp-text);
+		font-weight: 600;
+		box-shadow: 0 1px 3px rgba(20, 20, 19, 0.08);
+	}
+}
+
+.zmp-chip-count {
+	font-size: 10.5px;
+	color: var(--zmp-text-muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.zmp-search-wrap {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 30px;
+	width: 196px;
+	padding: 0 10px;
+	border-radius: 8px;
+	border: 1px solid var(--zmp-border);
+	background: var(--zmp-surface);
+	transition: border-color 0.15s ease;
+
+	&:focus-within {
+		border-color: var(--zmp-border-strong);
+	}
+
+	svg {
+		width: 13.5px;
+		height: 13.5px;
+		color: var(--zmp-text-muted);
+		flex-shrink: 0;
+	}
+}
+
+.zmp-search-input {
+	flex: 1;
+	min-width: 0;
+	border: none;
+	outline: none;
+	background: transparent;
+	color: var(--zmp-text);
+	font-size: 12.5px;
+}
+
+.zmp-ghost-btn {
+	-moz-appearance: none;
+	appearance: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 5px;
+	height: 30px;
+	padding: 0 11px;
+	border-radius: 8px;
+	border: 1px solid var(--zmp-border);
+	background: var(--zmp-surface);
+	color: var(--zmp-text-sec);
+	font-size: 12.5px;
+	font-weight: 500;
+	cursor: pointer;
+	white-space: nowrap;
+	transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+
+	svg {
+		width: 13.5px;
+		height: 13.5px;
+	}
+
+	&:hover {
+		background: var(--zmp-hover);
+		color: var(--zmp-text);
+		border-color: var(--zmp-border-strong);
+	}
+}
+
+.zmp-primary-btn {
+	-moz-appearance: none;
+	appearance: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 5px;
+	height: 30px;
+	padding: 0 12px;
+	border-radius: 8px;
+	border: none;
+	background: var(--zmp-text);
+	color: var(--zmp-surface);
+	font-size: 12.5px;
+	font-weight: 560;
+	cursor: pointer;
+	white-space: nowrap;
+	transition: opacity 0.14s ease, transform 0.12s ease;
+
+	svg {
+		width: 13px;
+		height: 13px;
+	}
+
+	&:hover {
+		opacity: 0.88;
+	}
+
+	&:active {
+		transform: scale(0.98);
+	}
+}
+
+.zmp-danger-btn {
+	-moz-appearance: none;
+	appearance: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	height: 30px;
+	padding: 0 12px;
+	border-radius: 8px;
+	border: 1px solid rgba(200, 62, 77, 0.28);
+	background: transparent;
+	color: var(--zmp-overdue);
+	font-size: 12.5px;
+	font-weight: 550;
+	cursor: pointer;
+
+	&:hover {
+		background: rgba(200, 62, 77, 0.1);
+	}
+}
+
+.zmp-full-btn {
+	width: 100%;
+	height: 33px;
+}
+
+.zmp-icon-btn {
+	-moz-appearance: none;
+	appearance: none;
+	width: 30px;
+	height: 30px;
+	padding: 0;
+	border: none;
+	border-radius: 8px;
+	background: transparent;
+	color: var(--zmp-text-sec);
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	cursor: pointer;
+
+	svg {
+		width: 15px;
+		height: 15px;
+	}
+
+	&:hover {
+		background: var(--zmp-hover);
+		color: var(--zmp-text);
+	}
+}
+
+// ---- Infinite Canvas Stage ----
+
+.zmp-stage {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	overflow: hidden;
+	cursor: grab;
+	user-select: none;
+	background-color: var(--zmp-bg);
+	background-image: radial-gradient(circle, var(--zmp-dot) 1.25px, transparent 1.25px);
+	background-size: 24px 24px;
+
+	&.is-panning,
+	&.is-space-pan {
+		cursor: grabbing;
+	}
+}
+
+.zmp-world {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 0;
+	height: 0;
+	transform-origin: 0 0;
+	will-change: transform;
+}
+
+.zmp-edges-svg {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 1px;
+	height: 1px;
+	overflow: visible;
+	pointer-events: none;
+}
+
+.zmp-edge {
+	fill: none;
+	stroke: rgba(110, 108, 100, 0.34);
+	stroke-width: 1.85;
+	stroke-linecap: round;
+	transition: stroke 0.2s ease, stroke-width 0.2s ease;
+
+	&.is-in_progress {
+		stroke: rgba(37, 99, 235, 0.45);
+	}
+
+	&.is-active-now {
+		stroke: rgba(217, 119, 87, 0.72);
+		stroke-width: 2.3;
+	}
+
+	&.is-overdue {
+		stroke: rgba(200, 62, 77, 0.56);
+	}
+
+	&.is-done {
+		stroke: rgba(46, 125, 91, 0.34);
+	}
+
+	&.is-paused {
+		stroke: rgba(120, 113, 108, 0.3);
+		stroke-dasharray: 5 5;
+	}
+
+	&.is-highlighted {
+		stroke-width: 2.5;
+	}
+}
+
+.zmp-edge-flow {
+	fill: none;
+	stroke: var(--zmp-live);
+	stroke-width: 2.2;
+	stroke-linecap: round;
+	stroke-dasharray: 6 22;
+	animation: zmp-edge-dash 1.8s linear infinite;
+	opacity: 0.9;
+}
+
+.zmp-edge-dot {
+	fill: rgba(110, 108, 100, 0.45);
+
+	&.is-in_progress { fill: var(--zmp-progress); }
+	&.is-active-now { fill: var(--zmp-live); }
+	&.is-overdue { fill: var(--zmp-overdue); }
+	&.is-done { fill: var(--zmp-done); }
+	&.is-paused { fill: var(--zmp-paused); }
+}
+
+.zmp-nodes-layer {
+	position: absolute;
+	top: 0;
+	left: 0;
+}
+
+// ---- Plan Node Card ----
+
+.zmp-node {
+	position: absolute;
+	width: 268px;
+	border-radius: 14px;
+	background: var(--zmp-todo-bg);
+	border: 1px solid var(--zmp-border);
+	box-shadow: var(--zmp-shadow-sm);
+	cursor: grab;
+	transition: box-shadow 0.18s ease, border-color 0.18s ease, opacity 0.18s ease, background 0.18s ease;
+
+	&:hover {
+		border-color: var(--zmp-border-strong);
+		box-shadow: var(--zmp-shadow-md);
+		z-index: 6;
+
+		.zmp-node-quickbar,
+		.zmp-fission-btn {
+			opacity: 1;
+			pointer-events: auto;
+		}
+	}
+
+	&.is-selected {
+		border-color: var(--zmp-accent);
+		box-shadow: 0 0 0 2.5px var(--zmp-accent-soft), var(--zmp-shadow-md);
+		z-index: 8;
+
+		.zmp-node-quickbar,
+		.zmp-fission-btn {
+			opacity: 1;
+			pointer-events: auto;
+		}
+	}
+
+	&.is-dragging {
+		cursor: grabbing;
+		box-shadow: 0 12px 32px rgba(20, 20, 19, 0.16);
+		z-index: 12;
+	}
+
+	&.is-dimmed {
+		opacity: 0.22;
+	}
+
+	&.is-root {
+		width: 280px;
+
+		.zmp-node-title {
+			font-size: 14px;
+			font-weight: 650;
+		}
+	}
+
+	// Status visual treatments
+	&.is-todo {
+		border-left: 3px solid var(--zmp-todo);
+	}
+
+	&.is-in_progress {
+		background: var(--zmp-progress-bg);
+		border-color: rgba(37, 99, 235, 0.24);
+		border-left: 3px solid var(--zmp-progress);
+	}
+
+	&.is-active-now {
+		background: var(--zmp-live-bg);
+		border-color: rgba(217, 119, 87, 0.52);
+		border-left: 3.5px solid var(--zmp-live);
+		z-index: 5;
+	}
+
+	&.is-overdue {
+		background: var(--zmp-overdue-bg);
+		border-color: rgba(200, 62, 77, 0.34);
+		border-left: 3px solid var(--zmp-overdue);
+	}
+
+	&.is-done {
+		background: var(--zmp-done-bg);
+		border-color: rgba(46, 125, 91, 0.22);
+		border-left: 3px solid var(--zmp-done);
+		opacity: 0.8;
+
+		&:hover,
+		&.is-selected {
+			opacity: 1;
+		}
+
+		.zmp-node-title {
+			text-decoration: line-through;
+			color: var(--zmp-text-muted);
+		}
+	}
+
+	&.is-paused {
+		background: var(--zmp-paused-bg);
+		border-style: dashed;
+		border-left: 3px solid var(--zmp-paused);
+		opacity: 0.82;
+	}
+}
+
+.zmp-live-halo {
+	position: absolute;
+	inset: -3px;
+	border-radius: 17px;
+	pointer-events: none;
+	animation: zmp-live-halo 3s ease-in-out infinite;
+}
+
+.zmp-node-body {
+	position: relative;
+	padding: 12px 13px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.zmp-node-head {
+	display: flex;
+	align-items: flex-start;
+	gap: 9px;
+}
+
+.zmp-check {
+	-moz-appearance: none;
+	appearance: none;
+	width: 18px;
+	height: 18px;
+	margin-top: 1px;
+	padding: 0;
+	border-radius: 50%;
+	border: 1.7px solid var(--zmp-border-strong);
+	background: var(--zmp-surface);
+	color: #ffffff;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex-shrink: 0;
+	cursor: pointer;
+	transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+
+	svg {
+		width: 11px;
+		height: 11px;
+	}
+
+	&:hover {
+		border-color: var(--zmp-done);
+		transform: scale(1.08);
+	}
+
+	&.is-checked {
+		background: var(--zmp-done);
+		border-color: var(--zmp-done);
+	}
+}
+
+.zmp-node-title {
+	flex: 1;
+	min-width: 0;
+	font-size: 13.5px;
+	font-weight: 580;
+	line-height: 1.4;
+	color: var(--zmp-text);
+	word-break: break-word;
+	letter-spacing: -0.006em;
+}
+
+.zmp-node-title-input {
+	flex: 1;
+	min-width: 0;
+	padding: 2px 6px;
+	margin: -2px -4px;
+	border-radius: 6px;
+	border: 1.5px solid var(--zmp-accent);
+	background: var(--zmp-surface);
+	color: var(--zmp-text);
+	font-size: 13.5px;
+	font-weight: 580;
+	outline: none;
+}
+
+.zmp-node-head-meta {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	flex-shrink: 0;
+}
+
+.zmp-sub-prog {
+	font-size: 10.5px;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	padding: 1px 6px;
+	border-radius: 999px;
+	background: var(--zmp-hover);
+	color: var(--zmp-text-sec);
+
+	&.is-complete {
+		background: rgba(46, 125, 91, 0.14);
+		color: var(--zmp-done);
+	}
+}
+
+.zmp-collapse-btn {
+	-moz-appearance: none;
+	appearance: none;
+	min-width: 20px;
+	height: 20px;
+	padding: 0 4px;
+	border-radius: 6px;
+	border: none;
+	background: transparent;
+	color: var(--zmp-text-muted);
+	font-size: 10.5px;
+	font-weight: 650;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	cursor: pointer;
+
+	svg {
+		width: 12px;
+		height: 12px;
+	}
+
+	&:hover {
+		background: var(--zmp-hover);
+		color: var(--zmp-text);
+	}
+
+	&.is-collapsed {
+		background: var(--zmp-accent-soft);
+		color: var(--zmp-accent);
+	}
+}
+
+.zmp-node-note {
+	font-size: 11.8px;
+	line-height: 1.45;
+	color: var(--zmp-text-sec);
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+	padding-left: 27px;
+}
+
+// ---- Time Range Block inside Node ----
+
+.zmp-time-block {
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
+	padding-left: 27px;
+}
+
+.zmp-time-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 5px;
+	cursor: pointer;
+}
+
+.zmp-time-range {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	font-size: 11px;
+	font-weight: 520;
+	color: var(--zmp-text-sec);
+	font-variant-numeric: tabular-nums;
+
+	svg {
+		width: 12px;
+		height: 12px;
+		color: var(--zmp-text-muted);
+		flex-shrink: 0;
+	}
+}
+
+.zmp-time-badge {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 1.5px 7px;
+	border-radius: 999px;
+	font-size: 10.5px;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	background: var(--zmp-hover);
+	color: var(--zmp-text-sec);
+
+	&.is-active-now {
+		background: rgba(217, 119, 87, 0.16);
+		color: var(--zmp-live-deep);
+	}
+
+	&.is-overdue {
+		background: rgba(200, 62, 77, 0.14);
+		color: var(--zmp-overdue);
+	}
+
+	&.is-done {
+		background: rgba(46, 125, 91, 0.14);
+		color: var(--zmp-done);
+	}
+}
+
+.zmp-live-track {
+	height: 3.5px;
+	border-radius: 999px;
+	background: rgba(217, 119, 87, 0.16);
+	overflow: hidden;
+}
+
+.zmp-live-fill {
+	height: 100%;
+	border-radius: 999px;
+	background: linear-gradient(90deg, #d97757, #ea9a6d);
+	transition: width 0.4s ease;
+}
+
+// ---- Linked Docs inside Node ----
+
+.zmp-docs-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 5px;
+	padding-left: 27px;
+	padding-top: 2px;
+}
+
+.zmp-doc-chip {
+	-moz-appearance: none;
+	appearance: none;
+	max-width: 100%;
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	height: 23px;
+	padding: 0 7px 0 5px;
+	border-radius: 7px;
+	border: 1px solid var(--zmp-border);
+	background: var(--zmp-surface);
+	color: var(--zmp-text-sec);
+	font-size: 11px;
+	cursor: pointer;
+	transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+
+	&:hover {
+		border-color: var(--zmp-accent);
+		color: var(--zmp-accent);
+		background: var(--zmp-accent-soft);
+
+		.zmp-doc-jump {
+			opacity: 1;
+			transform: translate(1px, -1px);
+		}
+	}
+}
+
+.zmp-doc-fmt {
+	font-size: 9.5px;
+	font-weight: 700;
+	letter-spacing: 0.03em;
+	padding: 1px 4px;
+	border-radius: 4px;
+	background: var(--zmp-hover);
+	color: var(--zmp-text-muted);
+	flex-shrink: 0;
+}
+
+.zmp-doc-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	max-width: 150px;
+}
+
+.zmp-doc-jump {
+	font-size: 10.5px;
+	opacity: 0.6;
+	transition: opacity 0.14s ease, transform 0.14s ease;
+	flex-shrink: 0;
+}
+
+.zmp-doc-more {
+	-moz-appearance: none;
+	appearance: none;
+	height: 23px;
+	padding: 0 7px;
+	border-radius: 7px;
+	border: 1px solid var(--zmp-border);
+	background: var(--zmp-surface-subtle);
+	color: var(--zmp-text-sec);
+	font-size: 10.5px;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+// ---- Node Hover Controls ----
+
+.zmp-node-quickbar {
+	position: absolute;
+	top: -13px;
+	right: 10px;
+	display: flex;
+	align-items: center;
+	gap: 3px;
+	padding: 2px;
+	border-radius: 8px;
+	background: var(--zmp-surface);
+	border: 1px solid var(--zmp-border);
+	box-shadow: var(--zmp-shadow-sm);
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 0.14s ease;
+}
+
+.zmp-qbtn {
+	-moz-appearance: none;
+	appearance: none;
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	border: none;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--zmp-text-sec);
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	cursor: pointer;
+
+	svg {
+		width: 12.5px;
+		height: 12.5px;
+	}
+
+	&:hover {
+		background: var(--zmp-hover);
+		color: var(--zmp-text);
+	}
+}
+
+.zmp-fission-btn {
+	-moz-appearance: none;
+	appearance: none;
+	position: absolute;
+	right: -12px;
+	top: 50%;
+	transform: translateY(-50%);
+	width: 23px;
+	height: 23px;
+	padding: 0;
+	border-radius: 50%;
+	border: 1px solid var(--zmp-border-strong);
+	background: var(--zmp-surface);
+	color: var(--zmp-text);
+	box-shadow: var(--zmp-shadow-sm);
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	cursor: pointer;
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 0.14s ease, transform 0.14s ease, background 0.14s ease, color 0.14s ease;
+
+	svg {
+		width: 12px;
+		height: 12px;
+	}
+
+	&:hover {
+		background: var(--zmp-text);
+		color: var(--zmp-surface);
+		border-color: var(--zmp-text);
+		transform: translateY(-50%) scale(1.1);
+	}
+}
+
+// ---- Empty State ----
+
+.zmp-empty {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	pointer-events: none;
+
+	&[hidden] {
+		display: none !important;
+	}
+}
+
+.zmp-empty-card {
+	pointer-events: auto;
+	max-width: 420px;
+	padding: 28px 30px;
+	border-radius: 18px;
+	background: var(--zmp-surface-glass);
+	backdrop-filter: blur(18px);
+	border: 1px solid var(--zmp-border);
+	box-shadow: var(--zmp-shadow-md);
+	text-align: center;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 10px;
+}
+
+.zmp-empty-badge {
+	font-size: 10px;
+	font-weight: 700;
+	letter-spacing: 0.12em;
+	color: var(--zmp-live);
+}
+
+.zmp-empty-title {
+	font-size: 17px;
+	font-weight: 660;
+	letter-spacing: -0.015em;
+}
+
+.zmp-empty-sub {
+	font-size: 12.8px;
+	line-height: 1.6;
+	color: var(--zmp-text-sec);
+	margin-bottom: 6px;
+}
+
+.zmp-empty-btn {
+	height: 36px;
+	padding: 0 18px;
+	border-radius: 10px;
+	font-size: 13px;
+}
+
+// ---- Floating Canvas HUD ----
+
+.zmp-canvas-hud {
+	position: absolute;
+	left: 16px;
+	bottom: 16px;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	z-index: 15;
+}
+
+.zmp-hud-group {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	padding: 4px;
+	border-radius: 11px;
+	background: var(--zmp-surface-glass);
+	backdrop-filter: blur(14px);
+	border: 1px solid var(--zmp-border);
+	box-shadow: var(--zmp-shadow-sm);
+}
+
+.zmp-hud-btn {
+	-moz-appearance: none;
+	appearance: none;
+	width: 28px;
+	height: 28px;
+	padding: 0;
+	border: none;
+	border-radius: 7px;
+	background: transparent;
+	color: var(--zmp-text-sec);
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	cursor: pointer;
+
+	svg {
+		width: 14px;
+		height: 14px;
+	}
+
+	&:hover {
+		background: var(--zmp-hover);
+		color: var(--zmp-text);
+	}
+}
+
+.zmp-hud-zoom {
+	-moz-appearance: none;
+	appearance: none;
+	min-width: 48px;
+	height: 28px;
+	padding: 0 6px;
+	border: none;
+	border-radius: 7px;
+	background: transparent;
+	color: var(--zmp-text);
+	font-size: 12px;
+	font-weight: 560;
+	font-variant-numeric: tabular-nums;
+	cursor: pointer;
+
+	&:hover {
+		background: var(--zmp-hover);
+	}
+}
+
+.zmp-hud-sep {
+	width: 1px;
+	height: 16px;
+	background: var(--zmp-border);
+	margin: 0 2px;
+}
+
+.zmp-hud-live-btn {
+	-moz-appearance: none;
+	appearance: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 36px;
+	padding: 0 13px;
+	border-radius: 11px;
+	border: 1px solid rgba(217, 119, 87, 0.36);
+	background: var(--zmp-live-bg);
+	color: var(--zmp-live-deep);
+	font-size: 12px;
+	font-weight: 600;
+	box-shadow: var(--zmp-shadow-sm);
+	cursor: pointer;
+
+	&[hidden] {
+		display: none !important;
+	}
+
+	&:hover {
+		border-color: var(--zmp-live);
+	}
+}
+
+.zmp-kbd-hint {
+	position: absolute;
+	right: 16px;
+	bottom: 18px;
+	padding: 6px 12px;
+	border-radius: 999px;
+	background: var(--zmp-surface-glass);
+	backdrop-filter: blur(12px);
+	border: 1px solid var(--zmp-border);
+	color: var(--zmp-text-muted);
+	font-size: 11px;
+	pointer-events: none;
+	z-index: 12;
+}
+
+// ---- Right Inspector Drawer ----
+
+.zmp-inspector {
+	position: absolute;
+	top: 14px;
+	right: 14px;
+	bottom: 14px;
+	width: 344px;
+	border-radius: 16px;
+	background: var(--zmp-surface-glass);
+	backdrop-filter: blur(22px);
+	border: 1px solid var(--zmp-border);
+	box-shadow: var(--zmp-shadow-md);
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	z-index: 18;
+	cursor: default;
+	user-select: text;
+
+	&[hidden] {
+		display: none !important;
+	}
+}
+
+.zmp-insp-head {
+	padding: 12px 14px;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	border-bottom: 1px solid var(--zmp-border);
+	flex-shrink: 0;
+}
+
+.zmp-insp-head-left {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+
+.zmp-insp-crumb {
+	-moz-appearance: none;
+	appearance: none;
+	padding: 2px 8px;
+	border-radius: 6px;
+	border: none;
+	background: var(--zmp-hover);
+	color: var(--zmp-text-sec);
+	font-size: 11.5px;
+	font-weight: 520;
+	max-width: 170px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	cursor: pointer;
+
+	&.is-root {
+		cursor: default;
+	}
+
+	&:not(.is-root):hover {
+		color: var(--zmp-text);
+	}
+}
+
+.zmp-insp-state-pill {
+	font-size: 11px;
+	font-weight: 600;
+	padding: 2px 8px;
+	border-radius: 999px;
+	background: var(--zmp-hover);
+	color: var(--zmp-text-sec);
+	white-space: nowrap;
+
+	&.is-in_progress { background: rgba(37, 99, 235, 0.12); color: var(--zmp-progress); }
+	&.is-active-now { background: rgba(217, 119, 87, 0.16); color: var(--zmp-live-deep); }
+	&.is-overdue { background: rgba(200, 62, 77, 0.14); color: var(--zmp-overdue); }
+	&.is-done { background: rgba(46, 125, 91, 0.14); color: var(--zmp-done); }
+}
+
+.zmp-insp-scroll {
+	flex: 1;
+	overflow-y: auto;
+	padding: 14px;
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+}
+
+.zmp-insp-sec {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.zmp-insp-label-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+}
+
+.zmp-insp-label {
+	font-size: 11.5px;
+	font-weight: 620;
+	color: var(--zmp-text-muted);
+	letter-spacing: 0.02em;
+}
+
+.zmp-insp-title-input {
+	width: 100%;
+	box-sizing: border-box;
+	padding: 8px 10px;
+	border-radius: 9px;
+	border: 1px solid var(--zmp-border);
+	background: var(--zmp-surface);
+	color: var(--zmp-text);
+	font-size: 14.5px;
+	font-weight: 620;
+	outline: none;
+
+	&:focus {
+		border-color: var(--zmp-accent);
+	}
+}
+
+.zmp-insp-textarea {
+	width: 100%;
+	box-sizing: border-box;
+	padding: 8px 10px;
+	border-radius: 9px;
+	border: 1px solid var(--zmp-border);
+	background: var(--zmp-surface);
+	color: var(--zmp-text);
+	font-size: 12.5px;
+	line-height: 1.5;
+	resize: vertical;
+	outline: none;
+
+	&:focus {
+		border-color: var(--zmp-accent);
+	}
+}
+
+.zmp-status-grid {
+	display: grid;
+	grid-template-columns: repeat(2, 1fr);
+	gap: 6px;
+}
+
+.zmp-status-opt {
+	-moz-appearance: none;
+	appearance: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+	height: 31px;
+	padding: 0 10px;
+	border-radius: 8px;
+	border: 1px solid var(--zmp-border);
+	background: var(--zmp-surface);
+	color: var(--zmp-text-sec);
+	font-size: 12.5px;
+	font-weight: 520;
+	cursor: pointer;
+
+	&:hover {
+		border-color: var(--zmp-border-strong);
+		color: var(--zmp-text);
+	}
+
+	&.is-selected {
+		border-color: var(--zmp-text);
+		color: var(--zmp-text);
+		font-weight: 620;
+		background: var(--zmp-surface-subtle);
+	}
+
+	&.is-todo .zmp-status-dot { background: var(--zmp-todo); }
+	&.is-in_progress .zmp-status-dot { background: var(--zmp-progress); }
+	&.is-done .zmp-status-dot { background: var(--zmp-done); }
+	&.is-paused .zmp-status-dot { background: var(--zmp-paused); }
+}
+
+.zmp-status-dot {
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+}
+
+.zmp-preset-row {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+
+.zmp-mini-pill {
+	-moz-appearance: none;
+	appearance: none;
+	height: 21px;
+	padding: 0 7px;
+	border-radius: 6px;
+	border: 1px solid var(--zmp-border);
+	background: var(--zmp-surface);
+	color: var(--zmp-text-sec);
+	font-size: 10.8px;
+	font-weight: 540;
+	cursor: pointer;
+
+	&:hover {
+		border-color: var(--zmp-border-strong);
+		color: var(--zmp-text);
+	}
+
+	&.is-muted {
+		color: var(--zmp-text-muted);
+	}
+}
+
+.zmp-insp-banner {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	padding: 8px 10px;
+	border-radius: 9px;
+	font-size: 12px;
+	font-weight: 580;
+
+	&.is-active-now {
+		background: rgba(217, 119, 87, 0.14);
+		color: var(--zmp-live-deep);
+		border: 1px solid rgba(217, 119, 87, 0.3);
+	}
+
+	&.is-overdue {
+		background: rgba(200, 62, 77, 0.12);
+		color: var(--zmp-overdue);
+		border: 1px solid rgba(200, 62, 77, 0.26);
+	}
+}
+
+.zmp-time-grid {
+	display: grid;
+	grid-template-columns: repeat(2, 1fr);
+	gap: 8px;
+}
+
+.zmp-field {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.zmp-field-lbl {
+	font-size: 11px;
+	color: var(--zmp-text-muted);
+}
+
+.zmp-insp-input {
+	width: 100%;
+	box-sizing: border-box;
+	height: 31px;
+	padding: 0 9px;
+	border-radius: 8px;
+	border: 1px solid var(--zmp-border);
+	background: var(--zmp-surface);
+	color: var(--zmp-text);
+	font-size: 12.2px;
+	outline: none;
+
+	&:focus {
+		border-color: var(--zmp-accent);
+	}
+}
+
+.zmp-doc-results {
+	max-height: 185px;
+	overflow-y: auto;
+	border-radius: 10px;
+	border: 1px solid var(--zmp-border);
+	background: var(--zmp-surface);
+	padding: 4px;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+
+	&[hidden] {
+		display: none !important;
+	}
+}
+
+.zmp-doc-results-empty {
+	padding: 10px;
+	text-align: center;
+	font-size: 12px;
+	color: var(--zmp-text-muted);
+}
+
+.zmp-doc-result-row {
+	-moz-appearance: none;
+	appearance: none;
+	width: 100%;
+	padding: 7px 8px;
+	border: none;
+	border-radius: 7px;
+	background: transparent;
+	color: var(--zmp-text);
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	text-align: left;
+	cursor: pointer;
+
+	&:hover {
+		background: var(--zmp-hover);
+	}
+}
+
+.zmp-doc-result-meta {
+	flex: 1;
+	min-width: 0;
+}
+
+.zmp-doc-result-title {
+	font-size: 12.2px;
+	font-weight: 540;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.zmp-doc-result-path {
+	font-size: 10.5px;
+	color: var(--zmp-text-muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.zmp-doc-result-add {
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--zmp-accent);
+	flex-shrink: 0;
+}
+
+.zmp-insp-docs-list {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.zmp-insp-doc-item {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 3px 4px 3px 6px;
+	border-radius: 9px;
+	border: 1px solid var(--zmp-border);
+	background: var(--zmp-surface);
+}
+
+.zmp-insp-doc-open {
+	-moz-appearance: none;
+	appearance: none;
+	flex: 1;
+	min-width: 0;
+	padding: 4px 2px;
+	border: none;
+	background: transparent;
+	color: var(--zmp-text);
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	text-align: left;
+	cursor: pointer;
+
+	&:hover {
+		color: var(--zmp-accent);
+	}
+}
+
+.zmp-insp-doc-title {
+	flex: 1;
+	min-width: 0;
+	font-size: 12.2px;
+	font-weight: 520;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.zmp-insp-doc-rm {
+	-moz-appearance: none;
+	appearance: none;
+	width: 24px;
+	height: 24px;
+	border: none;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--zmp-text-muted);
+	font-size: 15px;
+	cursor: pointer;
+
+	&:hover {
+		background: rgba(200, 62, 77, 0.1);
+		color: var(--zmp-overdue);
+	}
+}
+
+.zmp-insp-empty-hint {
+	font-size: 11.8px;
+	color: var(--zmp-text-muted);
+	padding: 6px 2px;
+}
+
+.zmp-insp-actions-sec {
+	padding-top: 6px;
+	border-top: 1px solid var(--zmp-border);
+}

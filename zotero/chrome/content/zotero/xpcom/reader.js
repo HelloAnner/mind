@@ -583,7 +583,15 @@ class ReaderInstance {
 				ws.toggleSidebar();
 			}
 			else if (detail.action === 'close-active') {
-				ws.closeActiveDocument?.();
+				if (this._window?.ZoteroMindPlanView?.isOpen) {
+					this._window.ZoteroMindPlanView.close();
+				}
+				else if (this._window?.ZoteroMindGraphView?.isOpen) {
+					this._window.ZoteroMindGraphView.close();
+				}
+				else {
+					ws.closeActiveDocument?.();
+				}
 			}
 			else if (detail.action === 'prev-panel') {
 				ws.stepSidebarPanel?.(-1);
@@ -599,6 +607,9 @@ class ReaderInstance {
 			}
 			else if (detail.action === 'open-graph') {
 				this._window?.ZoteroMindGraphView?.toggle?.();
+			}
+			else if (detail.action === 'open-plan') {
+				this._window?.ZoteroMindPlanView?.toggle?.();
 			}
 			else if (detail.action === 'library') {
 				ws.selectLibrary();
