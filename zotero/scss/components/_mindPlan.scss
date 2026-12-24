@@ -5,23 +5,21 @@
 
 @keyframes zmp-live-halo {
 	0%, 100% {
-		opacity: 0.72;
-		box-shadow: 0 0 0 1px rgba(217, 119, 87, 0.5), 0 4px 20px rgba(217, 119, 87, 0.22);
+		opacity: 0.48;
 	}
 	50% {
 		opacity: 1;
-		box-shadow: 0 0 0 3.5px rgba(217, 119, 87, 0.2), 0 6px 28px rgba(217, 119, 87, 0.34);
 	}
 }
 
 @keyframes zmp-dot-pulse {
 	0%, 100% {
-		transform: scale(1);
-		box-shadow: 0 0 0 0 rgba(217, 119, 87, 0.5);
+		opacity: 0.62;
+		transform: scale(0.92);
 	}
 	50% {
-		transform: scale(1.1);
-		box-shadow: 0 0 0 4.5px rgba(217, 119, 87, 0);
+		opacity: 1;
+		transform: scale(1.08);
 	}
 }
 
@@ -40,6 +38,11 @@
 		opacity: 1;
 		transform: translateY(0) scale(1);
 	}
+}
+
+.zmp-root.is-window-inactive,
+.zmp-root.is-window-inactive * {
+	animation-play-state: paused !important;
 }
 
 .zmp-root {
@@ -231,13 +234,13 @@
 }
 
 .zmp-live-dot {
-	width: 6px;
-	height: 6px;
+	width: 6.5px;
+	height: 6.5px;
 	border-radius: 50%;
 	background: var(--zmp-live);
+	box-shadow: 0 0 0 2.5px rgba(217, 119, 87, 0.22);
 	display: inline-block;
 	flex-shrink: 0;
-	animation: zmp-dot-pulse 2.2s ease-in-out infinite;
 }
 
 .zmp-filter-wrap {
@@ -477,9 +480,8 @@
 	stroke: var(--zmp-live);
 	stroke-width: 1.9;
 	stroke-linecap: round;
-	stroke-dasharray: 5 23;
-	animation: zmp-edge-dash 1.8s linear infinite;
-	opacity: 0.88;
+	stroke-dasharray: 6 10;
+	opacity: 0.85;
 }
 
 .zmp-edge-dot {
@@ -679,8 +681,8 @@
 	position: absolute;
 	inset: -2px;
 	border-radius: 13px;
+	box-shadow: 0 0 0 2px rgba(217, 119, 87, 0.36), 0 4px 20px rgba(217, 119, 87, 0.24);
 	pointer-events: none;
-	animation: zmp-live-halo 3s ease-in-out infinite;
 }
 
 .zmp-node-row {
@@ -736,7 +738,7 @@
 	height: 6px;
 	border-radius: 50%;
 	background: var(--zmp-live);
-	animation: zmp-dot-pulse 2.2s ease-in-out infinite;
+	box-shadow: 0 0 0 2px rgba(217, 119, 87, 0.22);
 }
 
 .zmp-check-prog-core {
@@ -945,8 +947,7 @@
 	padding: 0 7.5px;
 	border-radius: 6.5px;
 	border: 1px solid var(--zmp-border);
-	background: var(--zmp-surface-glass);
-	backdrop-filter: blur(8px);
+	background: var(--zmp-surface);
 	color: var(--zmp-text-sec);
 	font-size: 10.8px;
 	font-weight: 500;

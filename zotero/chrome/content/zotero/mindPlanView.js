@@ -557,6 +557,15 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		});
 		window.addEventListener('keydown', onKeyDown, true);
 		window.addEventListener('keyup', onKeyUp, true);
+		const syncWindowActivity = () => {
+			if (!_rootEl) return;
+			let inactive = document.hidden || !document.hasFocus();
+			_rootEl.classList.toggle('is-window-inactive', inactive);
+		};
+		window.addEventListener('blur', syncWindowActivity);
+		window.addEventListener('focus', syncWindowActivity);
+		document.addEventListener('visibilitychange', syncWindowActivity);
+		syncWindowActivity();
 		window.addEventListener('zotero-mind-plan-updated', () => {
 			if (!_isOpen) return;
 			if (_dragState || _activeEditor) {
