@@ -2,19 +2,17 @@
 'use strict';
 
 /**
- * ZoteroMindPlanView — Modern Infinite-Canvas Mind-Map Plan Board (Cmd+P / Cmd+W)
+ * ZoteroMindPlanView — Minimalist Infinite-Canvas Mind-Map Plan Board (Cmd+P / Cmd+W)
  *
- * Pure DOM + SVG hybrid infinite canvas (zero innerHTML).
- * Features:
- *   - Infinite pan & cursor-centered zoom canvas with live dot-grid
- *   - Mind-map style parent -> child plan fission (Tab / '+' handle / auto-layout)
- *   - Drag nodes freely (moves subtree by default; hold Shift for single node)
- *   - Inline double-click title editing + double-click empty canvas to create plan
- *   - Clickable completion checkbox & modern semantic status colors
- *   - Fine-grained date & time-range scheduling with automatic overdue detection
- *     and luminous breathing highlight + live progress bar for current time-range tasks
- *   - Multi-document Zotero links per node with instant 1-click jump to document
- *   - Clean Command+W / Esc closing without touching underlying reader tabs
+ * Pure DOM + SVG hybrid spatial canvas (zero innerHTML).
+ * Design language:
+ *   - Clean, restrained capsules on an infinite dot-grid (no heavy side drawers, no clunky left bars)
+ *   - Seamless borderless inline title editing
+ *   - Compact satellite micro-cards directly below each node displaying date/time range & linked Zotero docs
+ *   - Instant 1-click document jump from any doc micro-card on the canvas
+ *   - Sleek anchored floating popovers for setting date/time-range, linking docs, or switching status
+ *   - Luminous breathing aura + hairline progress track for tasks within their current time range
+ *   - Automatic overdue state detection with live 15s updates
  */
 var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 	const HTML_NS = 'http://www.w3.org/1999/xhtml';
@@ -22,17 +20,9 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 
 	const MIN_ZOOM = 0.25;
 	const MAX_ZOOM = 2.4;
-	const DEFAULT_W = 268;
-	const DEFAULT_H = 104;
-
-	const STATUS_META = {
-		todo: { label: '计划中', short: '待办' },
-		in_progress: { label: '进行中', short: '进行中' },
-		'active-now': { label: '当前时段', short: '进行中' },
-		overdue: { label: '已逾期', short: '已逾期' },
-		done: { label: '已完成', short: '已完成' },
-		paused: { label: '已暂停', short: '暂停' },
-	};
+	const DEFAULT_CARD_W = 210;
+	const DEFAULT_CARD_H = 42;
+	const DEFAULT_WRAP_H = 74;
 
 	let _rootEl = null;
 	let _stageEl = null;
@@ -40,7 +30,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 	let _edgesSvgEl = null;
 	let _nodesLayerEl = null;
 	let _emptyEl = null;
-	let _inspectorEl = null;
+	let _popoverLayerEl = null;
 	let _statsWrapEl = null;
 	let _filterWrapEl = null;
 	let _searchInputEl = null;
@@ -55,27 +45,28 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 	let _searchQuery = '';
 	let _focusLiveIdx = 0;
 
-	// Camera state (world origin -> screen center offset + zoom)
-	// screenX = stageW/2 + (worldX + camX) * zoom
+	// Anchored floating popover state: null | { type: 'time' | 'docs' | 'menu', nodeId, anchorX, anchorY, showEndDate?: boolean }
+	let _popover = null;
+	let _docSearchTimer = null;
+
+	// Camera state
 	let _camX = 0;
 	let _camY = 0;
 	let _zoom = 1;
 	let _camAnimRaf = 0;
 
-	// Pointer interaction state
+	// Pointer state
 	let _isPanning = false;
 	let _panStartClientX = 0;
 	let _panStartClientY = 0;
 	let _panMoved = false;
 	let _spaceDown = false;
+	let _dragState = null;
 
-	let _dragState = null; // { id, startClientX, startClientY, lastDx, lastDy, moved, subtreeIds: [], origins: Map, els: Map }
-
-	// Cached node DOM elements & measured boxes
-	let _nodeElMap = new Map();
+	// Cached node wrapper & capsule elements
+	let _nodeWrapMap = new Map();
+	let _nodeCardMap = new Map();
 	let _tickTimer = null;
-	let _inspectorDocSearchTimer = null;
-	let _inspectorFocusTarget = null; // null | 'time' | 'docs'
 
 	// ---- Pure DOM Helpers ----
 
@@ -143,7 +134,19 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		return el;
 	}
 
-	// ---- Camera & Coordinate Math ----
+	function pad2(n) {
+		return n < 10 ? `0${n}` : String(n);
+	}
+
+	function fmtLocalDate(d) {
+		return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+	}
+
+	function fmtLocalTime(d) {
+		return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+	}
+
+	// ---- Camera Math ----
 
 	function getStageSize() {
 		let rect = _stageEl?.getBoundingClientRect();
@@ -191,7 +194,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		}
 	}
 
-	function animateCameraTo(targetX, targetY, targetZoom, durationMs = 280) {
+	function animateCameraTo(targetX, targetY, targetZoom, durationMs = 260) {
 		cancelCameraAnim();
 		let startX = _camX;
 		let startY = _camY;
@@ -216,6 +219,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 
 	function zoomBy(factor, clientX = null, clientY = null) {
 		cancelCameraAnim();
+		closePopover();
 		let st = getStageSize();
 		let cx = clientX !== null ? clientX : (st.left + st.w / 2);
 		let cy = clientY !== null ? clientY : (st.top + st.h / 2);
@@ -227,17 +231,19 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		applyCameraTransform(true);
 	}
 
-	function measureVisibleBoxes() {
+	function measureVisibleWrapBoxes() {
 		let map = new Map();
-		for (let [id, el] of _nodeElMap.entries()) {
-			let w = el.offsetWidth || DEFAULT_W;
-			let hVal = el.offsetHeight || DEFAULT_H;
+		for (let [id, wrapEl] of _nodeWrapMap.entries()) {
+			let cardEl = _nodeCardMap.get(id);
+			let w = Math.max(cardEl?.offsetWidth || DEFAULT_CARD_W, Math.min(320, wrapEl.offsetWidth || DEFAULT_CARD_W));
+			let hVal = wrapEl.offsetHeight || DEFAULT_WRAP_H;
 			map.set(id, { w, h: hVal });
 		}
 		return map;
 	}
 
 	function fitToAll(animate = true) {
+		closePopover();
 		if (!_store?.nodes?.length) {
 			if (animate) animateCameraTo(0, 0, 1);
 			else { _camX = 0; _camY = 0; _zoom = 1; applyCameraTransform(true); }
@@ -245,26 +251,25 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		}
 		let visible = getVisibleNodes();
 		if (!visible.length) return;
-		let boxes = measureVisibleBoxes();
+		let boxes = measureVisibleWrapBoxes();
 		let minX = Infinity;
 		let minY = Infinity;
 		let maxX = -Infinity;
 		let maxY = -Infinity;
 		for (let n of visible) {
-			let b = boxes.get(n.id) || { w: DEFAULT_W, h: DEFAULT_H };
+			let b = boxes.get(n.id) || { w: DEFAULT_CARD_W, h: DEFAULT_WRAP_H };
 			if (n.x < minX) minX = n.x;
 			if (n.y < minY) minY = n.y;
 			if (n.x + b.w > maxX) maxX = n.x + b.w;
 			if (n.y + b.h > maxY) maxY = n.y + b.h;
 		}
 		let st = getStageSize();
-		let padX = _selectedId ? 180 : 120;
-		let padY = 120;
-		let spanW = Math.max(240, maxX - minX);
-		let spanH = Math.max(160, maxY - minY);
-		let availW = Math.max(300, st.w - padX * 2);
-		let availH = Math.max(220, st.h - padY * 2);
-		let targetZ = Math.max(0.35, Math.min(1.15, Math.min(availW / spanW, availH / spanH)));
+		let pad = 110;
+		let spanW = Math.max(220, maxX - minX);
+		let spanH = Math.max(120, maxY - minY);
+		let availW = Math.max(300, st.w - pad * 2);
+		let availH = Math.max(220, st.h - pad * 2);
+		let targetZ = Math.max(0.35, Math.min(1.12, Math.min(availW / spanW, availH / spanH)));
 		let centerX = (minX + maxX) / 2;
 		let centerY = (minY + maxY) / 2;
 		if (animate) animateCameraTo(-centerX, -centerY, targetZ);
@@ -280,10 +285,10 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		if (!_store) return;
 		let node = _store.nodes.find(n => n.id === nodeId);
 		if (!node) return;
-		let el = _nodeElMap.get(nodeId);
-		let w = el?.offsetWidth || DEFAULT_W;
-		let hVal = el?.offsetHeight || DEFAULT_H;
-		let z = targetZoom || Math.max(0.85, Math.min(1.15, _zoom));
+		let cardEl = _nodeCardMap.get(nodeId);
+		let w = cardEl?.offsetWidth || DEFAULT_CARD_W;
+		let hVal = cardEl?.offsetHeight || DEFAULT_CARD_H;
+		let z = targetZoom || Math.max(0.88, Math.min(1.12, _zoom));
 		animateCameraTo(-(node.x + w / 2), -(node.y + hVal / 2), z);
 	}
 
@@ -336,7 +341,6 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			(document.body || document.documentElement).appendChild(_rootEl);
 		}
 
-		// Top bar
 		let brandIcon = svgIcon([
 			['rect', { x: '2', y: '5.5', width: '4.5', height: '5', rx: '1.3' }],
 			['rect', { x: '10', y: '2', width: '4.2', height: '4.2', rx: '1.2' }],
@@ -350,7 +354,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		_searchInputEl = h('input', {
 			className: 'zmp-search-input',
 			type: 'text',
-			placeholder: '搜索计划 / 关联文档…',
+			placeholder: '搜索计划或文档…',
 			spellcheck: 'false',
 		});
 		_searchInputEl.addEventListener('input', () => {
@@ -361,7 +365,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		let layoutBtn = h('button', {
 			type: 'button',
 			className: 'zmp-ghost-btn',
-			title: '按思维导图结构自动整齐排布所有计划节点',
+			title: '自动整齐排布思维导图',
 		},
 			svgIcon([
 				['rect', { x: '2', y: '6', width: '3.8', height: '4', rx: '1' }],
@@ -369,10 +373,11 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				['rect', { x: '10', y: '10.3', width: '4', height: '3.2', rx: '1' }],
 				['path', { d: 'M5.8 8H8V4.1h2M8 8v3.9h2' }],
 			]),
-			h('span', null, '整理布局')
+			h('span', null, '整理')
 		);
 		layoutBtn.addEventListener('click', async () => {
-			let boxes = measureVisibleBoxes();
+			closePopover();
+			let boxes = measureVisibleWrapBoxes();
 			await ZoteroMindPlan.autoLayout(boxes);
 			requestAnimationFrame(() => fitToAll(true));
 		});
@@ -380,17 +385,17 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		let newRootBtn = h('button', {
 			type: 'button',
 			className: 'zmp-primary-btn',
-			title: '在画布上新建一个根计划',
+			title: '新建根计划（或双击画布空白处）',
 		},
 			svgIcon([['path', { d: 'M8 3.2v9.6M3.2 8h9.6' }]]),
-			h('span', null, '新建计划')
+			h('span', null, '新建')
 		);
 		newRootBtn.addEventListener('click', () => void createPlanAtCenter(null));
 
 		let closeBtn = h('button', {
 			type: 'button',
 			className: 'zmp-icon-btn',
-			title: '关闭我的计划 (⌘W / Esc)',
+			title: '关闭我的计划 (⌘W)',
 		}, svgIcon([['path', { d: 'M4 4l8 8M12 4l-8 8' }]]));
 		closeBtn.addEventListener('click', () => close());
 
@@ -400,9 +405,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				h('span', { className: 'zmp-title' }, '我的计划'),
 				_statsWrapEl,
 			),
-			h('div', { className: 'zmp-topbar-center' },
-				_filterWrapEl,
-			),
+			h('div', { className: 'zmp-topbar-center' }, _filterWrapEl),
 			h('div', { className: 'zmp-topbar-right' },
 				h('div', { className: 'zmp-search-wrap' },
 					svgIcon([['circle', { cx: '7.2', cy: '7.2', r: '4.6' }], ['path', { d: 'M10.8 10.8L14 14' }]]),
@@ -414,33 +417,30 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			),
 		);
 
-		// Stage + Infinite World
 		_edgesSvgEl = svgNode('svg', { class: 'zmp-edges-svg' });
 		_nodesLayerEl = h('div', { className: 'zmp-nodes-layer' });
 		_worldEl = h('div', { className: 'zmp-world' }, _edgesSvgEl, _nodesLayerEl);
 
 		let emptyCreateBtn = h('button', { type: 'button', className: 'zmp-primary-btn zmp-empty-btn' },
 			svgIcon([['path', { d: 'M8 3.2v9.6M3.2 8h9.6' }]]),
-			h('span', null, '创建第一个计划')
+			h('span', null, '新建第一个计划')
 		);
 		emptyCreateBtn.addEventListener('click', () => void createPlanAtCenter(null));
 
 		_emptyEl = h('div', { className: 'zmp-empty', hidden: true },
 			h('div', { className: 'zmp-empty-card' },
-				h('div', { className: 'zmp-empty-badge' }, 'INFINITE PLAN CANVAS'),
-				h('div', { className: 'zmp-empty-title' }, '把复杂目标裂变为清晰可执行的时间树'),
-				h('div', { className: 'zmp-empty-sub' }, '支持父计划向子计划无限裂变、细化日期与时间段提醒、每个节点直接关联 Zotero 文档并一键跳转。'),
+				h('div', { className: 'zmp-empty-title' }, '无限画布 · 计划空间'),
+				h('div', { className: 'zmp-empty-sub' }, '双击空白处开始，按 Tab 裂变子计划，在节点下方直接挂载时间段与 Zotero 文档。'),
 				emptyCreateBtn,
 			),
 		);
 
-		// Bottom-left canvas HUD
 		let zoomOutBtn = h('button', { type: 'button', className: 'zmp-hud-btn', title: '缩小' },
 			svgIcon([['path', { d: 'M3.5 8h9' }]])
 		);
 		zoomOutBtn.addEventListener('click', () => zoomBy(0.84));
 
-		_zoomLabelEl = h('button', { type: 'button', className: 'zmp-hud-zoom', title: '重置为 100%' }, '100%');
+		_zoomLabelEl = h('button', { type: 'button', className: 'zmp-hud-zoom', title: '重置 100%' }, '100%');
 		_zoomLabelEl.addEventListener('click', () => animateCameraTo(_camX, _camY, 1));
 
 		let zoomInBtn = h('button', { type: 'button', className: 'zmp-hud-btn', title: '放大' },
@@ -458,11 +458,11 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		_focusLiveBtnEl = h('button', {
 			type: 'button',
 			className: 'zmp-hud-live-btn',
-			title: '聚焦当前时间段内的活跃计划',
+			title: '聚焦当前时间段内的计划',
 			hidden: true,
 		},
 			h('span', { className: 'zmp-live-dot' }),
-			h('span', null, '聚焦当前时段')
+			h('span', null, '当前时段')
 		);
 		_focusLiveBtnEl.addEventListener('click', () => focusNextActiveNow());
 
@@ -478,29 +478,31 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		);
 
 		let kbdHint = h('div', { className: 'zmp-kbd-hint' },
-			'双击空白新建 · Tab 裂变子计划 · Enter 同级 · 拖动移子树(⇧单节点) · ⌘W 关闭'
+			'双击空白新建 · Tab 裂变 · Enter 同级 · 右键菜单 · ⌘W 关闭'
 		);
 
-		_inspectorEl = h('aside', { className: 'zmp-inspector', hidden: true });
+		_popoverLayerEl = h('div', { className: 'zmp-popover-layer' });
 
 		_stageEl = h('div', { className: 'zmp-stage' },
 			_worldEl,
 			_emptyEl,
 			hud,
 			kbdHint,
-			_inspectorEl,
+			_popoverLayerEl,
 		);
 
 		_rootEl.replaceChildren(topbar, _stageEl);
 
-		// Stage events
 		_stageEl.addEventListener('mousedown', onStageMouseDown);
 		_stageEl.addEventListener('dblclick', onStageDblClick);
 		_stageEl.addEventListener('wheel', onStageWheel, { passive: false });
 		window.addEventListener('mousemove', onWindowMouseMove);
 		window.addEventListener('mouseup', onWindowMouseUp);
 		window.addEventListener('resize', () => {
-			if (_isOpen) applyCameraTransform(false);
+			if (_isOpen) {
+				closePopover();
+				applyCameraTransform(false);
+			}
 		});
 		window.addEventListener('keydown', onKeyDown, true);
 		window.addEventListener('keyup', onKeyUp, true);
@@ -512,13 +514,14 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 	// ---- Actions ----
 
 	async function createPlanAtCenter(parentId = null) {
+		closePopover();
 		let pos = null;
 		if (!parentId) {
 			let st = getStageSize();
 			let centerW = screenToWorld(st.left + st.w / 2, st.top + st.h / 2);
 			let roots = ZoteroMindPlan.getChildren(null);
 			if (!roots.length) {
-				pos = { x: centerW.x - DEFAULT_W / 2, y: centerW.y - DEFAULT_H / 2 };
+				pos = { x: centerW.x - DEFAULT_CARD_W / 2, y: centerW.y - DEFAULT_CARD_H / 2 };
 			}
 		}
 		let node = await ZoteroMindPlan.createNode({
@@ -535,6 +538,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 	}
 
 	async function fissionChild(parentId) {
+		closePopover();
 		let node = await ZoteroMindPlan.createNode({
 			parentId,
 			title: '新子计划',
@@ -543,11 +547,11 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		_selectedId = node.id;
 		_editingId = node.id;
 		renderAll();
-		// Gently pan into view if off-screen
 		focusNode(node.id);
 	}
 
 	async function createSibling(nodeId) {
+		closePopover();
 		if (!_store) return;
 		let cur = _store.nodes.find(n => n.id === nodeId);
 		if (!cur) return;
@@ -564,6 +568,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 
 	async function jumpToDoc(key) {
 		if (!key) return;
+		closePopover();
 		await ZoteroMindPlan.persistNow(false);
 		close();
 		await ZoteroMindPlan.openDocument(key);
@@ -571,6 +576,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 
 	function focusNextActiveNow() {
 		if (!_store) return;
+		closePopover();
 		let now = Date.now();
 		let liveNodes = getVisibleNodes().filter(n => ZoteroMindPlan.evaluateNodeTime(n, now).isActiveNow);
 		if (!liveNodes.length) return;
@@ -588,13 +594,16 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		if (_selectedId && !_store.nodes.some(n => n.id === _selectedId)) {
 			_selectedId = null;
 		}
+		if (_popover && !_store.nodes.some(n => n.id === _popover.nodeId)) {
+			_popover = null;
+		}
 		renderAll();
 	}
 
 	function renderAll() {
 		renderTopbarMeta();
 		renderCanvas();
-		renderInspector();
+		renderPopover();
 		applyCameraTransform(false);
 	}
 
@@ -608,10 +617,10 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			let livePill = h('button', {
 				type: 'button',
 				className: 'zmp-stat-pill is-live',
-				title: '点击聚焦当前时间段内的计划',
+				title: '聚焦当前时段计划',
 			},
 				h('span', { className: 'zmp-live-dot' }),
-				`当前时段 ${sum.activeNow}`
+				`进行中 ${sum.activeNow}`
 			);
 			livePill.addEventListener('click', () => focusNextActiveNow());
 			pills.push(livePill);
@@ -620,8 +629,8 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			let overPill = h('button', {
 				type: 'button',
 				className: 'zmp-stat-pill is-overdue',
-				title: '筛选已逾期的计划',
-			}, `已逾期 ${sum.overdue}`);
+				title: '筛选已逾期计划',
+			}, `逾期 ${sum.overdue}`);
 			overPill.addEventListener('click', () => {
 				_activeFilter = _activeFilter === 'overdue' ? 'all' : 'overdue';
 				renderTopbarMeta();
@@ -629,19 +638,20 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			});
 			pills.push(overPill);
 		}
-		pills.push(h('span', { className: 'zmp-stat-pill' }, `${sum.done}/${sum.total} 已完成`));
+		if (sum.total > 0) {
+			pills.push(h('span', { className: 'zmp-stat-pill' }, `${sum.done}/${sum.total}`));
+		}
 		_statsWrapEl.replaceChildren(...pills);
 
 		if (_focusLiveBtnEl) {
 			_focusLiveBtnEl.hidden = sum.activeNow === 0;
 		}
 
-		// Filter chips
 		const filters = [
 			{ id: 'all', label: '全部', count: sum.total },
 			{ id: 'active-now', label: '当前时段', count: sum.activeNow },
-			{ id: 'pending', label: '待完成', count: sum.total - sum.done },
-			{ id: 'overdue', label: '已逾期', count: sum.overdue },
+			{ id: 'pending', label: '待办', count: sum.total - sum.done },
+			{ id: 'overdue', label: '逾期', count: sum.overdue },
 			{ id: 'done', label: '已完成', count: sum.done },
 		];
 		let chips = [];
@@ -679,7 +689,8 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 
 		let hasFilter = _activeFilter !== 'all' || !!_searchQuery;
 		let frag = document.createDocumentFragment();
-		_nodeElMap.clear();
+		_nodeWrapMap.clear();
+		_nodeCardMap.clear();
 
 		for (let node of visibleNodes) {
 			let ev = ZoteroMindPlan.evaluateNodeTime(node, now);
@@ -690,23 +701,23 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			let isSelected = node.id === _selectedId;
 			let isEditing = node.id === _editingId;
 
-			let el = buildNodeElement(node, ev, {
+			let { wrapEl, cardEl } = buildNodeElement(node, ev, {
 				isSelected,
 				isEditing,
 				isDimmed: hasFilter && !matched,
 				childCount,
 				subProg,
 			});
-			_nodeElMap.set(node.id, el);
-			frag.appendChild(el);
+			_nodeWrapMap.set(node.id, wrapEl);
+			_nodeCardMap.set(node.id, cardEl);
+			frag.appendChild(wrapEl);
 		}
 
 		_nodesLayerEl.replaceChildren(frag);
 		renderEdges(visibleNodes, evalMap);
 
-		// Focus inline editor if active
 		if (_editingId) {
-			let inp = _nodeElMap.get(_editingId)?.querySelector('.zmp-node-title-input');
+			let inp = _nodeCardMap.get(_editingId)?.querySelector('.zmp-node-title-input');
 			if (inp) {
 				setTimeout(() => {
 					inp.focus();
@@ -721,23 +732,16 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		let isRoot = !node.parentId;
 		let isDone = state === 'done';
 
-		let cls = [
-			'zmp-node',
-			`is-${state}`,
-			isRoot ? 'is-root' : 'is-child',
-			isSelected ? 'is-selected' : '',
-			isDimmed ? 'is-dimmed' : '',
-		].filter(Boolean).join(' ');
-
-		// Checkbox button
+		// 1. Minimalist Capsule Card
 		let checkBtn = h('button', {
 			type: 'button',
-			className: `zmp-check${isDone ? ' is-checked' : ''}`,
-			title: isDone ? '标记为未完成' : '点击标记为已完成',
+			className: `zmp-check is-${state}${isDone ? ' is-checked' : ''}`,
+			title: isDone ? '标记为未完成' : '点击完成',
 		},
 			isDone
 				? svgIcon([['path', { d: 'M3.5 8.2l3 3 6-6.2' }]], '0 0 16 16', '2.1')
-				: null
+				: (ev.isActiveNow ? h('span', { className: 'zmp-check-live-core' })
+					: (state === 'in_progress' ? h('span', { className: 'zmp-check-prog-core' }) : null))
 		);
 		checkBtn.addEventListener('mousedown', (e) => e.stopPropagation());
 		checkBtn.addEventListener('click', (e) => {
@@ -745,7 +749,6 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			void ZoteroMindPlan.toggleDone(node.id);
 		});
 
-		// Title or inline input
 		let titleEl;
 		if (isEditing) {
 			titleEl = h('input', {
@@ -753,6 +756,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				className: 'zmp-node-title-input',
 				value: node.title,
 				spellcheck: 'false',
+				size: String(Math.max(8, Math.min(28, (node.title || '').length + 4))),
 			});
 			let committed = false;
 			const commitEdit = async (save) => {
@@ -769,6 +773,10 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				renderCanvas();
 			};
 			titleEl.addEventListener('mousedown', (e) => e.stopPropagation());
+			titleEl.addEventListener('input', () => {
+				titleEl.size = String(Math.max(8, Math.min(28, (titleEl.value || '').length + 4)));
+				renderEdges();
+			});
 			titleEl.addEventListener('keydown', (e) => {
 				if (e.isComposing) return;
 				if (e.key === 'Enter') {
@@ -790,22 +798,22 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			titleEl.addEventListener('blur', () => void commitEdit(true));
 		}
 		else {
-			titleEl = h('div', { className: 'zmp-node-title', title: '双击快速编辑标题' }, node.title);
+			titleEl = h('div', { className: 'zmp-node-title' }, node.title);
 			titleEl.addEventListener('dblclick', (e) => {
 				e.stopPropagation();
+				closePopover();
 				_selectedId = node.id;
 				_editingId = node.id;
 				renderCanvas();
 			});
 		}
 
-		// Subtree progress pill + collapse toggle
-		let rightMeta = [];
+		let metaEls = [];
 		if (subProg.total > 0) {
 			let allSubDone = subProg.done === subProg.total;
-			rightMeta.push(h('span', {
+			metaEls.push(h('span', {
 				className: `zmp-sub-prog${allSubDone ? ' is-complete' : ''}`,
-				title: `子计划完成进度：${subProg.done} / ${subProg.total}`,
+				title: `子计划完成进度 ${subProg.done}/${subProg.total}`,
 			}, `${subProg.done}/${subProg.total}`));
 		}
 		if (childCount > 0) {
@@ -819,136 +827,23 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				e.stopPropagation();
 				void ZoteroMindPlan.updateNode(node.id, { collapsed: !node.collapsed });
 			});
-			rightMeta.push(colBtn);
+			metaEls.push(colBtn);
 		}
 
-		let headerRow = h('div', { className: 'zmp-node-head' },
-			checkBtn,
-			titleEl,
-			rightMeta.length ? h('div', { className: 'zmp-node-head-meta' }, rightMeta) : null,
-		);
-
-		// Optional note snippet
-		let noteEl = node.note?.trim()
-			? h('div', { className: 'zmp-node-note' }, node.note.trim())
-			: null;
-
-		// Schedule & live time-window row
-		let timeBlock = null;
-		if (ev.hasSchedule) {
-			let badgeCls = `zmp-time-badge is-${state}`;
-			let timeRow = h('div', { className: 'zmp-time-row' },
-				h('span', { className: 'zmp-time-range' },
-					svgIcon([
-						['circle', { cx: '8', cy: '8', r: '5.6' }],
-						['path', { d: 'M8 4.8v3.4l2.2 1.4' }],
-					], '0 0 16 16', '1.5'),
-					h('span', null, ev.rangeLabel),
-				),
-				ev.badgeText
-					? h('span', { className: badgeCls },
-						ev.isActiveNow ? h('span', { className: 'zmp-live-dot' }) : null,
-						h('span', null, ev.badgeText),
-					)
-					: null,
+		// Live active-now bottom hairline progress bar (clipped neatly inside capsule)
+		let liveBar = null;
+		if (ev.isActiveNow && typeof ev.progress === 'number') {
+			liveBar = h('div', { className: 'zmp-card-progress', 'aria-hidden': 'true' },
+				h('div', { className: 'zmp-card-progress-fill', style: { width: `${Math.max(4, Math.round(ev.progress * 100))}%` } })
 			);
-			timeRow.addEventListener('mousedown', (e) => e.stopPropagation());
-			timeRow.addEventListener('click', (e) => {
-				e.stopPropagation();
-				_selectedId = node.id;
-				_inspectorFocusTarget = 'time';
-				renderAll();
-			});
-
-			let progressEl = null;
-			if (ev.isActiveNow && typeof ev.progress === 'number') {
-				progressEl = h('div', { className: 'zmp-live-track', title: `当前时段进度 ${Math.round(ev.progress * 100)}%` },
-					h('div', { className: 'zmp-live-fill', style: { width: `${Math.max(4, Math.round(ev.progress * 100))}%` } })
-				);
-			}
-			timeBlock = h('div', { className: 'zmp-time-block' }, timeRow, progressEl);
 		}
 
-		// Linked Zotero documents row
-		let docsBlock = null;
-		if (node.docs?.length) {
-			let visibleDocs = node.docs.slice(0, 3);
-			let docEls = visibleDocs.map(doc => {
-				let chip = h('button', {
-					type: 'button',
-					className: 'zmp-doc-chip',
-					title: `点击快速打开文档：${doc.title}`,
-				},
-					h('span', { className: 'zmp-doc-fmt' }, doc.format || 'DOC'),
-					h('span', { className: 'zmp-doc-name' }, doc.title),
-					h('span', { className: 'zmp-doc-jump' }, '↗'),
-				);
-				chip.addEventListener('mousedown', (e) => e.stopPropagation());
-				chip.addEventListener('click', (e) => {
-					e.stopPropagation();
-					void jumpToDoc(doc.key);
-				});
-				return chip;
-			});
-			if (node.docs.length > 3) {
-				let moreBtn = h('button', {
-					type: 'button',
-					className: 'zmp-doc-more',
-					title: '在右侧查看全部关联文档',
-				}, `+${node.docs.length - 3}`);
-				moreBtn.addEventListener('mousedown', (e) => e.stopPropagation());
-				moreBtn.addEventListener('click', (e) => {
-					e.stopPropagation();
-					_selectedId = node.id;
-					_inspectorFocusTarget = 'docs';
-					renderAll();
-				});
-				docEls.push(moreBtn);
-			}
-			docsBlock = h('div', { className: 'zmp-docs-row' }, docEls);
-		}
-
-		// Floating hover quick actions (top-right)
-		let docQuickBtn = h('button', {
-			type: 'button',
-			className: 'zmp-qbtn',
-			title: '关联 Zotero 文档',
-		}, svgIcon([
-			['path', { d: 'M5.5 2.5h4.5l3 3v8a1 1 0 0 1-1 1h-6.5a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1z' }],
-			['path', { d: 'M9.8 2.5v3h3' }],
-		]));
-		docQuickBtn.addEventListener('mousedown', (e) => e.stopPropagation());
-		docQuickBtn.addEventListener('click', (e) => {
-			e.stopPropagation();
-			_selectedId = node.id;
-			_inspectorFocusTarget = 'docs';
-			renderAll();
-		});
-
-		let timeQuickBtn = h('button', {
-			type: 'button',
-			className: 'zmp-qbtn',
-			title: '设置日期与时间段',
-		}, svgIcon([
-			['circle', { cx: '8', cy: '8', r: '5.5' }],
-			['path', { d: 'M8 4.8v3.3l2.2 1.4' }],
-		]));
-		timeQuickBtn.addEventListener('mousedown', (e) => e.stopPropagation());
-		timeQuickBtn.addEventListener('click', (e) => {
-			e.stopPropagation();
-			_selectedId = node.id;
-			_inspectorFocusTarget = 'time';
-			renderAll();
-		});
-
-		let quickBar = h('div', { className: 'zmp-node-quickbar' }, timeQuickBtn, docQuickBtn);
-
-		// Right-edge fission '+' handle
+		// Whisper-quiet right-edge fission '+' handle
 		let fissionBtn = h('button', {
 			type: 'button',
 			className: 'zmp-fission-btn',
 			title: '裂变子计划 (Tab)',
-		}, svgIcon([['path', { d: 'M8 3.6v8.8M3.6 8h8.8' }]], '0 0 16 16', '2'));
+		}, svgIcon([['path', { d: 'M8 3.8v8.4M3.8 8h8.4' }]], '0 0 16 16', '1.9'));
 		fissionBtn.addEventListener('mousedown', (e) => e.stopPropagation());
 		fissionBtn.addEventListener('click', (e) => {
 			e.stopPropagation();
@@ -956,26 +851,169 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		});
 
 		let cardEl = h('div', {
-			className: cls,
+			className: `zmp-node-card is-${state}${isRoot ? ' is-root' : ''}${isSelected ? ' is-selected' : ''}`,
+		},
+			ev.isActiveNow ? h('div', { className: 'zmp-live-halo', 'aria-hidden': 'true' }) : null,
+			h('div', { className: 'zmp-node-row' },
+				checkBtn,
+				titleEl,
+				metaEls.length ? h('div', { className: 'zmp-node-meta' }, metaEls) : null,
+			),
+			liveBar,
+			fissionBtn,
+		);
+
+		cardEl.addEventListener('mousedown', (e) => onNodeMouseDown(e, node));
+		cardEl.addEventListener('contextmenu', (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			_selectedId = node.id;
+			openPopover('menu', node.id, e.clientX, e.clientY);
+		});
+
+		// 2. Under-Node Compact Satellite Micro-Cards Shelf (Time / Date / Docs)
+		let shelfItems = [];
+
+		// 2a. Time/Date micro-card (always shown when schedule exists)
+		if (ev.hasSchedule) {
+			let labelParts = [ev.rangeLabel];
+			if (ev.isActiveNow && ev.badgeText) labelParts.push(ev.badgeText.replace(/^进行中\s*·\s*/, ''));
+			else if (ev.isOverdue && ev.badgeText) labelParts.push(ev.badgeText);
+
+			let timeChip = h('button', {
+				type: 'button',
+				className: `zmp-micro zmp-micro-time is-${state}`,
+				title: '点击调整日期与时间段',
+			},
+				ev.isActiveNow
+					? h('span', { className: 'zmp-live-dot' })
+					: svgIcon([
+						['circle', { cx: '8', cy: '8', r: '5.5' }],
+						['path', { d: 'M8 5v3.2l2.1 1.3' }],
+					], '0 0 16 16', '1.5'),
+				h('span', { className: 'zmp-micro-text' }, labelParts.join(' · ')),
+			);
+			timeChip.addEventListener('mousedown', (e) => e.stopPropagation());
+			timeChip.addEventListener('click', (e) => {
+				e.stopPropagation();
+				_selectedId = node.id;
+				let rect = timeChip.getBoundingClientRect();
+				openPopover('time', node.id, rect.left, rect.bottom + 6);
+			});
+			shelfItems.push(timeChip);
+		}
+
+		// 2b. Linked Document micro-cards (always shown so user sees global plan + docs at a glance!)
+		if (node.docs?.length) {
+			for (let doc of node.docs) {
+				let rmBtn = h('span', {
+					className: 'zmp-micro-doc-rm',
+					title: '取消关联',
+					role: 'button',
+				}, '×');
+				rmBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+				rmBtn.addEventListener('click', (e) => {
+					e.stopPropagation();
+					void ZoteroMindPlan.detachDoc(node.id, doc.key);
+				});
+
+				let docCard = h('button', {
+					type: 'button',
+					className: 'zmp-micro zmp-micro-doc',
+					title: `点击快速打开：${doc.title}`,
+				},
+					h('span', { className: `zmp-micro-fmt is-${(doc.format || 'doc').toLowerCase()}` }, doc.format || 'DOC'),
+					h('span', { className: 'zmp-micro-doc-title' }, doc.title),
+					h('span', { className: 'zmp-micro-jump' }, '↗'),
+					rmBtn,
+				);
+				docCard.addEventListener('mousedown', (e) => e.stopPropagation());
+				docCard.addEventListener('click', (e) => {
+					e.stopPropagation();
+					void jumpToDoc(doc.key);
+				});
+				shelfItems.push(docCard);
+			}
+		}
+
+		// 2c. Ghost micro-triggers (only revealed cleanly on hover or selection — zero idle clutter!)
+		if (!ev.hasSchedule) {
+			let addTimeChip = h('button', {
+				type: 'button',
+				className: 'zmp-micro zmp-micro-ghost',
+				title: '设置日期与时间段',
+			},
+				svgIcon([
+					['circle', { cx: '8', cy: '8', r: '5.5' }],
+					['path', { d: 'M8 5v3.2l2.1 1.3' }],
+				], '0 0 16 16', '1.5'),
+				h('span', null, '时间'),
+			);
+			addTimeChip.addEventListener('mousedown', (e) => e.stopPropagation());
+			addTimeChip.addEventListener('click', (e) => {
+				e.stopPropagation();
+				_selectedId = node.id;
+				let rect = addTimeChip.getBoundingClientRect();
+				openPopover('time', node.id, rect.left, rect.bottom + 6);
+			});
+			shelfItems.push(addTimeChip);
+		}
+
+		let addDocChip = h('button', {
+			type: 'button',
+			className: 'zmp-micro zmp-micro-ghost',
+			title: '关联 Zotero 文档或笔记',
+		},
+			svgIcon([
+				['path', { d: 'M5.5 2.5h4.5l3 3v8a1 1 0 0 1-1 1h-6.5a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1z' }],
+				['path', { d: 'M9.8 2.5v3h3' }],
+			], '0 0 16 16', '1.45'),
+			h('span', null, '文档'),
+		);
+		addDocChip.addEventListener('mousedown', (e) => e.stopPropagation());
+		addDocChip.addEventListener('click', (e) => {
+			e.stopPropagation();
+			_selectedId = node.id;
+			let rect = addDocChip.getBoundingClientRect();
+			openPopover('docs', node.id, rect.left, rect.bottom + 6);
+		});
+		shelfItems.push(addDocChip);
+
+		let moreChip = h('button', {
+			type: 'button',
+			className: 'zmp-micro zmp-micro-ghost zmp-micro-more',
+			title: '状态与更多操作',
+		}, '···');
+		moreChip.addEventListener('mousedown', (e) => e.stopPropagation());
+		moreChip.addEventListener('click', (e) => {
+			e.stopPropagation();
+			_selectedId = node.id;
+			let rect = moreChip.getBoundingClientRect();
+			openPopover('menu', node.id, rect.left, rect.bottom + 6);
+		});
+		shelfItems.push(moreChip);
+
+		let shelfEl = h('div', {
+			className: `zmp-node-shelf${(ev.hasSchedule || node.docs?.length) ? ' has-pinned' : ''}`,
+		}, shelfItems);
+
+		let wrapCls = [
+			'zmp-node-wrap',
+			isSelected ? 'is-selected' : '',
+			isDimmed ? 'is-dimmed' : '',
+			_popover?.nodeId === node.id ? 'has-popover' : '',
+		].filter(Boolean).join(' ');
+
+		let wrapEl = h('div', {
+			className: wrapCls,
 			dataset: { nodeId: node.id, state },
 			style: {
 				left: `${node.x}px`,
 				top: `${node.y}px`,
 			},
-		},
-			ev.isActiveNow ? h('div', { className: 'zmp-live-halo', 'aria-hidden': 'true' }) : null,
-			h('div', { className: 'zmp-node-body' },
-				headerRow,
-				noteEl,
-				timeBlock,
-				docsBlock,
-			),
-			quickBar,
-			fissionBtn,
-		);
+		}, cardEl, shelfEl);
 
-		cardEl.addEventListener('mousedown', (e) => onNodeMouseDown(e, node));
-		return cardEl;
+		return { wrapEl, cardEl };
 	}
 
 	function renderEdges(visibleNodes = null, evalMap = null) {
@@ -990,14 +1028,14 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			let parent = nodeMap.get(child.parentId);
 			if (!parent) continue;
 
-			let pEl = _nodeElMap.get(parent.id);
-			let cEl = _nodeElMap.get(child.id);
-			let pw = pEl?.offsetWidth || DEFAULT_W;
-			let ph = pEl?.offsetHeight || DEFAULT_H;
-			let cw = cEl?.offsetWidth || DEFAULT_W;
-			let ch = cEl?.offsetHeight || DEFAULT_H;
+			// Anchor cleanly to the capsule card's vertical center (ignoring satellite shelf below)
+			let pCard = _nodeCardMap.get(parent.id);
+			let cCard = _nodeCardMap.get(child.id);
+			let pw = pCard?.offsetWidth || DEFAULT_CARD_W;
+			let ph = pCard?.offsetHeight || DEFAULT_CARD_H;
+			let cw = cCard?.offsetWidth || DEFAULT_CARD_W;
+			let ch = cCard?.offsetHeight || DEFAULT_CARD_H;
 
-			// Smart side selection if child was dragged to the left of parent
 			let childIsLeft = (child.x + cw) < parent.x;
 			let x1 = childIsLeft ? parent.x : (parent.x + pw);
 			let y1 = parent.y + ph / 2;
@@ -1005,7 +1043,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			let y2 = child.y + ch / 2;
 
 			let dx = Math.abs(x2 - x1);
-			let bend = Math.max(44, Math.min(160, dx * 0.48));
+			let bend = Math.max(42, Math.min(150, dx * 0.46));
 			let cx1 = childIsLeft ? (x1 - bend) : (x1 + bend);
 			let cx2 = childIsLeft ? (x2 + bend) : (x2 - bend);
 
@@ -1018,343 +1056,315 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			if (ev.isActiveNow) {
 				frag.appendChild(svgNode('path', { class: 'zmp-edge-flow', d }));
 			}
-			// Subtle anchor dots
-			frag.appendChild(svgNode('circle', { class: `zmp-edge-dot is-${ev.effectiveState}`, cx: x2, cy: y2, r: 3.2 }));
+			frag.appendChild(svgNode('circle', { class: `zmp-edge-dot is-${ev.effectiveState}`, cx: x2, cy: y2, r: 2.8 }));
 		}
 
 		_edgesSvgEl.replaceChildren(frag);
 	}
 
-	// ---- Right Inspector Drawer ----
+	// ---- Compact Anchored Floating Popovers (Zero Sidebars!) ----
 
-	function renderInspector() {
-		if (!_inspectorEl) return;
-		if (!_selectedId || !_store) {
-			_inspectorEl.hidden = true;
-			_inspectorEl.textContent = '';
-			_inspectorFocusTarget = null;
-			return;
-		}
-		let node = _store.nodes.find(n => n.id === _selectedId);
-		if (!node) {
-			_inspectorEl.hidden = true;
-			_inspectorEl.textContent = '';
-			return;
-		}
-
-		_inspectorEl.hidden = false;
-		let now = Date.now();
-		let ev = ZoteroMindPlan.evaluateNodeTime(node, now);
-		let parent = node.parentId ? _store.nodes.find(n => n.id === node.parentId) : null;
-		let descCount = ZoteroMindPlan.getDescendantIDs(node.id).size;
-
-		let closeBtn = h('button', { type: 'button', className: 'zmp-icon-btn', title: '收起属性面板' },
-			svgIcon([['path', { d: 'M4 4l8 8M12 4l-8 8' }]])
-		);
-		closeBtn.addEventListener('click', () => {
-			_selectedId = null;
-			renderAll();
-		});
-
-		// Title input
-		let titleInput = h('input', {
-			type: 'text',
-			className: 'zmp-insp-title-input',
-			value: node.title,
-			placeholder: '计划标题…',
-		});
-		titleInput.addEventListener('change', () => {
-			void ZoteroMindPlan.updateNode(node.id, { title: titleInput.value });
-		});
-
-		// Note textarea
-		let noteInput = h('textarea', {
-			className: 'zmp-insp-textarea',
-			rows: '3',
-			placeholder: '补充关键步骤、验收标准或备注…',
-		});
-		noteInput.value = node.note || '';
-		noteInput.addEventListener('change', () => {
-			void ZoteroMindPlan.updateNode(node.id, { note: noteInput.value });
-		});
-
-		// Status pills
-		const statusOptions = [
-			{ id: 'todo', label: '计划中' },
-			{ id: 'in_progress', label: '进行中' },
-			{ id: 'done', label: '已完成' },
-			{ id: 'paused', label: '已暂停' },
-		];
-		let statusPills = statusOptions.map(opt => {
-			let btn = h('button', {
-				type: 'button',
-				className: `zmp-status-opt is-${opt.id}${node.status === opt.id ? ' is-selected' : ''}`,
-			},
-				h('span', { className: 'zmp-status-dot' }),
-				opt.label,
-			);
-			btn.addEventListener('click', () => {
-				void ZoteroMindPlan.updateNode(node.id, { status: opt.id });
-			});
-			return btn;
-		});
-
-		// Schedule controls
-		let sched = node.schedule || { date: '', startTime: '', endTime: '', endDate: '' };
-		let dateInp = h('input', { type: 'date', className: 'zmp-insp-input', value: sched.date || '' });
-		let endDateInp = h('input', { type: 'date', className: 'zmp-insp-input', value: sched.endDate || '' });
-		let startTimeInp = h('input', { type: 'time', className: 'zmp-insp-input', value: sched.startTime || '' });
-		let endTimeInp = h('input', { type: 'time', className: 'zmp-insp-input', value: sched.endTime || '' });
-
-		const commitSchedule = () => {
-			let nextSched = {
-				date: dateInp.value || '',
-				endDate: endDateInp.value || '',
-				startTime: startTimeInp.value || '',
-				endTime: endTimeInp.value || '',
-			};
-			// If user picked a time without picking date yet, default date to today
-			if (!nextSched.date && (nextSched.startTime || nextSched.endTime)) {
-				let d = new Date();
-				let p = (n) => n < 10 ? `0${n}` : String(n);
-				nextSched.date = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-			}
-			void ZoteroMindPlan.updateNode(node.id, { schedule: nextSched });
+	function openPopover(type, nodeId, clientX, clientY) {
+		let node = _store?.nodes?.find(n => n.id === nodeId);
+		if (!node) return;
+		_popover = {
+			type,
+			nodeId,
+			anchorX: clientX,
+			anchorY: clientY,
+			showEndDate: !!(node.schedule?.endDate && node.schedule.endDate !== node.schedule.date),
 		};
-		dateInp.addEventListener('change', commitSchedule);
-		endDateInp.addEventListener('change', commitSchedule);
-		startTimeInp.addEventListener('change', commitSchedule);
-		endTimeInp.addEventListener('change', commitSchedule);
+		renderCanvas();
+		renderPopover();
+	}
 
-		const pad2 = (n) => (n < 10 ? `0${n}` : String(n));
-		const fmtDate = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-		const fmtTime = (d) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+	function closePopover() {
+		if (!_popover) return;
+		_popover = null;
+		if (_popoverLayerEl) _popoverLayerEl.textContent = '';
+		for (let el of _nodeWrapMap.values()) el.classList.remove('has-popover');
+	}
 
-		let presetNowBtn = h('button', { type: 'button', className: 'zmp-mini-pill' }, '此刻起 1h');
-		presetNowBtn.addEventListener('click', () => {
+	function positionPopoverEl(popEl, anchorX, anchorY) {
+		let st = getStageSize();
+		let popW = popEl.offsetWidth || 270;
+		let popH = popEl.offsetHeight || 220;
+		let relX = anchorX - st.left;
+		let relY = anchorY - st.top;
+		let left = Math.max(12, Math.min(st.w - popW - 12, relX));
+		let top = relY + popH > st.h - 14
+			? Math.max(12, relY - popH - 36)
+			: Math.max(12, relY);
+		popEl.style.left = `${Math.round(left)}px`;
+		popEl.style.top = `${Math.round(top)}px`;
+	}
+
+	function renderPopover() {
+		if (!_popoverLayerEl) return;
+		if (!_popover || !_store) {
+			_popoverLayerEl.textContent = '';
+			return;
+		}
+		let node = _store.nodes.find(n => n.id === _popover.nodeId);
+		if (!node) {
+			closePopover();
+			return;
+		}
+
+		let popEl;
+		if (_popover.type === 'time') popEl = buildTimePopover(node);
+		else if (_popover.type === 'docs') popEl = buildDocsPopover(node);
+		else popEl = buildMenuPopover(node);
+
+		popEl.addEventListener('mousedown', (e) => e.stopPropagation());
+		_popoverLayerEl.replaceChildren(popEl);
+		positionPopoverEl(popEl, _popover.anchorX, _popover.anchorY);
+	}
+
+	function buildTimePopover(node) {
+		let sched = node.schedule || { date: '', startTime: '', endTime: '', endDate: '' };
+		let dateInp = h('input', { type: 'date', className: 'zmp-pop-input', value: sched.date || '' });
+		let endDateInp = h('input', { type: 'date', className: 'zmp-pop-input', value: sched.endDate || '' });
+		let startInp = h('input', { type: 'time', className: 'zmp-pop-input', value: sched.startTime || '' });
+		let endInp = h('input', { type: 'time', className: 'zmp-pop-input', value: sched.endTime || '' });
+
+		const commit = () => {
+			let next = {
+				date: dateInp.value || '',
+				endDate: _popover?.showEndDate ? (endDateInp.value || '') : '',
+				startTime: startInp.value || '',
+				endTime: endInp.value || '',
+			};
+			if (!next.date && (next.startTime || next.endTime)) {
+				next.date = fmtLocalDate(new Date());
+			}
+			void ZoteroMindPlan.updateNode(node.id, { schedule: next });
+		};
+		dateInp.addEventListener('change', commit);
+		endDateInp.addEventListener('change', commit);
+		startInp.addEventListener('change', commit);
+		endInp.addEventListener('change', commit);
+
+		const makePreset = (label, fn) => {
+			let b = h('button', { type: 'button', className: 'zmp-pop-chip' }, label);
+			b.addEventListener('click', () => {
+				fn();
+			});
+			return b;
+		};
+
+		let pNow = makePreset('此刻 1h', () => {
 			let s = new Date();
 			let e = new Date(s.getTime() + 60 * 60 * 1000);
+			let endD = fmtLocalDate(e) !== fmtLocalDate(s) ? fmtLocalDate(e) : '';
 			void ZoteroMindPlan.updateNode(node.id, {
-				schedule: { date: fmtDate(s), endDate: fmtDate(e) !== fmtDate(s) ? fmtDate(e) : '', startTime: fmtTime(s), endTime: fmtTime(e) },
+				schedule: { date: fmtLocalDate(s), endDate: endD, startTime: fmtLocalTime(s), endTime: fmtLocalTime(e) },
 			});
 		});
-
-		let presetTodayBtn = h('button', { type: 'button', className: 'zmp-mini-pill' }, '今天');
-		presetTodayBtn.addEventListener('click', () => {
-			let d = new Date();
+		let pToday = makePreset('今天', () => {
 			void ZoteroMindPlan.updateNode(node.id, {
-				schedule: { date: fmtDate(d), endDate: '', startTime: '', endTime: '' },
+				schedule: { date: fmtLocalDate(new Date()), endDate: '', startTime: '', endTime: '' },
 			});
 		});
-
-		let presetTomorrowBtn = h('button', { type: 'button', className: 'zmp-mini-pill' }, '明天');
-		presetTomorrowBtn.addEventListener('click', () => {
+		let pTomorrow = makePreset('明天', () => {
 			let d = new Date();
 			d.setDate(d.getDate() + 1);
 			void ZoteroMindPlan.updateNode(node.id, {
-				schedule: { date: fmtDate(d), endDate: '', startTime: '09:00', endTime: '18:00' },
+				schedule: { date: fmtLocalDate(d), endDate: '', startTime: '09:00', endTime: '18:00' },
 			});
 		});
-
-		let presetClearBtn = h('button', { type: 'button', className: 'zmp-mini-pill is-muted' }, '清除');
-		presetClearBtn.addEventListener('click', () => {
+		let pWeek = makePreset('3天后', () => {
+			let d = new Date();
+			d.setDate(d.getDate() + 3);
 			void ZoteroMindPlan.updateNode(node.id, {
-				schedule: { date: '', endDate: '', startTime: '', endTime: '' },
+				schedule: { date: fmtLocalDate(d), endDate: '', startTime: '', endTime: '18:00' },
 			});
 		});
 
-		let liveBanner = null;
-		if (ev.isActiveNow) {
-			liveBanner = h('div', { className: 'zmp-insp-banner is-active-now' },
-				h('span', { className: 'zmp-live-dot' }),
-				h('span', null, `当前处于计划时间范围内 · ${ev.badgeText}`),
-			);
-		}
-		else if (ev.isOverdue) {
-			liveBanner = h('div', { className: 'zmp-insp-banner is-overdue' },
-				h('span', null, `已超过截止时间 · ${ev.badgeText}`),
-			);
+		let toggleMultiBtn = h('button', {
+			type: 'button',
+			className: `zmp-pop-link${_popover.showEndDate ? ' is-active' : ''}`,
+		}, _popover.showEndDate ? '单日' : '+ 跨日结束');
+		toggleMultiBtn.addEventListener('click', () => {
+			_popover.showEndDate = !_popover.showEndDate;
+			if (!_popover.showEndDate && node.schedule?.endDate) {
+				void ZoteroMindPlan.updateNode(node.id, { schedule: { ...node.schedule, endDate: '' } });
+			}
+			else {
+				renderPopover();
+			}
+		});
+
+		let clearBtn = sched.date
+			? h('button', { type: 'button', className: 'zmp-pop-link is-danger' }, '清除')
+			: null;
+		if (clearBtn) {
+			clearBtn.addEventListener('click', () => {
+				void ZoteroMindPlan.updateNode(node.id, {
+					schedule: { date: '', endDate: '', startTime: '', endTime: '' },
+				});
+				closePopover();
+			});
 		}
 
-		// Linked documents section
-		let docSearchInp = h('input', {
+		return h('div', { className: 'zmp-popover is-time' },
+			h('div', { className: 'zmp-pop-presets' }, pNow, pToday, pTomorrow, pWeek),
+			h('div', { className: 'zmp-pop-row' },
+				h('span', { className: 'zmp-pop-lbl' }, '日期'),
+				dateInp,
+			),
+			_popover.showEndDate
+				? h('div', { className: 'zmp-pop-row' },
+					h('span', { className: 'zmp-pop-lbl' }, '截至'),
+					endDateInp,
+				)
+				: null,
+			h('div', { className: 'zmp-pop-row' },
+				h('span', { className: 'zmp-pop-lbl' }, '时段'),
+				h('div', { className: 'zmp-pop-time-pair' },
+					startInp,
+					h('span', { className: 'zmp-pop-dash' }, '–'),
+					endInp,
+				),
+			),
+			h('div', { className: 'zmp-pop-foot' },
+				toggleMultiBtn,
+				clearBtn,
+			),
+		);
+	}
+
+	function buildDocsPopover(node) {
+		let searchInp = h('input', {
 			type: 'text',
-			className: 'zmp-insp-input',
-			placeholder: '搜索 Zotero 文档或笔记并关联…',
+			className: 'zmp-pop-search',
+			placeholder: '搜索书库文档或笔记…',
 			spellcheck: 'false',
 		});
-		let docResultsEl = h('div', { className: 'zmp-doc-results', hidden: true });
+		let listEl = h('div', { className: 'zmp-pop-doc-list' });
 
-		const runDocSearch = async (q) => {
-			let list = await ZoteroMindPlan.searchDocuments(q, 10);
-			let linkedKeys = new Set((node.docs || []).map(d => d.key));
-			let items = list.filter(item => !linkedKeys.has(item.key));
-			if (!items.length) {
-				docResultsEl.replaceChildren(h('div', { className: 'zmp-doc-results-empty' }, '未找到可关联的文档'));
-				docResultsEl.hidden = false;
+		const runSearch = async (q) => {
+			let results = await ZoteroMindPlan.searchDocuments(q, 14);
+			let curNode = _store?.nodes?.find(n => n.id === node.id) || node;
+			let linkedKeys = new Set((curNode.docs || []).map(d => d.key));
+			if (!results.length) {
+				listEl.replaceChildren(h('div', { className: 'zmp-pop-empty' }, '未找到匹配文档'));
 				return;
 			}
-			let rows = items.map(item => {
-				let row = h('button', { type: 'button', className: 'zmp-doc-result-row' },
-					h('span', { className: 'zmp-doc-fmt' }, item.format || 'DOC'),
-					h('div', { className: 'zmp-doc-result-meta' },
-						h('div', { className: 'zmp-doc-result-title' }, item.title),
-						item.path ? h('div', { className: 'zmp-doc-result-path' }, item.path) : null,
+			let rows = results.map(item => {
+				let linked = linkedKeys.has(item.key);
+				let row = h('button', {
+					type: 'button',
+					className: `zmp-pop-doc-row${linked ? ' is-linked' : ''}`,
+				},
+					h('span', { className: `zmp-micro-fmt is-${(item.format || 'doc').toLowerCase()}` }, item.format || 'DOC'),
+					h('div', { className: 'zmp-pop-doc-meta' },
+						h('div', { className: 'zmp-pop-doc-title' }, item.title),
+						item.path ? h('div', { className: 'zmp-pop-doc-path' }, item.path) : null,
 					),
-					h('span', { className: 'zmp-doc-result-add' }, '+ 关联'),
+					h('span', { className: 'zmp-pop-doc-mark' }, linked ? '已关联' : '+'),
 				);
 				row.addEventListener('click', async () => {
-					await ZoteroMindPlan.attachDoc(node.id, item);
-					docSearchInp.value = '';
-					docResultsEl.hidden = true;
+					if (linked) await ZoteroMindPlan.detachDoc(node.id, item.key);
+					else await ZoteroMindPlan.attachDoc(node.id, item);
+					void runSearch(searchInp.value || '');
 				});
 				return row;
 			});
-			docResultsEl.replaceChildren(...rows);
-			docResultsEl.hidden = false;
+			listEl.replaceChildren(...rows);
 		};
 
-		docSearchInp.addEventListener('focus', () => {
-			void runDocSearch(docSearchInp.value || '');
-		});
-		docSearchInp.addEventListener('input', () => {
-			clearTimeout(_inspectorDocSearchTimer);
-			_inspectorDocSearchTimer = setTimeout(() => {
-				void runDocSearch(docSearchInp.value || '');
-			}, 120);
+		searchInp.addEventListener('input', () => {
+			clearTimeout(_docSearchTimer);
+			_docSearchTimer = setTimeout(() => void runSearch(searchInp.value || ''), 100);
 		});
 
-		let linkedDocsList = h('div', { className: 'zmp-insp-docs-list' });
-		if (node.docs?.length) {
-			for (let d of node.docs) {
-				let openBtn = h('button', {
-					type: 'button',
-					className: 'zmp-insp-doc-open',
-					title: `快速打开：${d.title}`,
-				},
-					h('span', { className: 'zmp-doc-fmt' }, d.format || 'DOC'),
-					h('span', { className: 'zmp-insp-doc-title' }, d.title),
-					h('span', { className: 'zmp-doc-jump' }, '↗'),
-				);
-				openBtn.addEventListener('click', () => void jumpToDoc(d.key));
+		void runSearch('');
+		setTimeout(() => searchInp.focus(), 10);
 
-				let rmBtn = h('button', { type: 'button', className: 'zmp-insp-doc-rm', title: '取消关联' }, '×');
-				rmBtn.addEventListener('click', () => void ZoteroMindPlan.detachDoc(node.id, d.key));
-
-				linkedDocsList.appendChild(h('div', { className: 'zmp-insp-doc-item' }, openBtn, rmBtn));
-			}
-		}
-		else {
-			linkedDocsList.appendChild(h('div', { className: 'zmp-insp-empty-hint' }, '暂未关联文档，点击上方输入框搜索添加'));
-		}
-
-		// Actions footer
-		let addChildBtn = h('button', { type: 'button', className: 'zmp-primary-btn zmp-full-btn' },
-			svgIcon([['path', { d: 'M8 3.2v9.6M3.2 8h9.6' }]]),
-			h('span', null, '裂变子计划 (Tab)')
-		);
-		addChildBtn.addEventListener('click', () => void fissionChild(node.id));
-
-		let addSiblingBtn = h('button', { type: 'button', className: 'zmp-ghost-btn zmp-full-btn' }, '新建同级计划 (Enter)');
-		addSiblingBtn.addEventListener('click', () => void createSibling(node.id));
-
-		let delLabel = descCount > 0 ? `删除计划及 ${descCount} 个子计划` : '删除此计划';
-		let delBtn = h('button', { type: 'button', className: 'zmp-danger-btn zmp-full-btn' }, delLabel);
-		delBtn.addEventListener('click', async () => {
-			if (descCount > 0 && !window.confirm(`确定删除「${node.title}」及其下属 ${descCount} 个子计划吗？`)) {
-				return;
-			}
-			_selectedId = parent?.id || null;
-			await ZoteroMindPlan.deleteNode(node.id, true);
-		});
-
-		let parentJumpBtn = parent
-			? h('button', { type: 'button', className: 'zmp-insp-crumb' }, `父计划：${parent.title}`)
-			: h('span', { className: 'zmp-insp-crumb is-root' }, '根计划');
-		if (parent) {
-			parentJumpBtn.addEventListener('click', () => {
-				_selectedId = parent.id;
-				renderAll();
-				focusNode(parent.id);
-			});
-		}
-
-		let effMeta = STATUS_META[ev.effectiveState] || STATUS_META.todo;
-
-		_inspectorEl.replaceChildren(
-			h('div', { className: 'zmp-insp-head' },
-				h('div', { className: 'zmp-insp-head-left' },
-					parentJumpBtn,
-					h('span', { className: `zmp-insp-state-pill is-${ev.effectiveState}` }, effMeta.label),
-				),
-				closeBtn,
+		return h('div', { className: 'zmp-popover is-docs' },
+			h('div', { className: 'zmp-pop-search-wrap' },
+				svgIcon([['circle', { cx: '7.2', cy: '7.2', r: '4.6' }], ['path', { d: 'M10.8 10.8L14 14' }]]),
+				searchInp,
 			),
-			h('div', { className: 'zmp-insp-scroll' },
-				h('div', { className: 'zmp-insp-sec' },
-					titleInput,
-					noteInput,
-				),
-				h('div', { className: 'zmp-insp-sec' },
-					h('div', { className: 'zmp-insp-label' }, '计划状态'),
-					h('div', { className: 'zmp-status-grid' }, statusPills),
-				),
-				h('div', { className: 'zmp-insp-sec' },
-					h('div', { className: 'zmp-insp-label-row' },
-						h('span', { className: 'zmp-insp-label' }, '日期与时间段'),
-						h('div', { className: 'zmp-preset-row' }, presetNowBtn, presetTodayBtn, presetTomorrowBtn, presetClearBtn),
-					),
-					liveBanner,
-					h('div', { className: 'zmp-time-grid' },
-						h('label', { className: 'zmp-field' },
-							h('span', { className: 'zmp-field-lbl' }, '开始 / 截止日期'),
-							dateInp,
-						),
-						h('label', { className: 'zmp-field' },
-							h('span', { className: 'zmp-field-lbl' }, '跨日结束 (可选)'),
-							endDateInp,
-						),
-						h('label', { className: 'zmp-field' },
-							h('span', { className: 'zmp-field-lbl' }, '开始时间'),
-							startTimeInp,
-						),
-						h('label', { className: 'zmp-field' },
-							h('span', { className: 'zmp-field-lbl' }, '结束 / 截止时间'),
-							endTimeInp,
-						),
-					),
-				),
-				h('div', { className: 'zmp-insp-sec' },
-					h('div', { className: 'zmp-insp-label' }, `关联文档 (${node.docs?.length || 0})`),
-					docSearchInp,
-					docResultsEl,
-					linkedDocsList,
-				),
-				h('div', { className: 'zmp-insp-sec zmp-insp-actions-sec' },
-					addChildBtn,
-					addSiblingBtn,
-					delBtn,
-				),
-			),
+			listEl,
 		);
-
-		if (_inspectorFocusTarget === 'docs') {
-			_inspectorFocusTarget = null;
-			setTimeout(() => docSearchInp.focus(), 20);
-		}
-		else if (_inspectorFocusTarget === 'time') {
-			_inspectorFocusTarget = null;
-			setTimeout(() => dateInp.focus(), 20);
-		}
 	}
 
-	// ---- Pointer Interactions (Pan / Zoom / Drag Node / DblClick) ----
+	function buildMenuPopover(node) {
+		let descCount = ZoteroMindPlan.getDescendantIDs(node.id).size;
+		const statuses = [
+			{ id: 'todo', label: '待办' },
+			{ id: 'in_progress', label: '进行中' },
+			{ id: 'done', label: '已完成' },
+			{ id: 'paused', label: '暂停' },
+		];
+		let statusRow = h('div', { className: 'zmp-pop-status-row' },
+			statuses.map(s => {
+				let btn = h('button', {
+					type: 'button',
+					className: `zmp-pop-st is-${s.id}${node.status === s.id ? ' is-selected' : ''}`,
+				},
+					h('span', { className: 'zmp-pop-st-dot' }),
+					s.label,
+				);
+				btn.addEventListener('click', () => {
+					void ZoteroMindPlan.updateNode(node.id, { status: s.id });
+					closePopover();
+				});
+				return btn;
+			})
+		);
+
+		const makeItem = (label, kbd, onClick, danger = false) => {
+			let btn = h('button', {
+				type: 'button',
+				className: `zmp-pop-menu-item${danger ? ' is-danger' : ''}`,
+			},
+				h('span', null, label),
+				kbd ? h('kbd', { className: 'zmp-pop-kbd' }, kbd) : null,
+			);
+			btn.addEventListener('click', () => {
+				closePopover();
+				onClick();
+			});
+			return btn;
+		};
+
+		return h('div', { className: 'zmp-popover is-menu' },
+			statusRow,
+			h('div', { className: 'zmp-pop-sep' }),
+			makeItem('裂变子计划', 'Tab', () => void fissionChild(node.id)),
+			makeItem('新建同级计划', '↵', () => void createSibling(node.id)),
+			makeItem('编辑标题', 'F2', () => {
+				_editingId = node.id;
+				renderCanvas();
+			}),
+			makeItem('设置日期与时间段', '', () => {
+				let cardRect = _nodeCardMap.get(node.id)?.getBoundingClientRect();
+				if (cardRect) openPopover('time', node.id, cardRect.left, cardRect.bottom + 8);
+			}),
+			makeItem('关联文档', '', () => {
+				let cardRect = _nodeCardMap.get(node.id)?.getBoundingClientRect();
+				if (cardRect) openPopover('docs', node.id, cardRect.left, cardRect.bottom + 8);
+			}),
+			h('div', { className: 'zmp-pop-sep' }),
+			makeItem(descCount > 0 ? `删除及 ${descCount} 个子计划` : '删除计划', '⌫', () => {
+				if (descCount > 0 && !window.confirm(`确定删除「${node.title}」及其下属 ${descCount} 个子计划吗？`)) return;
+				_selectedId = node.parentId || null;
+				void ZoteroMindPlan.deleteNode(node.id, true);
+			}, true),
+		);
+	}
+
+	// ---- Pointer Interactions ----
 
 	function onStageMouseDown(e) {
 		if (!_isOpen || e.button !== 0) return;
-		// Ignore clicks inside inspector, HUD, empty card, or nodes (unless Space panning)
-		if (e.target.closest('.zmp-inspector, .zmp-canvas-hud, .zmp-kbd-hint, .zmp-empty-card')) return;
-		if (!_spaceDown && e.target.closest('.zmp-node')) return;
+		if (e.target.closest('.zmp-popover, .zmp-canvas-hud, .zmp-kbd-hint, .zmp-empty-card')) return;
+		if (!_spaceDown && e.target.closest('.zmp-node-wrap')) return;
 
+		closePopover();
 		cancelCameraAnim();
 		_isPanning = true;
 		_panStartClientX = e.clientX;
@@ -1365,14 +1375,15 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 
 	function onStageDblClick(e) {
 		if (!_isOpen) return;
-		if (e.target.closest('.zmp-node, .zmp-inspector, .zmp-canvas-hud, .zmp-kbd-hint, .zmp-empty-card')) return;
+		if (e.target.closest('.zmp-node-wrap, .zmp-popover, .zmp-canvas-hud, .zmp-kbd-hint, .zmp-empty-card')) return;
+		closePopover();
 		let w = screenToWorld(e.clientX, e.clientY);
 		void (async () => {
 			let node = await ZoteroMindPlan.createNode({
 				parentId: null,
 				title: '新计划',
-				x: w.x - DEFAULT_W / 2,
-				y: w.y - DEFAULT_H / 2,
+				x: w.x - DEFAULT_CARD_W / 2,
+				y: w.y - DEFAULT_CARD_H / 2,
 			});
 			_store = await ZoteroMindPlan.getState();
 			_selectedId = node.id;
@@ -1386,28 +1397,26 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		if (e.target.closest('button, input, textarea, select')) return;
 		e.stopPropagation();
 
+		if (_popover && _popover.nodeId !== node.id) closePopover();
 		cancelCameraAnim();
+
 		let moveSubtree = !e.shiftKey;
 		let subtreeIds = moveSubtree ? [node.id, ...ZoteroMindPlan.getDescendantIDs(node.id)] : [node.id];
 		let origins = new Map();
-		let els = new Map();
+		let wraps = new Map();
 		for (let id of subtreeIds) {
 			let n = _store.nodes.find(x => x.id === id);
 			if (n) origins.set(id, { x: n.x, y: n.y, node: n });
-			let el = _nodeElMap.get(id);
-			if (el) els.set(id, el);
+			let el = _nodeWrapMap.get(id);
+			if (el) wraps.set(id, el);
 		}
 		_dragState = {
 			id: node.id,
 			startClientX: e.clientX,
 			startClientY: e.clientY,
-			lastDx: 0,
-			lastDy: 0,
 			moved: false,
-			moveSubtree,
-			subtreeIds,
 			origins,
-			els,
+			wraps,
 		};
 	}
 
@@ -1417,18 +1426,17 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			let rawDx = e.clientX - _dragState.startClientX;
 			let rawDy = e.clientY - _dragState.startClientY;
 			if (!_dragState.moved && Math.hypot(rawDx, rawDy) < 4) return;
+			if (!_dragState.moved) closePopover();
 			_dragState.moved = true;
 			let wDx = Math.round(rawDx / _zoom);
 			let wDy = Math.round(rawDy / _zoom);
-			_dragState.lastDx = wDx;
-			_dragState.lastDy = wDy;
 
 			for (let [id, orig] of _dragState.origins.entries()) {
 				let nx = orig.x + wDx;
 				let ny = orig.y + wDy;
 				orig.node.x = nx;
 				orig.node.y = ny;
-				let el = _dragState.els.get(id);
+				let el = _dragState.wraps.get(id);
 				if (el) {
 					el.style.left = `${nx}px`;
 					el.style.top = `${ny}px`;
@@ -1455,16 +1463,16 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		if (_dragState) {
 			let st = _dragState;
 			_dragState = null;
-			for (let el of st.els.values()) el.classList.remove('is-dragging');
+			for (let el of st.wraps.values()) el.classList.remove('is-dragging');
 			if (st.moved) {
-				// Restore origins briefly? No, node.x/y already mutated on live _store objects — persist cleanly!
-				void ZoteroMindPlan.updateNode(st.id, { x: st.origins.get(st.id).node.x, y: st.origins.get(st.id).node.y }, { silent: true });
-			}
-			else {
-				if (_selectedId !== st.id) {
-					_selectedId = st.id;
-					renderAll();
+				let rootNode = st.origins.get(st.id)?.node;
+				if (rootNode) {
+					void ZoteroMindPlan.updateNode(st.id, { x: rootNode.x, y: rootNode.y }, { silent: true });
 				}
+			}
+			else if (_selectedId !== st.id) {
+				_selectedId = st.id;
+				renderAll();
 			}
 			return;
 		}
@@ -1483,16 +1491,14 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 
 	function onStageWheel(e) {
 		if (!_isOpen) return;
-		// Allow native scrolling inside inspector
-		if (e.target.closest('.zmp-inspector')) return;
+		if (e.target.closest('.zmp-popover')) return;
 		e.preventDefault();
 		let speed = e.ctrlKey ? 0.01 : 0.0024;
 		let delta = Math.max(-160, Math.min(160, e.deltaY));
-		let factor = Math.exp(-delta * speed);
-		zoomBy(factor, e.clientX, e.clientY);
+		zoomBy(Math.exp(-delta * speed), e.clientX, e.clientY);
 	}
 
-	// ---- Keyboard Shortcuts (incl. Command+W close) ----
+	// ---- Keyboard Shortcuts ----
 
 	function onKeyDown(e) {
 		if (!_isOpen) return;
@@ -1500,7 +1506,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 
 		let mod = Zotero.isMac ? e.metaKey : e.ctrlKey;
 
-		// Command+W ALWAYS closes "我的计划" board cleanly (even when focused in an input)
+		// Command+W ALWAYS closes "我的计划"
 		if (mod && !e.altKey && !e.shiftKey && e.code === 'KeyW') {
 			e.preventDefault();
 			e.stopPropagation();
@@ -1511,6 +1517,23 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		let target = e.target;
 		let tag = target?.localName?.toLowerCase?.() || '';
 		let inEditable = tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable;
+
+		if (e.key === 'Escape') {
+			if (_editingId) return;
+			e.preventDefault();
+			e.stopPropagation();
+			if (_popover) {
+				closePopover();
+			}
+			else if (_selectedId) {
+				_selectedId = null;
+				renderAll();
+			}
+			else {
+				close();
+			}
+			return;
+		}
 
 		if (e.code === 'Space' && !inEditable && !_editingId) {
 			if (!_selectedId) {
@@ -1526,23 +1549,8 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			return;
 		}
 
-		if (e.key === 'Escape') {
-			if (_editingId) return; // handled by inline input
-			e.preventDefault();
-			e.stopPropagation();
-			if (_selectedId) {
-				_selectedId = null;
-				renderAll();
-			}
-			else {
-				close();
-			}
-			return;
-		}
-
 		if (inEditable) return;
 
-		// Zoom shortcuts: Cmd/Ctrl + = / - / 0
 		if (mod && (e.code === 'Equal' || e.code === 'NumpadAdd')) {
 			e.preventDefault();
 			e.stopPropagation();
@@ -1562,7 +1570,6 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			return;
 		}
 
-		// Mind-map fission shortcuts when a node is selected
 		if (_selectedId) {
 			if (e.key === 'Tab') {
 				e.preventDefault();
@@ -1579,6 +1586,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			if (e.key === 'F2') {
 				e.preventDefault();
 				e.stopPropagation();
+				closePopover();
 				_editingId = _selectedId;
 				renderCanvas();
 				return;
@@ -1589,11 +1597,9 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				let node = _store?.nodes?.find(n => n.id === _selectedId);
 				if (node) {
 					let desc = ZoteroMindPlan.getDescendantIDs(node.id).size;
-					if (desc > 0 && !window.confirm(`确定删除「${node.title}」及其下属 ${desc} 个子计划吗？`)) {
-						return;
-					}
-					let nextSel = node.parentId || null;
-					_selectedId = nextSel;
+					if (desc > 0 && !window.confirm(`确定删除「${node.title}」及其下属 ${desc} 个子计划吗？`)) return;
+					closePopover();
+					_selectedId = node.parentId || null;
 					void ZoteroMindPlan.deleteNode(node.id, true);
 				}
 			}
@@ -1610,7 +1616,6 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 	// ---- Lifecycle ----
 
 	async function open() {
-		// Close Knowledge Graph if it happens to be open so overlays don't stack
 		if (window.ZoteroMindGraphView?.isOpen) {
 			try { window.ZoteroMindGraphView.close(); } catch (_) {}
 		}
@@ -1626,20 +1631,15 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		}
 		renderAll();
 
-		// If first open with nodes and default origin, auto-fit gently
 		if (_store.nodes.length && _camX === 0 && _camY === 0 && _zoom === 1) {
 			requestAnimationFrame(() => fitToAll(false));
 		}
 
-		// Live 15-second ticker for active time-range countdown, progress bar & overdue auto-detection
 		if (_tickTimer) clearInterval(_tickTimer);
 		_tickTimer = setInterval(() => {
-			if (_isOpen && !_dragState && !_editingId) {
+			if (_isOpen && !_dragState && !_editingId && !_popover) {
 				renderTopbarMeta();
 				renderCanvas();
-				if (_selectedId && !_inspectorEl?.contains(document.activeElement)) {
-					renderInspector();
-				}
 			}
 		}, 15000);
 	}
@@ -1650,6 +1650,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		_editingId = null;
 		_dragState = null;
 		_isPanning = false;
+		closePopover();
 		cancelCameraAnim();
 		if (_tickTimer) {
 			clearInterval(_tickTimer);
