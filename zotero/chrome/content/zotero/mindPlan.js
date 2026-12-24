@@ -1,4 +1,4 @@
-/* global Zotero, ZoteroPane, ZoteroMindGraph, IOUtils, PathUtils */
+/* global Zotero, ZoteroPane, ZoteroMindGraph, Services, IOUtils, PathUtils */
 'use strict';
 
 /**
@@ -35,13 +35,163 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 	let _loadPromise = null;
 	let _saveTimer = null;
 	let _persistChain = Promise.resolve();
+	let _writeQueue = Promise.resolve();
+	let _opIdCache = new Map(); // opId -> { ts, result }
 	let _initialized = false;
 	let _undoStack = [];
 	let _redoStack = [];
 	let _lastAutoArchive = null;
 	let _archiveCheckTimer = null;
 	const MAX_HISTORY = 50;
+	const MAX_OP_CACHE = 200;
+	const OP_CACHE_TTL_MS = 10 * 60 * 1000;
 	const DEFAULT_AUTO_ARCHIVE_DAYS = 3;
+	const LOCK_STALE_MS = 15000;
+	const LOCK_TIMEOUT_MS = 5000;
+	const MAX_OP_LOG_BYTES = 2 * 1024 * 1024;
+
+	function makeConflictError(node, expectedRev) {
+		let err = new Error(`Plan node rev mismatch: expected ${expectedRev}, current ${node.rev || 1}`);
+		err.code = 'CONFLICT';
+		err.status = 409;
+		err.expectedRev = Number(expectedRev);
+		err.currentRev = Number(node.rev || 1);
+		err.currentNode = JSON.parse(JSON.stringify(node));
+		return err;
+	}
+
+	function withWriteLock(fn) {
+		let run = _writeQueue.then(() => fn());
+		_writeQueue = run.catch(() => {});
+		return run;
+	}
+
+	function uniqueTmpPath(filePath) {
+		let rand = Math.random().toString(36).slice(2, 8);
+		return `${filePath}.zotero.${Date.now().toString(36)}.${rand}.tmp`;
+	}
+
+	function getCachedOpResult(opId) {
+		if (!opId) return null;
+		let key = String(opId).trim();
+		if (!key) return null;
+		let entry = _opIdCache.get(key);
+		if (!entry) return null;
+		if (Date.now() - entry.ts > OP_CACHE_TTL_MS) {
+			_opIdCache.delete(key);
+			return null;
+		}
+		return entry.result;
+	}
+
+	function setCachedOpResult(opId, result) {
+		if (!opId) return;
+		let key = String(opId).trim();
+		if (!key) return;
+		_opIdCache.set(key, { ts: Date.now(), result });
+		if (_opIdCache.size > MAX_OP_CACHE) {
+			let oldestKey = _opIdCache.keys().next().value;
+			if (oldestKey !== undefined) _opIdCache.delete(oldestKey);
+		}
+	}
+
+	async function sleepMs(ms) {
+		return new Promise(resolve => setTimeout(resolve, ms));
+	}
+
+	function getLockDir() {
+		return PathUtils.join(getPlanDir(), '.lock');
+	}
+
+	function getOpLogPath() {
+		return PathUtils.join(getPlanDir(), 'ops.jsonl');
+	}
+
+	async function withDiskLock(fn) {
+		let planDir = getPlanDir();
+		await IOUtils.makeDirectory(planDir, { ignoreExisting: true, createAncestors: true });
+		let lockDir = getLockDir();
+		let ownerPath = PathUtils.join(lockDir, 'owner.json');
+		let deadline = Date.now() + LOCK_TIMEOUT_MS;
+		let acquired = false;
+
+		while (Date.now() < deadline) {
+			try {
+				await IOUtils.makeDirectory(lockDir, { ignoreExisting: false, createAncestors: false });
+				acquired = true;
+				try {
+					let pid = 0;
+					try { pid = Services?.appinfo?.processID || 0; } catch (_) {}
+					await IOUtils.writeUTF8(ownerPath, JSON.stringify({
+						pid,
+						actor: 'zotero',
+						createdAt: Date.now(),
+					}));
+				}
+				catch (_) {}
+				break;
+			}
+			catch (_) {
+				// Check if lock is stale (> 15s)
+				try {
+					let stale = false;
+					if (await IOUtils.exists(ownerPath)) {
+						let info = JSON.parse(await IOUtils.readUTF8(ownerPath));
+						if (info?.createdAt && (Date.now() - Number(info.createdAt)) > LOCK_STALE_MS) {
+							stale = true;
+						}
+					}
+					else if (await IOUtils.exists(lockDir)) {
+						let stat = await IOUtils.stat(lockDir);
+						if (stat?.lastModified && (Date.now() - Number(stat.lastModified)) > LOCK_STALE_MS) {
+							stale = true;
+						}
+					}
+					if (stale) {
+						await IOUtils.remove(lockDir, { recursive: true, ignoreAbsent: true });
+						continue;
+					}
+				}
+				catch (_) {}
+				await sleepMs(25 + Math.floor(Math.random() * 35));
+			}
+		}
+
+		try {
+			return await fn();
+		}
+		finally {
+			if (acquired) {
+				try {
+					await IOUtils.remove(lockDir, { recursive: true, ignoreAbsent: true });
+				}
+				catch (_) {}
+			}
+		}
+	}
+
+	async function appendOpLog(entry) {
+		try {
+			let logPath = getOpLogPath();
+			let line = JSON.stringify({
+				ts: new Date().toISOString(),
+				...entry,
+			}) + '\n';
+			let exists = await IOUtils.exists(logPath);
+			if (exists) {
+				let stat = await IOUtils.stat(logPath);
+				if (stat?.size > MAX_OP_LOG_BYTES) {
+					let old = await IOUtils.readUTF8(logPath);
+					let lines = old.split('\n');
+					let trimmed = lines.slice(Math.max(0, lines.length - 1000)).join('\n');
+					await IOUtils.writeUTF8(logPath, trimmed + line);
+					return;
+				}
+			}
+			await IOUtils.writeUTF8(logPath, line, { mode: 'appendOrCreate' });
+		}
+		catch (_) {}
+	}
 
 	function cloneNodes(nodes) {
 		return JSON.parse(JSON.stringify(nodes || []));
@@ -118,6 +268,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 	function emptyStore() {
 		return {
 			version: SCHEMA_VERSION,
+			rev: 1,
 			updatedAt: new Date().toISOString(),
 			viewport: { x: 0, y: 0, zoom: 1 },
 			settings: normalizeSettings(null),
@@ -176,6 +327,8 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			schedule: normalizeSchedule(n.schedule),
 			docs: normalizeDocs(n.docs),
 			order: Number.isFinite(Number(n.order)) ? Number(n.order) : idx,
+			rev: Number.isFinite(Number(n.rev)) && Number(n.rev) >= 1 ? Math.round(Number(n.rev)) : 1,
+			updatedBy: String(n.updatedBy || 'ui'),
 			createdAt: n.createdAt || nowIso,
 			updatedAt: n.updatedAt || n.createdAt || nowIso,
 			completedAt: status === 'done' ? (n.completedAt || nowIso) : null,
@@ -198,6 +351,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		let zoom = Number(vp.zoom);
 		return {
 			version: SCHEMA_VERSION,
+			rev: Number.isFinite(Number(parsed.rev)) && Number(parsed.rev) >= 1 ? Math.round(Number(parsed.rev)) : 1,
 			updatedAt: parsed.updatedAt || new Date().toISOString(),
 			viewport: {
 				x: Number.isFinite(Number(vp.x)) ? Number(vp.x) : 0,
@@ -282,18 +436,27 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		_store.updatedAt = new Date().toISOString();
 		let snapshot = JSON.stringify(_store, null, 2);
 		_persistChain = _persistChain.then(async () => {
-			try {
-				let dir = getPlanDir();
-				await IOUtils.makeDirectory(dir, { ignoreExisting: true, createAncestors: true });
-				let filePath = getPlanPath();
-				let tmpPath = `${filePath}.tmp`;
-				await IOUtils.writeUTF8(tmpPath, snapshot);
-				await IOUtils.move(tmpPath, filePath);
-				if (emit) emitUpdated('persist');
-			}
-			catch (e) {
-				Zotero.logError(e);
-			}
+			await withDiskLock(async () => {
+				let tmpPath = null;
+				try {
+					let dir = getPlanDir();
+					await IOUtils.makeDirectory(dir, { ignoreExisting: true, createAncestors: true });
+					let filePath = getPlanPath();
+					tmpPath = uniqueTmpPath(filePath);
+					await IOUtils.writeUTF8(tmpPath, snapshot);
+					await IOUtils.move(tmpPath, filePath);
+					tmpPath = null;
+					if (emit) emitUpdated('persist');
+				}
+				catch (e) {
+					Zotero.logError(e);
+				}
+				finally {
+					if (tmpPath) {
+						try { await IOUtils.remove(tmpPath, { ignoreAbsent: true }); } catch (_) {}
+					}
+				}
+			});
 		});
 		return _persistChain;
 	}
@@ -652,9 +815,34 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		return avoidCollisions(minRootX, maxBottom + LAYOUT_TREE_GAP, 220, 82, measuredSizes);
 	}
 
-	// ---- Mutations ----
+	// ---- Mutations (Serialized via withWriteLock) ----
 
-	async function createNode({
+	function bumpStoreAndNodeRev(node, actor = 'ui') {
+		if (_store) _store.rev = (Number(_store.rev) || 1) + 1;
+		if (node) {
+			node.rev = (Number(node.rev) || 1) + 1;
+			node.updatedBy = String(actor || 'ui');
+			node.updatedAt = new Date().toISOString();
+		}
+	}
+
+	function resolveNodeInStore(store, ref) {
+		let q = String(ref || '').trim();
+		if (!q) return null;
+		let exact = store.nodes.find(n => n.id === q);
+		if (exact) return exact;
+		let ql = q.toLowerCase();
+		let byPrefix = store.nodes.filter(n => n.id.toLowerCase().startsWith(ql));
+		if (byPrefix.length === 1) return byPrefix[0];
+		let byTitleExact = store.nodes.filter(n => (n.title || '').toLowerCase() === ql);
+		if (byTitleExact.length === 1) return byTitleExact[0];
+		let byTitleSub = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql));
+		if (byTitleSub.length === 1) return byTitleSub[0];
+		if (byTitleSub.length > 1) throw new Error(`Ambiguous plan reference "${q}" (${byTitleSub.length} matches).`);
+		return null;
+	}
+
+	function createNodeUnlocked(store, {
 		parentId = null,
 		kind = 'plan',
 		title = '',
@@ -667,9 +855,13 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		schedule = null,
 		docs = [],
 		measuredSizes = null,
+		origin = 'ui',
+		actor = 'ui',
+		skipUndo = false,
+		skipPersist = false,
+		silent = false,
 	} = {}) {
-		let store = _store || await ensureLoaded();
-		recordUndoSnapshot();
+		if (origin === 'ui' && !skipUndo) recordUndoSnapshot();
 		let pId = parentId && store.nodes.some(n => n.id === parentId) ? parentId : null;
 		let siblings = getChildren(pId);
 		let nextOrder = siblings.length ? Math.max(...siblings.map(s => s.order)) + 1 : 0;
@@ -704,20 +896,64 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			schedule: normalizeSchedule(schedule),
 			docs: normalizeDocs(docs),
 			order: nextOrder,
+			rev: 1,
+			updatedBy: String(actor || (origin === 'ui' ? 'ui' : 'cli')),
 			createdAt: nowIso,
 			updatedAt: nowIso,
 			completedAt: cleanStatus === 'done' ? nowIso : null,
 		};
 		store.nodes.push(node);
-		schedulePersist();
-		emitUpdated('create');
+		store.rev = (Number(store.rev) || 1) + 1;
+		if (!skipPersist) {
+			schedulePersist();
+		}
+		if (!silent) emitUpdated('create');
 		return node;
 	}
 
-	function updateNodeSync(id, patch = {}, { silent = false, immediatePersist = false } = {}) {
+	async function createNode(opts = {}) {
+		let opId = opts?.opId ? String(opts.opId).trim() : '';
+		return withWriteLock(async () => {
+			if (opId) {
+				let cached = getCachedOpResult(`create:${opId}`);
+				if (cached) return cached;
+			}
+			let store = _store || await ensureLoaded();
+			let origin = opts.origin || 'ui';
+			let actor = opts.actor || (origin === 'ui' ? 'ui' : 'cli');
+			let node = createNodeUnlocked(store, {
+				...opts,
+				origin,
+				actor,
+				skipPersist: origin !== 'ui',
+			});
+			if (origin !== 'ui') {
+				await persistNow(false);
+				void appendOpLog({ actor, origin, op: 'create', nodeId: node.id, rev: node.rev, title: node.title });
+			}
+			if (opId) setCachedOpResult(`create:${opId}`, node);
+			return node;
+		});
+	}
+
+	function updateNodeSync(id, patch = {}, {
+		silent = false,
+		immediatePersist = false,
+		origin = 'ui',
+		actor = null,
+		ifRev = undefined,
+		skipPersist = false,
+	} = {}) {
 		if (!_store) return null;
 		let node = _store.nodes.find(n => n.id === id);
 		if (!node) return null;
+
+		let expectedRev = ifRev !== undefined && ifRev !== null ? ifRev : patch.ifRev;
+		if (expectedRev !== undefined && expectedRev !== null && expectedRev !== '') {
+			if (Number(node.rev || 1) !== Number(expectedRev)) {
+				throw makeConflictError(node, expectedRev);
+			}
+		}
 
 		if (patch.title !== undefined) {
 			node.title = String(patch.title).trim() || '未命名计划';
@@ -727,6 +963,10 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		}
 		if (patch.note !== undefined) {
 			node.note = String(patch.note);
+		}
+		if (patch.appendNote !== undefined && patch.appendNote !== null && String(patch.appendNote).trim()) {
+			let extra = String(patch.appendNote).trim();
+			node.note = node.note ? `${node.note}\n${extra}` : extra;
 		}
 		if (patch.deliverable !== undefined) {
 			node.deliverable = String(patch.deliverable || '').trim();
@@ -757,8 +997,39 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		if (patch.schedule !== undefined) {
 			node.schedule = normalizeSchedule(patch.schedule);
 		}
+		else if (patch.schedulePatch && typeof patch.schedulePatch === 'object') {
+			let cur = node.schedule || { date: '', endDate: '', startTime: '', endTime: '' };
+			let merged = { ...cur };
+			for (let k of ['date', 'endDate', 'startTime', 'endTime']) {
+				if (patch.schedulePatch[k] !== undefined) {
+					merged[k] = patch.schedulePatch[k] === null ? '' : String(patch.schedulePatch[k]);
+				}
+			}
+			if (!merged.date && (merged.startTime || merged.endTime)) {
+				merged.date = formatLocalDate(new Date());
+			}
+			node.schedule = normalizeSchedule(merged);
+		}
 		if (patch.docs !== undefined) {
 			node.docs = normalizeDocs(patch.docs);
+		}
+		if (Array.isArray(patch.addDocs) && patch.addDocs.length) {
+			for (let d of patch.addDocs) {
+				if (!d?.key) continue;
+				let k = String(d.key).trim();
+				if (k && !node.docs.some(x => x.key === k)) {
+					node.docs.push({
+						key: k,
+						title: String(d.title || k),
+						format: String(d.format || 'DOC'),
+						path: String(d.path || ''),
+					});
+				}
+			}
+		}
+		if (Array.isArray(patch.removeDocs) && patch.removeDocs.length) {
+			let rmSet = new Set(patch.removeDocs.map(k => String(k || '').trim()).filter(Boolean));
+			if (rmSet.size) node.docs = node.docs.filter(d => !rmSet.has(d.key));
 		}
 		if (patch.parentId !== undefined) {
 			let nextParent = patch.parentId ? String(patch.parentId) : null;
@@ -770,32 +1041,82 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			}
 		}
 
-		node.updatedAt = new Date().toISOString();
-		if (immediatePersist) void persistNow(false);
-		else schedulePersist();
+		let effActor = actor || (origin === 'ui' ? 'ui' : 'cli');
+		bumpStoreAndNodeRev(node, effActor);
+		if (!skipPersist) {
+			if (immediatePersist) void persistNow(false);
+			else schedulePersist();
+		}
 		if (!silent) emitUpdated('update');
 		return node;
 	}
 
 	async function updateNode(id, patch = {}, opts = {}) {
-		if (!_store) await ensureLoaded();
-		return updateNodeSync(id, patch, opts);
+		return withWriteLock(async () => {
+			if (!_store) await ensureLoaded();
+			let origin = opts.origin || 'ui';
+			let actor = opts.actor || (origin === 'ui' ? 'ui' : 'cli');
+			let updated = updateNodeSync(id, patch, {
+				...opts,
+				origin,
+				actor,
+				skipPersist: origin !== 'ui',
+			});
+			if (updated && origin !== 'ui') {
+				await persistNow(false);
+				void appendOpLog({
+					actor,
+					origin,
+					op: 'update',
+					nodeId: updated.id,
+					rev: updated.rev,
+					fields: Object.keys(patch || {}).filter(k => k !== 'ifRev'),
+				});
+			}
+			return updated;
+		});
 	}
 
-	async function toggleDone(id) {
-		let store = await ensureLoaded();
-		let node = store.nodes.find(n => n.id === id);
-		if (!node) return null;
-		let nextStatus = node.status === 'done'
-			? (VALID_STATUSES.has(node.prevStatus) && node.prevStatus !== 'done' ? node.prevStatus : 'todo')
-			: 'done';
-		return updateNode(id, { status: nextStatus });
+	async function toggleDone(id, opts = {}) {
+		return withWriteLock(async () => {
+			let store = await ensureLoaded();
+			let node = store.nodes.find(n => n.id === id);
+			if (!node) return null;
+			let origin = opts.origin || 'ui';
+			let actor = opts.actor || (origin === 'ui' ? 'ui' : 'cli');
+			let nextStatus = node.status === 'done'
+				? (VALID_STATUSES.has(node.prevStatus) && node.prevStatus !== 'done' ? node.prevStatus : 'todo')
+				: 'done';
+			let updated = updateNodeSync(id, { status: nextStatus }, {
+				...opts,
+				origin,
+				actor,
+				skipPersist: origin !== 'ui',
+			});
+			if (updated && origin !== 'ui') {
+				await persistNow(false);
+				void appendOpLog({ actor, origin, op: 'toggle', nodeId: updated.id, rev: updated.rev, status: updated.status });
+			}
+			return updated;
+		});
 	}
 
-	async function reparentNode(id, newParentId = null, { autoPosition = true, shiftSubtree = true, measuredSizes = null } = {}) {
-		let store = _store || await ensureLoaded();
+	function reparentNodeUnlocked(store, id, newParentId = null, {
+		autoPosition = true,
+		shiftSubtree = true,
+		measuredSizes = null,
+		origin = 'ui',
+		actor = 'ui',
+		ifRev = undefined,
+		skipUndo = false,
+		skipPersist = false,
+		silent = false,
+	} = {}) {
 		let node = store.nodes.find(n => n.id === id);
 		if (!node) return null;
+		if (ifRev !== undefined && ifRev !== null && ifRev !== '' && Number(node.rev || 1) !== Number(ifRev)) {
+			throw makeConflictError(node, ifRev);
+		}
 
 		let nextParentId = newParentId ? String(newParentId) : null;
 		if (nextParentId === node.id) return null;
@@ -810,7 +1131,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 
 		let prevParentId = node.parentId || null;
 		if (prevParentId === nextParentId) return node;
-		recordUndoSnapshot();
+		if (origin === 'ui' && !skipUndo) recordUndoSnapshot();
 
 		let existingSiblings = getChildren(nextParentId).filter(s => s.id !== node.id);
 		node.parentId = nextParentId;
@@ -851,10 +1172,29 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			}
 		}
 
-		node.updatedAt = new Date().toISOString();
-		void persistNow(false);
-		emitUpdated('reparent');
+		bumpStoreAndNodeRev(node, actor || (origin === 'ui' ? 'ui' : 'cli'));
+		if (!skipPersist) void persistNow(false);
+		if (!silent) emitUpdated('reparent');
 		return node;
+	}
+
+	async function reparentNode(id, newParentId = null, opts = {}) {
+		return withWriteLock(async () => {
+			let store = _store || await ensureLoaded();
+			let origin = opts.origin || 'ui';
+			let actor = opts.actor || (origin === 'ui' ? 'ui' : 'cli');
+			let moved = reparentNodeUnlocked(store, id, newParentId, {
+				...opts,
+				origin,
+				actor,
+				skipPersist: origin !== 'ui',
+			});
+			if (moved && origin !== 'ui') {
+				await persistNow(false);
+				void appendOpLog({ actor, origin, op: 'move', nodeId: moved.id, rev: moved.rev, parentId: moved.parentId });
+			}
+			return moved;
+		});
 	}
 
 	async function moveNodeDelta(id, dx, dy, moveSubtree = true) {
@@ -878,45 +1218,73 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		schedulePersist(320);
 	}
 
-	async function attachDoc(nodeId, docInfo) {
-		let store = await ensureLoaded();
-		let node = store.nodes.find(n => n.id === nodeId);
-		if (!node || !docInfo?.key) return null;
-		let key = String(docInfo.key).trim();
-		if (!key) return null;
-		if (!node.docs.some(d => d.key === key)) {
-			node.docs.push({
-				key,
-				title: String(docInfo.title || key),
-				format: String(docInfo.format || 'DOC'),
-				path: String(docInfo.path || ''),
-			});
-			node.updatedAt = new Date().toISOString();
-			schedulePersist();
-			emitUpdated('attach-doc');
-		}
-		return node;
+	async function attachDoc(nodeId, docInfo, opts = {}) {
+		return withWriteLock(async () => {
+			let store = await ensureLoaded();
+			let node = store.nodes.find(n => n.id === nodeId);
+			if (!node || !docInfo?.key) return null;
+			let origin = opts.origin || 'ui';
+			let actor = opts.actor || (origin === 'ui' ? 'ui' : 'cli');
+			let key = String(docInfo.key).trim();
+			if (!key) return null;
+			if (!node.docs.some(d => d.key === key)) {
+				node.docs.push({
+					key,
+					title: String(docInfo.title || key),
+					format: String(docInfo.format || 'DOC'),
+					path: String(docInfo.path || ''),
+				});
+				bumpStoreAndNodeRev(node, actor);
+				if (origin !== 'ui') {
+					await persistNow(false);
+					void appendOpLog({ actor, origin, op: 'doc.add', nodeId: node.id, rev: node.rev, docKey: key });
+				}
+				else {
+					schedulePersist();
+				}
+				emitUpdated('attach-doc');
+			}
+			return node;
+		});
 	}
 
-	async function detachDoc(nodeId, docKey) {
-		let store = await ensureLoaded();
-		let node = store.nodes.find(n => n.id === nodeId);
-		if (!node) return null;
-		let prevLen = node.docs.length;
-		node.docs = node.docs.filter(d => d.key !== docKey);
-		if (node.docs.length !== prevLen) {
-			node.updatedAt = new Date().toISOString();
-			schedulePersist();
-			emitUpdated('detach-doc');
-		}
-		return node;
+	async function detachDoc(nodeId, docKey, opts = {}) {
+		return withWriteLock(async () => {
+			let store = await ensureLoaded();
+			let node = store.nodes.find(n => n.id === nodeId);
+			if (!node) return null;
+			let origin = opts.origin || 'ui';
+			let actor = opts.actor || (origin === 'ui' ? 'ui' : 'cli');
+			let prevLen = node.docs.length;
+			node.docs = node.docs.filter(d => d.key !== docKey);
+			if (node.docs.length !== prevLen) {
+				bumpStoreAndNodeRev(node, actor);
+				if (origin !== 'ui') {
+					await persistNow(false);
+					void appendOpLog({ actor, origin, op: 'doc.remove', nodeId: node.id, rev: node.rev, docKey });
+				}
+				else {
+					schedulePersist();
+				}
+				emitUpdated('detach-doc');
+			}
+			return node;
+		});
 	}
 
-	async function deleteNode(id, deleteSubtree = true) {
-		let store = await ensureLoaded();
+	function deleteNodeUnlocked(store, id, deleteSubtree = true, {
+		origin = 'ui',
+		ifRev = undefined,
+		skipUndo = false,
+		skipPersist = false,
+		silent = false,
+	} = {}) {
 		let target = store.nodes.find(n => n.id === id);
 		if (!target) return [];
-		recordUndoSnapshot();
+		if (ifRev !== undefined && ifRev !== null && ifRev !== '' && Number(target.rev || 1) !== Number(ifRev)) {
+			throw makeConflictError(target, ifRev);
+		}
+		if (origin === 'ui' && !skipUndo) recordUndoSnapshot();
 		let removeIDs = new Set([id]);
 		if (deleteSubtree) {
 			for (let cid of getDescendantIDs(id)) removeIDs.add(cid);
@@ -927,15 +1295,33 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			}
 		}
 		store.nodes = store.nodes.filter(n => !removeIDs.has(n.id));
-		schedulePersist();
-		emitUpdated('delete');
+		store.rev = (Number(store.rev) || 1) + 1;
+		if (!skipPersist) schedulePersist();
+		if (!silent) emitUpdated('delete');
 		return [...removeIDs];
 	}
 
-	async function autoLayout(measuredSizes = null) {
-		let store = await ensureLoaded();
+	async function deleteNode(id, deleteSubtree = true, opts = {}) {
+		return withWriteLock(async () => {
+			let store = await ensureLoaded();
+			let origin = opts.origin || 'ui';
+			let actor = opts.actor || (origin === 'ui' ? 'ui' : 'cli');
+			let ids = deleteNodeUnlocked(store, id, deleteSubtree, {
+				...opts,
+				origin,
+				skipPersist: origin !== 'ui',
+			});
+			if (ids.length && origin !== 'ui') {
+				await persistNow(false);
+				void appendOpLog({ actor, origin, op: 'delete', nodeId: id, deletedIds: ids });
+			}
+			return ids;
+		});
+	}
+
+	function autoLayoutUnlocked(store, measuredSizes = null, { origin = 'ui', skipUndo = false, skipPersist = false, silent = false } = {}) {
 		if (!store.nodes.length) return;
-		recordUndoSnapshot();
+		if (origin === 'ui' && !skipUndo) recordUndoSnapshot();
 
 		let childrenMap = new Map();
 		for (let n of store.nodes) {
@@ -1024,8 +1410,227 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			cursorY += rh + LAYOUT_TREE_GAP;
 		}
 
-		schedulePersist(150);
-		emitUpdated('layout');
+		store.rev = (Number(store.rev) || 1) + 1;
+		if (!skipPersist) schedulePersist(150);
+		if (!silent) emitUpdated('layout');
+	}
+
+	async function autoLayout(measuredSizes = null, opts = {}) {
+		return withWriteLock(async () => {
+			let store = await ensureLoaded();
+			let origin = opts.origin || 'ui';
+			let actor = opts.actor || (origin === 'ui' ? 'ui' : 'cli');
+			autoLayoutUnlocked(store, measuredSizes, {
+				...opts,
+				origin,
+				skipPersist: origin !== 'ui',
+			});
+			if (origin !== 'ui') {
+				await persistNow(false);
+				void appendOpLog({ actor, origin, op: 'layout', count: store.nodes.length });
+			}
+		});
+	}
+
+	async function applyBatch({
+		ops = [],
+		opId = '',
+		actor = 'cli',
+		origin = 'api',
+		measuredSizes = null,
+		resolveDocs = null,
+	} = {}) {
+		if (!Array.isArray(ops) || !ops.length) {
+			throw new Error('batch ops must be a non-empty array.');
+		}
+		let cleanOpId = opId ? String(opId).trim() : '';
+		return withWriteLock(async () => {
+			if (cleanOpId) {
+				let cached = getCachedOpResult(`batch:${cleanOpId}`);
+				if (cached) return { ...cached, replayed: true };
+			}
+			let store = await ensureLoaded();
+			let prevNodesSnap = cloneNodes(store.nodes);
+			let prevRev = store.rev;
+			let aliases = {};
+			let results = [];
+
+			const resolveRef = (raw) => {
+				if (!raw) return null;
+				let s = String(raw).trim();
+				if (aliases[s]) return aliases[s];
+				let found = resolveNodeInStore(store, s);
+				return found ? found.id : null;
+			};
+
+			try {
+				for (let i = 0; i < ops.length; i++) {
+					let step = ops[i];
+					if (!step || typeof step !== 'object') {
+						throw new Error(`Invalid batch step at index ${i}`);
+					}
+					let op = String(step.op || '').trim().toLowerCase();
+					if (op === 'create' || op === 'add') {
+						let title = String(step.title || '').trim();
+						if (!title) throw new Error(`Batch step ${i} (create): title is required.`);
+						let parentId = null;
+						if (step.parent) {
+							parentId = resolveRef(step.parent);
+							if (!parentId) throw new Error(`Batch step ${i} (create): parent not found "${step.parent}"`);
+						}
+						let docs = Array.isArray(step.docs) ? step.docs : [];
+						if (docs.length && typeof resolveDocs === 'function') {
+							docs = await resolveDocs(docs);
+						}
+						let sched = step.schedule || null;
+						if (!sched && (step.date || step.endDate || step.startTime || step.endTime)) {
+							sched = {
+								date: step.date || '',
+								endDate: step.endDate || '',
+								startTime: step.startTime || '',
+								endTime: step.endTime || '',
+							};
+						}
+						let node = createNodeUnlocked(store, {
+							parentId,
+							kind: step.kind || 'plan',
+							title,
+							note: step.note || '',
+							deliverable: step.deliverable || '',
+							criteria: step.criteria || '',
+							status: step.status || 'todo',
+							schedule: sched,
+							docs,
+							x: step.x !== undefined ? step.x : null,
+							y: step.y !== undefined ? step.y : null,
+							measuredSizes,
+							origin,
+							actor,
+							skipUndo: true,
+							skipPersist: true,
+							silent: true,
+						});
+						if (step.as) aliases[String(step.as).trim()] = node.id;
+						results.push({ index: i, op: 'create', id: node.id, rev: node.rev, title: node.title });
+					}
+					else if (op === 'update' || op === 'done' || op === 'undone' || op === 'toggle' || op === 'status') {
+						let targetId = resolveRef(step.id || step.ref);
+						if (!targetId) throw new Error(`Batch step ${i} (${op}): plan node not found "${step.id || step.ref}"`);
+						let patch = { ...(step.patch || {}) };
+						for (let k of ['title', 'kind', 'note', 'appendNote', 'deliverable', 'criteria', 'status', 'schedule', 'schedulePatch', 'collapsed', 'x', 'y']) {
+							if (step[k] !== undefined) patch[k] = step[k];
+						}
+						if (op === 'done') patch.status = 'done';
+						else if (op === 'undone') patch.status = 'todo';
+						else if (op === 'toggle') {
+							let cur = store.nodes.find(n => n.id === targetId);
+							patch.status = cur?.status === 'done' ? 'todo' : 'done';
+						}
+						if (Array.isArray(step.addDocs) && step.addDocs.length) {
+							patch.addDocs = typeof resolveDocs === 'function' ? await resolveDocs(step.addDocs) : step.addDocs;
+						}
+						if (Array.isArray(step.removeDocs) && step.removeDocs.length) {
+							patch.removeDocs = step.removeDocs;
+						}
+						let updated = updateNodeSync(targetId, patch, {
+							origin,
+							actor,
+							ifRev: step.ifRev,
+							skipPersist: true,
+							silent: true,
+						});
+						results.push({ index: i, op, id: updated.id, rev: updated.rev, status: updated.status });
+					}
+					else if (op === 'doc.add' || op === 'doc_add') {
+						let targetId = resolveRef(step.id || step.ref);
+						if (!targetId) throw new Error(`Batch step ${i} (doc.add): plan node not found "${step.id || step.ref}"`);
+						let rawKeys = Array.isArray(step.keys) ? step.keys : (step.key ? [step.key] : []);
+						let resolved = typeof resolveDocs === 'function'
+							? await resolveDocs(rawKeys)
+							: rawKeys.map(k => (typeof k === 'string' ? { key: k, title: k, format: 'DOC' } : k));
+						let updated = updateNodeSync(targetId, { addDocs: resolved }, {
+							origin,
+							actor,
+							ifRev: step.ifRev,
+							skipPersist: true,
+							silent: true,
+						});
+						results.push({ index: i, op: 'doc.add', id: updated.id, rev: updated.rev, docsCount: updated.docs.length });
+					}
+					else if (op === 'doc.remove' || op === 'doc_remove') {
+						let targetId = resolveRef(step.id || step.ref);
+						if (!targetId) throw new Error(`Batch step ${i} (doc.remove): plan node not found "${step.id || step.ref}"`);
+						let rawKeys = Array.isArray(step.keys) ? step.keys : (step.key ? [step.key] : []);
+						let updated = updateNodeSync(targetId, { removeDocs: rawKeys }, {
+							origin,
+							actor,
+							ifRev: step.ifRev,
+							skipPersist: true,
+							silent: true,
+						});
+						results.push({ index: i, op: 'doc.remove', id: updated.id, rev: updated.rev, docsCount: updated.docs.length });
+					}
+					else if (op === 'move' || op === 'reparent') {
+						let targetId = resolveRef(step.id || step.ref);
+						if (!targetId) throw new Error(`Batch step ${i} (move): plan node not found "${step.id || step.ref}"`);
+						let nextParentId = step.root ? null : (step.parent ? resolveRef(step.parent) : null);
+						if (step.parent && !step.root && !nextParentId) {
+							throw new Error(`Batch step ${i} (move): parent not found "${step.parent}"`);
+						}
+						let moved = reparentNodeUnlocked(store, targetId, nextParentId, {
+							autoPosition: !step.keepPos,
+							shiftSubtree: true,
+							measuredSizes,
+							origin,
+							actor,
+							ifRev: step.ifRev,
+							skipUndo: true,
+							skipPersist: true,
+							silent: true,
+						});
+						if (!moved) throw new Error(`Batch step ${i} (move): invalid reparent (cycle or self).`);
+						results.push({ index: i, op: 'move', id: moved.id, rev: moved.rev, parentId: moved.parentId });
+					}
+					else if (op === 'delete' || op === 'rm') {
+						let targetId = resolveRef(step.id || step.ref);
+						if (!targetId) throw new Error(`Batch step ${i} (delete): plan node not found "${step.id || step.ref}"`);
+						let deletedIds = deleteNodeUnlocked(store, targetId, !step.keepChildren, {
+							origin,
+							ifRev: step.ifRev,
+							skipUndo: true,
+							skipPersist: true,
+							silent: true,
+						});
+						results.push({ index: i, op: 'delete', deletedIds, count: deletedIds.length });
+					}
+					else if (op === 'layout') {
+						autoLayoutUnlocked(store, measuredSizes, {
+							origin,
+							skipUndo: true,
+							skipPersist: true,
+							silent: true,
+						});
+						results.push({ index: i, op: 'layout', count: store.nodes.length });
+					}
+					else {
+						throw new Error(`Unknown batch op at index ${i}: "${step.op}"`);
+					}
+				}
+			}
+			catch (err) {
+				// Atomic rollback on any error
+				store.nodes = prevNodesSnap;
+				store.rev = prevRev;
+				throw err;
+			}
+
+			await persistNow(false);
+			emitUpdated('batch');
+			void appendOpLog({ actor, origin, op: 'batch', opId: cleanOpId || undefined, steps: ops.length, storeRev: store.rev });
+			let out = { ok: true, rev: store.rev, count: results.length, results, aliases };
+			if (cleanOpId) setCachedOpResult(`batch:${cleanOpId}`, out);
+			return out;
+		});
 	}
 
 	async function setViewport(vp) {
@@ -1042,11 +1647,21 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 	// ---- Daily Archive Storage (archive/YYYY/MM/YYYY-MM-DD.json) ----
 
 	async function writeJsonAtomic(filePath, payload) {
-		let dir = PathUtils.parent(filePath);
-		await IOUtils.makeDirectory(dir, { ignoreExisting: true, createAncestors: true });
-		let tmpPath = `${filePath}.tmp`;
-		await IOUtils.writeUTF8(tmpPath, JSON.stringify(payload, null, 2));
-		await IOUtils.move(tmpPath, filePath);
+		await withDiskLock(async () => {
+			let dir = PathUtils.parent(filePath);
+			await IOUtils.makeDirectory(dir, { ignoreExisting: true, createAncestors: true });
+			let tmpPath = uniqueTmpPath(filePath);
+			try {
+				await IOUtils.writeUTF8(tmpPath, JSON.stringify(payload, null, 2));
+				await IOUtils.move(tmpPath, filePath);
+				tmpPath = null;
+			}
+			finally {
+				if (tmpPath) {
+					try { await IOUtils.remove(tmpPath, { ignoreAbsent: true }); } catch (_) {}
+				}
+			}
+		});
 	}
 
 	async function readJsonSafe(filePath) {
@@ -1395,109 +2010,141 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		return archiveNodesInternal(store, ids, { reason, nowMs, dryRun, emit });
 	}
 
-	async function archiveExpired({ days = null, reason = 'manual-expired', dryRun = false } = {}) {
-		let store = await ensureLoaded();
-		return archiveExpiredInternal(store, { days, reason, dryRun, emit: true });
+	async function archiveExpired({ days = null, reason = 'manual-expired', dryRun = false, origin = 'ui', actor = 'ui' } = {}) {
+		return withWriteLock(async () => {
+			let store = await ensureLoaded();
+			let res = await archiveExpiredInternal(store, { days, reason, dryRun, emit: true });
+			if (!dryRun && res?.count > 0 && origin !== 'ui') {
+				void appendOpLog({ actor, origin, op: 'archive.expired', count: res.count, files: res.files });
+			}
+			return res;
+		});
 	}
 
-	async function archiveCompleted({ dryRun = false } = {}) {
-		let store = await ensureLoaded();
-		let ids = new Set(store.nodes.filter(n => n.status === 'done').map(n => n.id));
-		return archiveNodesInternal(store, ids, { reason: 'manual-done', dryRun, emit: true });
+	async function archiveCompleted({ dryRun = false, origin = 'ui', actor = 'ui' } = {}) {
+		return withWriteLock(async () => {
+			let store = await ensureLoaded();
+			let ids = new Set(store.nodes.filter(n => n.status === 'done').map(n => n.id));
+			let res = await archiveNodesInternal(store, ids, { reason: 'manual-done', dryRun, emit: true });
+			if (!dryRun && res?.count > 0 && origin !== 'ui') {
+				void appendOpLog({ actor, origin, op: 'archive.done', count: res.count, files: res.files });
+			}
+			return res;
+		});
 	}
 
-	async function archiveNode(id, { includeSubtree = true, dryRun = false } = {}) {
-		let store = await ensureLoaded();
-		let target = store.nodes.find(n => n.id === id);
-		if (!target) return { ok: true, count: 0, archivedIds: [], dates: [], files: [], byDate: {} };
-		let ids = new Set([target.id]);
-		if (includeSubtree) {
-			for (let cid of getDescendantIDs(target.id)) ids.add(cid);
-		}
-		return archiveNodesInternal(store, ids, { reason: 'manual-node', dryRun, emit: true });
+	async function archiveNode(id, { includeSubtree = true, dryRun = false, origin = 'ui', actor = 'ui' } = {}) {
+		return withWriteLock(async () => {
+			let store = await ensureLoaded();
+			let target = store.nodes.find(n => n.id === id);
+			if (!target) return { ok: true, count: 0, archivedIds: [], dates: [], files: [], byDate: {} };
+			let ids = new Set([target.id]);
+			if (includeSubtree) {
+				for (let cid of getDescendantIDs(target.id)) ids.add(cid);
+			}
+			let res = await archiveNodesInternal(store, ids, { reason: 'manual-node', dryRun, emit: true });
+			if (!dryRun && res?.count > 0 && origin !== 'ui') {
+				void appendOpLog({ actor, origin, op: 'archive.node', nodeId: id, count: res.count, files: res.files });
+			}
+			return res;
+		});
 	}
 
-	async function restoreArchived(dateStr, nodeId = null, measuredSizes = null) {
-		let store = await ensureLoaded();
-		if (!isValidDateStr(dateStr)) throw new Error(`Invalid archive date: "${dateStr}"`);
-		let fp = getArchiveDayPath(dateStr);
-		let parsed = await readJsonSafe(fp);
-		let list = Array.isArray(parsed?.nodes) ? parsed.nodes : [];
-		if (!list.length) return { ok: true, restored: [], count: 0 };
+	async function restoreArchived(dateStr, nodeId = null, measuredSizes = null, { origin = 'ui', actor = 'ui' } = {}) {
+		return withWriteLock(async () => {
+			let store = await ensureLoaded();
+			if (!isValidDateStr(dateStr)) throw new Error(`Invalid archive date: "${dateStr}"`);
+			let fp = getArchiveDayPath(dateStr);
+			let parsed = await readJsonSafe(fp);
+			let list = Array.isArray(parsed?.nodes) ? parsed.nodes : [];
+			if (!list.length) return { ok: true, restored: [], count: 0 };
 
-		let toRestore = nodeId ? list.filter(n => n.id === nodeId) : [...list];
-		if (!toRestore.length) return { ok: true, restored: [], count: 0 };
-		let restoreSet = new Set(toRestore.map(n => n.id));
-		let remaining = list.filter(n => !restoreSet.has(n.id));
+			let toRestore = nodeId ? list.filter(n => n.id === nodeId) : [...list];
+			if (!toRestore.length) return { ok: true, restored: [], count: 0 };
+			let restoreSet = new Set(toRestore.map(n => n.id));
+			let remaining = list.filter(n => !restoreSet.has(n.id));
 
-		recordUndoSnapshot();
-		let existingIds = new Set(store.nodes.map(n => n.id));
-		let restored = [];
-		// Restore parents before children when restoring a whole day
-		let sortedRestore = [...toRestore].sort((a, b) => (a.ancestors?.length || 0) - (b.ancestors?.length || 0));
-		for (let raw of sortedRestore) {
-			if (existingIds.has(raw.id)) continue;
-			let clean = normalizeNode(raw, store.nodes.length);
-			if (!clean) continue;
-			let validParent = clean.parentId && existingIds.has(clean.parentId) ? clean.parentId : null;
-			clean.parentId = validParent;
-			let pos = computeNextPosition(validParent, measuredSizes);
-			clean.x = pos.x;
-			clean.y = pos.y;
-			clean.updatedAt = new Date().toISOString();
-			store.nodes.push(clean);
-			existingIds.add(clean.id);
-			restored.push(clean);
-		}
+			if (origin === 'ui') recordUndoSnapshot();
+			let existingIds = new Set(store.nodes.map(n => n.id));
+			let restored = [];
+			// Restore parents before children when restoring a whole day
+			let sortedRestore = [...toRestore].sort((a, b) => (a.ancestors?.length || 0) - (b.ancestors?.length || 0));
+			for (let raw of sortedRestore) {
+				if (existingIds.has(raw.id)) continue;
+				let clean = normalizeNode(raw, store.nodes.length);
+				if (!clean) continue;
+				let validParent = clean.parentId && existingIds.has(clean.parentId) ? clean.parentId : null;
+				clean.parentId = validParent;
+				let pos = computeNextPosition(validParent, measuredSizes);
+				clean.x = pos.x;
+				clean.y = pos.y;
+				clean.updatedAt = new Date().toISOString();
+				clean.rev = (Number(clean.rev) || 1) + 1;
+				clean.updatedBy = String(actor || (origin === 'ui' ? 'ui' : 'cli'));
+				store.nodes.push(clean);
+				existingIds.add(clean.id);
+				restored.push(clean);
+			}
+			store.rev = (Number(store.rev) || 1) + 1;
 
-		let nowIso = new Date().toISOString();
-		let [year, month] = dateStr.split('-');
-		if (remaining.length) {
-			await writeJsonAtomic(fp, {
-				version: SCHEMA_VERSION,
-				date: dateStr,
-				year,
-				month,
-				updatedAt: nowIso,
-				count: remaining.length,
-				nodes: remaining,
-			});
-			await updateArchiveIndexEntries([{
-				date: dateStr,
-				year,
-				month,
-				count: remaining.length,
-				doneCount: remaining.filter(n => n.status === 'done').length,
-				overdueCount: remaining.filter(n => n.status !== 'done').length,
-				updatedAt: nowIso,
-				relPath: `${year}/${month}/${dateStr}.json`,
-			}]);
-		}
-		else {
-			try { await IOUtils.remove(fp, { ignoreAbsent: true }); } catch (_) {}
-			await updateArchiveIndexEntries([], [dateStr]);
-		}
+			let nowIso = new Date().toISOString();
+			let [year, month] = dateStr.split('-');
+			if (remaining.length) {
+				await writeJsonAtomic(fp, {
+					version: SCHEMA_VERSION,
+					date: dateStr,
+					year,
+					month,
+					updatedAt: nowIso,
+					count: remaining.length,
+					nodes: remaining,
+				});
+				await updateArchiveIndexEntries([{
+					date: dateStr,
+					year,
+					month,
+					count: remaining.length,
+					doneCount: remaining.filter(n => n.status === 'done').length,
+					overdueCount: remaining.filter(n => n.status !== 'done').length,
+					updatedAt: nowIso,
+					relPath: `${year}/${month}/${dateStr}.json`,
+				}]);
+			}
+			else {
+				try { await IOUtils.remove(fp, { ignoreAbsent: true }); } catch (_) {}
+				await updateArchiveIndexEntries([], [dateStr]);
+			}
 
-		await persistNow(false);
-		emitUpdated('restore');
-		return { ok: true, restored, count: restored.length, date: dateStr };
+			await persistNow(false);
+			emitUpdated('restore');
+			if (origin !== 'ui' && restored.length > 0) {
+				void appendOpLog({ actor, origin, op: 'archive.restore', date: dateStr, count: restored.length });
+			}
+			return { ok: true, restored, count: restored.length, date: dateStr };
+		});
 	}
 
-	async function updateSettings(patch = {}) {
-		let store = await ensureLoaded();
-		let next = normalizeSettings({ ...(store.settings || {}), ...patch });
-		store.settings = next;
-		await persistNow(false);
-		let autoResult = null;
-		if (next.autoArchiveEnabled) {
-			autoResult = await archiveExpiredInternal(store, {
-				days: next.autoArchiveDays,
-				reason: 'auto-expired',
-				emit: false,
-			});
-		}
-		emitUpdated('settings');
-		return { settings: next, autoResult };
+	async function updateSettings(patch = {}, { origin = 'ui', actor = 'ui' } = {}) {
+		return withWriteLock(async () => {
+			let store = await ensureLoaded();
+			let next = normalizeSettings({ ...(store.settings || {}), ...patch });
+			store.settings = next;
+			store.rev = (Number(store.rev) || 1) + 1;
+			await persistNow(false);
+			let autoResult = null;
+			if (next.autoArchiveEnabled) {
+				autoResult = await archiveExpiredInternal(store, {
+					days: next.autoArchiveDays,
+					reason: 'auto-expired',
+					emit: false,
+				});
+			}
+			emitUpdated('settings');
+			if (origin !== 'ui') {
+				void appendOpLog({ actor, origin, op: 'settings', settings: next });
+			}
+			return { settings: next, autoResult };
+		});
 	}
 
 	function consumeLastAutoArchive() {
@@ -1623,10 +2270,11 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		if (_archiveCheckTimer) clearInterval(_archiveCheckTimer);
 		_archiveCheckTimer = setInterval(() => {
 			if (!_store || _store.settings?.autoArchiveEnabled === false) return;
-			void archiveExpiredInternal(_store, {
+			void archiveExpired({
 				days: _store.settings?.autoArchiveDays || DEFAULT_AUTO_ARCHIVE_DAYS,
 				reason: 'auto-expired',
-				emit: true,
+				origin: 'auto',
+				actor: 'auto-archive',
 			}).then(res => {
 				if (res?.count > 0) _lastAutoArchive = res;
 			}).catch(e => Zotero.logError(e));
@@ -1676,6 +2324,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		detachDoc,
 		deleteNode,
 		autoLayout,
+		applyBatch,
+		withWriteLock,
+		getOpLogPath,
 		estimateNodeSize,
 		normalizeKind,
 		countArchiveEligible,

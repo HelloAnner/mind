@@ -159,14 +159,146 @@ function normalizeDocs(raw) {
 	return out;
 }
 
+const LOCK_STALE_MS = 15000;
+const LOCK_TIMEOUT_MS = 5000;
+const MAX_OP_LOG_BYTES = 2 * 1024 * 1024;
+let _lockDepth = 0;
+
+function sleepSync(ms) {
+	try {
+		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(1, ms));
+	}
+	catch (_) {
+		const end = Date.now() + ms;
+		while (Date.now() < end) {}
+	}
+}
+
+function isPidAlive(pid) {
+	if (!pid || !Number.isFinite(Number(pid)) || Number(pid) <= 0) return false;
+	try {
+		process.kill(Number(pid), 0);
+		return true;
+	}
+	catch (e) {
+		return e?.code === 'EPERM';
+	}
+}
+
+export function withPlanFileLock(fn, actor = 'cli') {
+	if (_lockDepth > 0) {
+		return fn();
+	}
+	fs.mkdirSync(DEFAULT_PLAN_ROOT, { recursive: true });
+	const lockDir = path.join(DEFAULT_PLAN_ROOT, '.lock');
+	const ownerPath = path.join(lockDir, 'owner.json');
+	const deadline = Date.now() + LOCK_TIMEOUT_MS;
+	let acquired = false;
+
+	while (Date.now() < deadline) {
+		try {
+			fs.mkdirSync(lockDir);
+			acquired = true;
+			try {
+				fs.writeFileSync(ownerPath, JSON.stringify({
+					pid: process.pid,
+					host: os.hostname(),
+					actor: String(actor || 'cli'),
+					createdAt: Date.now(),
+				}), 'utf8');
+			}
+			catch (_) {}
+			break;
+		}
+		catch (err) {
+			if (err?.code !== 'EEXIST') throw err;
+			// Check stale lock (>15s and dead PID)
+			try {
+				let stale = false;
+				if (fs.existsSync(ownerPath)) {
+					const info = JSON.parse(fs.readFileSync(ownerPath, 'utf8'));
+					const age = Date.now() - Number(info?.createdAt || 0);
+					if (age > LOCK_STALE_MS && (!info?.pid || !isPidAlive(info.pid))) {
+						stale = true;
+					}
+				}
+				else if (fs.existsSync(lockDir)) {
+					const stat = fs.statSync(lockDir);
+					if ((Date.now() - stat.mtimeMs) > LOCK_STALE_MS) stale = true;
+				}
+				if (stale) {
+					fs.rmSync(lockDir, { recursive: true, force: true });
+					continue;
+				}
+			}
+			catch (_) {}
+			sleepSync(25 + Math.floor(Math.random() * 35));
+		}
+	}
+
+	if (!acquired) {
+		throw new Error(`Timed out waiting for plan file lock at ${lockDir} (${LOCK_TIMEOUT_MS}ms).`);
+	}
+
+	_lockDepth++;
+	try {
+		return fn();
+	}
+	finally {
+		_lockDepth--;
+		try { fs.rmSync(lockDir, { recursive: true, force: true }); } catch (_) {}
+	}
+}
+
+function uniqueTmpPathLocal(filePath) {
+	return `${filePath}.${process.pid}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+}
+
+function makeConflictErrorLocal(node, expectedRev) {
+	const err = new Error(`Plan node rev mismatch: expected ${expectedRev}, current ${node.rev || 1}`);
+	err.code = 'CONFLICT';
+	err.status = 409;
+	err.data = {
+		ok: false,
+		code: 'CONFLICT',
+		error: err.message,
+		expectedRev: Number(expectedRev),
+		currentRev: Number(node.rev || 1),
+		currentNode: JSON.parse(JSON.stringify(node)),
+	};
+	return err;
+}
+
+function appendOpLogLocal(entry) {
+	try {
+		fs.mkdirSync(DEFAULT_PLAN_ROOT, { recursive: true });
+		const logPath = path.join(DEFAULT_PLAN_ROOT, 'ops.jsonl');
+		const line = `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`;
+		if (fs.existsSync(logPath) && fs.statSync(logPath).size > MAX_OP_LOG_BYTES) {
+			const lines = fs.readFileSync(logPath, 'utf8').split('\n');
+			fs.writeFileSync(logPath, lines.slice(Math.max(0, lines.length - 1000)).join('\n') + line, 'utf8');
+			return;
+		}
+		fs.appendFileSync(logPath, line, 'utf8');
+	}
+	catch (_) {}
+}
+
 export function loadPlanFile() {
 	const filePath = getPlanPath();
 	try {
 		if (fs.existsSync(filePath)) {
 			const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-			const nodes = Array.isArray(parsed.nodes) ? parsed.nodes.filter(n => n && n.id) : [];
+			const nodes = Array.isArray(parsed.nodes)
+				? parsed.nodes.filter(n => n && n.id).map(n => ({
+					...n,
+					rev: Number.isFinite(Number(n.rev)) && Number(n.rev) >= 1 ? Math.round(Number(n.rev)) : 1,
+					updatedBy: String(n.updatedBy || 'ui'),
+				}))
+				: [];
 			return {
 				version: 1,
+				rev: Number.isFinite(Number(parsed.rev)) && Number(parsed.rev) >= 1 ? Math.round(Number(parsed.rev)) : 1,
 				updatedAt: parsed.updatedAt || new Date().toISOString(),
 				viewport: parsed.viewport || { x: 0, y: 0, zoom: 1 },
 				settings: normalizeSettingsLocal(parsed.settings),
@@ -177,6 +309,7 @@ export function loadPlanFile() {
 	catch (_) {}
 	return {
 		version: 1,
+		rev: 1,
 		updatedAt: new Date().toISOString(),
 		viewport: { x: 0, y: 0, zoom: 1 },
 		settings: normalizeSettingsLocal(null),
@@ -188,9 +321,15 @@ export function savePlanFile(store) {
 	fs.mkdirSync(DEFAULT_PLAN_ROOT, { recursive: true });
 	const filePath = getPlanPath();
 	store.updatedAt = new Date().toISOString();
-	const tmpPath = `${filePath}.tmp`;
-	fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), 'utf8');
-	fs.renameSync(tmpPath, filePath);
+	const tmpPath = uniqueTmpPathLocal(filePath);
+	try {
+		fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), 'utf8');
+		fs.renameSync(tmpPath, filePath);
+	}
+	catch (err) {
+		try { fs.unlinkSync(tmpPath); } catch (_) {}
+		throw err;
+	}
 	return store;
 }
 
@@ -477,8 +616,7 @@ function computeNextPosLocal(store, parentId) {
 	return avoidCollisionsLocal(store, minRootX, maxY + LAYOUT_TREE_GAP);
 }
 
-export function createPlanLocal({ title, kind = 'plan', parent = null, note = '', deliverable = '', criteria = '', status = 'todo', schedule = null, docs = [], x = null, y = null }) {
-	const store = loadPlanFile();
+function createNodeInStoreLocal(store, { title, kind = 'plan', parent = null, note = '', deliverable = '', criteria = '', status = 'todo', schedule = null, docs = [], x = null, y = null, actor = 'cli' }) {
 	const pId = parent ? resolvePlanNodeRef(store, parent).id : null;
 	if (pId) {
 		const pNode = store.nodes.find(n => n.id === pId);
@@ -507,21 +645,31 @@ export function createPlanLocal({ title, kind = 'plan', parent = null, note = ''
 		schedule: normalizeSchedule(schedule),
 		docs: normalizeDocs(docs),
 		order: nextOrder,
+		rev: 1,
+		updatedBy: String(actor || 'cli'),
 		createdAt: nowIso,
 		updatedAt: nowIso,
 		completedAt: cleanStatus === 'done' ? nowIso : null,
 	};
 	store.nodes.push(node);
-	savePlanFile(store);
-	return { ok: true, node: enrichNode(store, node) };
+	store.rev = (Number(store.rev) || 1) + 1;
+	return node;
 }
 
-export function updatePlanLocal(ref, patch = {}) {
-	const store = loadPlanFile();
+function updateNodeInStoreLocal(store, ref, patch = {}) {
 	const node = resolvePlanNodeRef(store, ref);
+	if (patch.ifRev !== undefined && patch.ifRev !== null && patch.ifRev !== '') {
+		if (Number(node.rev || 1) !== Number(patch.ifRev)) {
+			throw makeConflictErrorLocal(node, patch.ifRev);
+		}
+	}
 	if (patch.title !== undefined) node.title = String(patch.title).trim() || '未命名计划';
 	if (patch.kind !== undefined) node.kind = normalizeKind(patch.kind);
 	if (patch.note !== undefined) node.note = String(patch.note);
+	if (patch.appendNote !== undefined && patch.appendNote !== null && String(patch.appendNote).trim()) {
+		const extra = String(patch.appendNote).trim();
+		node.note = node.note ? `${node.note}\n${extra}` : extra;
+	}
 	if (patch.deliverable !== undefined) node.deliverable = String(patch.deliverable || '').trim();
 	if (patch.criteria !== undefined) node.criteria = String(patch.criteria || '').trim();
 	if (patch.status !== undefined) {
@@ -538,111 +686,163 @@ export function updatePlanLocal(ref, patch = {}) {
 		}
 		node.status = patch.status;
 	}
-	if (patch.schedule !== undefined) node.schedule = normalizeSchedule(patch.schedule);
-	if (patch.collapsed !== undefined) node.collapsed = Boolean(patch.collapsed);
-	if (patch.x !== undefined && patch.x !== null && Number.isFinite(Number(patch.x))) node.x = Math.round(Number(patch.x));
-	if (patch.y !== undefined && patch.y !== null && Number.isFinite(Number(patch.y))) node.y = Math.round(Number(patch.y));
-	node.updatedAt = new Date().toISOString();
-	savePlanFile(store);
-	return { ok: true, node: enrichNode(store, node) };
-}
-
-export function togglePlanDoneLocal(ref) {
-	const store = loadPlanFile();
-	const node = resolvePlanNodeRef(store, ref);
-	const nextStatus = node.status === 'done'
-		? (VALID_STATUSES.has(node.prevStatus) && node.prevStatus !== 'done' ? node.prevStatus : 'todo')
-		: 'done';
-	return updatePlanLocal(node.id, { status: nextStatus });
-}
-
-export function movePlanLocal(ref, { parent = null, root = false, autoPosition = true } = {}) {
-	const store = loadPlanFile();
-	const node = resolvePlanNodeRef(store, ref);
-	const nextParentId = root ? null : (parent ? resolvePlanNodeRef(store, parent).id : null);
-	if (nextParentId === node.id) throw new Error('Cannot set a plan node as its own parent.');
-	const desc = getDescendantIDs(store, node.id);
-	if (nextParentId && desc.has(nextParentId)) throw new Error('Cannot move a plan node under its own descendant.');
-
-	const existingSiblings = getChildren(store, nextParentId).filter(s => s.id !== node.id);
-	node.parentId = nextParentId;
-	node.order = existingSiblings.length ? Math.max(...existingSiblings.map(s => s.order || 0)) + 1 : 0;
-	if (nextParentId) {
-		const p = store.nodes.find(n => n.id === nextParentId);
-		if (p && p.collapsed) p.collapsed = false;
+	if (patch.schedule !== undefined) {
+		node.schedule = normalizeSchedule(patch.schedule);
 	}
-	if (autoPosition && nextParentId) {
-		const pos = computeNextPosLocal(store, nextParentId);
-		const dx = pos.x - node.x;
-		const dy = pos.y - node.y;
-		node.x = pos.x;
-		node.y = pos.y;
-		for (const n of store.nodes) {
-			if (desc.has(n.id)) {
-				n.x += dx;
-				n.y += dy;
+	else if (patch.schedulePatch && typeof patch.schedulePatch === 'object') {
+		const cur = node.schedule || { date: '', endDate: '', startTime: '', endTime: '' };
+		const merged = { ...cur };
+		for (const k of ['date', 'endDate', 'startTime', 'endTime']) {
+			if (patch.schedulePatch[k] !== undefined) {
+				merged[k] = patch.schedulePatch[k] === null ? '' : String(patch.schedulePatch[k]);
+			}
+		}
+		if (!merged.date && (merged.startTime || merged.endTime)) {
+			merged.date = formatLocalDate(new Date());
+		}
+		node.schedule = normalizeSchedule(merged);
+	}
+	if (Array.isArray(patch.addDocs) && patch.addDocs.length) {
+		if (!Array.isArray(node.docs)) node.docs = [];
+		for (const d of patch.addDocs) {
+			const k = String(typeof d === 'string' ? d : (d?.key || '')).trim();
+			if (k && !node.docs.some(x => x.key === k)) {
+				node.docs.push({
+					key: k,
+					title: String((typeof d === 'object' && d?.title) ? d.title : k),
+					format: String((typeof d === 'object' && d?.format) ? d.format : 'DOC'),
+					path: String((typeof d === 'object' && d?.path) ? d.path : ''),
+				});
 			}
 		}
 	}
+	if (Array.isArray(patch.removeDocs) && patch.removeDocs.length) {
+		const rmSet = new Set(patch.removeDocs.map(k => String(k || '').trim()).filter(Boolean));
+		if (rmSet.size) node.docs = (node.docs || []).filter(d => !rmSet.has(d.key));
+	}
+	if (patch.collapsed !== undefined) node.collapsed = Boolean(patch.collapsed);
+	if (patch.x !== undefined && patch.x !== null && Number.isFinite(Number(patch.x))) node.x = Math.round(Number(patch.x));
+	if (patch.y !== undefined && patch.y !== null && Number.isFinite(Number(patch.y))) node.y = Math.round(Number(patch.y));
+	node.rev = (Number(node.rev) || 1) + 1;
+	node.updatedBy = String(patch.actor || 'cli');
 	node.updatedAt = new Date().toISOString();
-	savePlanFile(store);
-	return { ok: true, node: enrichNode(store, node) };
+	store.rev = (Number(store.rev) || 1) + 1;
+	return node;
 }
 
-export function deletePlanLocal(ref, { keepChildren = false } = {}) {
-	const store = loadPlanFile();
-	const node = resolvePlanNodeRef(store, ref);
-	const removeIDs = new Set([node.id]);
-	if (!keepChildren) {
-		for (const cid of getDescendantIDs(store, node.id)) removeIDs.add(cid);
-	}
-	else {
-		for (const n of store.nodes) {
-			if (n.parentId === node.id) n.parentId = node.parentId || null;
+export function createPlanLocal(opts = {}) {
+	return withPlanFileLock(() => {
+		const store = loadPlanFile();
+		const node = createNodeInStoreLocal(store, opts);
+		savePlanFile(store);
+		appendOpLogLocal({ actor: opts.actor || 'cli', origin: 'offline', op: 'create', nodeId: node.id, rev: node.rev, title: node.title });
+		return { ok: true, storeRev: store.rev, node: enrichNode(store, node) };
+	}, opts.actor || 'cli');
+}
+
+export function updatePlanLocal(ref, patch = {}) {
+	return withPlanFileLock(() => {
+		const store = loadPlanFile();
+		const node = updateNodeInStoreLocal(store, ref, patch);
+		savePlanFile(store);
+		appendOpLogLocal({ actor: patch.actor || 'cli', origin: 'offline', op: 'update', nodeId: node.id, rev: node.rev });
+		return { ok: true, storeRev: store.rev, node: enrichNode(store, node) };
+	}, patch.actor || 'cli');
+}
+
+export function togglePlanDoneLocal(ref, opts = {}) {
+	return withPlanFileLock(() => {
+		const store = loadPlanFile();
+		const node = resolvePlanNodeRef(store, ref);
+		const nextStatus = node.status === 'done'
+			? (VALID_STATUSES.has(node.prevStatus) && node.prevStatus !== 'done' ? node.prevStatus : 'todo')
+			: 'done';
+		return updatePlanLocal(node.id, { status: nextStatus, ifRev: opts.ifRev, actor: opts.actor || 'cli' });
+	}, opts.actor || 'cli');
+}
+
+export function movePlanLocal(ref, { parent = null, root = false, autoPosition = true, ifRev = undefined, actor = 'cli' } = {}) {
+	return withPlanFileLock(() => {
+		const store = loadPlanFile();
+		const node = resolvePlanNodeRef(store, ref);
+		if (ifRev !== undefined && ifRev !== null && ifRev !== '' && Number(node.rev || 1) !== Number(ifRev)) {
+			throw makeConflictErrorLocal(node, ifRev);
 		}
-	}
-	store.nodes = store.nodes.filter(n => !removeIDs.has(n.id));
-	savePlanFile(store);
-	return { ok: true, deletedIds: [...removeIDs], count: removeIDs.size };
-}
+		const nextParentId = root ? null : (parent ? resolvePlanNodeRef(store, parent).id : null);
+		if (nextParentId === node.id) throw new Error('Cannot set a plan node as its own parent.');
+		const desc = getDescendantIDs(store, node.id);
+		if (nextParentId && desc.has(nextParentId)) throw new Error('Cannot move a plan node under its own descendant.');
 
-export function attachPlanDocsLocal(ref, docs = []) {
-	const store = loadPlanFile();
-	const node = resolvePlanNodeRef(store, ref);
-	if (!Array.isArray(node.docs)) node.docs = [];
-	const added = [];
-	for (const d of docs) {
-		const key = String(d?.key || d || '').trim();
-		if (!key) continue;
-		if (!node.docs.some(x => x.key === key)) {
-			const rec = {
-				key,
-				title: String(d?.title || key),
-				format: String(d?.format || 'DOC'),
-				path: String(d?.path || ''),
-			};
-			node.docs.push(rec);
-			added.push(rec);
+		const existingSiblings = getChildren(store, nextParentId).filter(s => s.id !== node.id);
+		node.parentId = nextParentId;
+		node.order = existingSiblings.length ? Math.max(...existingSiblings.map(s => s.order || 0)) + 1 : 0;
+		if (nextParentId) {
+			const p = store.nodes.find(n => n.id === nextParentId);
+			if (p && p.collapsed) p.collapsed = false;
 		}
-	}
-	node.updatedAt = new Date().toISOString();
-	savePlanFile(store);
-	return { ok: true, added, node: enrichNode(store, node) };
+		if (autoPosition && nextParentId) {
+			const pos = computeNextPosLocal(store, nextParentId);
+			const dx = pos.x - node.x;
+			const dy = pos.y - node.y;
+			node.x = pos.x;
+			node.y = pos.y;
+			for (const n of store.nodes) {
+				if (desc.has(n.id)) {
+					n.x += dx;
+					n.y += dy;
+				}
+			}
+		}
+		node.rev = (Number(node.rev) || 1) + 1;
+		node.updatedBy = String(actor || 'cli');
+		node.updatedAt = new Date().toISOString();
+		store.rev = (Number(store.rev) || 1) + 1;
+		savePlanFile(store);
+		appendOpLogLocal({ actor, origin: 'offline', op: 'move', nodeId: node.id, rev: node.rev, parentId: node.parentId });
+		return { ok: true, storeRev: store.rev, node: enrichNode(store, node) };
+	}, actor);
 }
 
-export function detachPlanDocLocal(ref, docKey) {
-	const store = loadPlanFile();
-	const node = resolvePlanNodeRef(store, ref);
-	const prev = (node.docs || []).length;
-	node.docs = (node.docs || []).filter(d => d.key !== docKey);
-	node.updatedAt = new Date().toISOString();
-	savePlanFile(store);
-	return { ok: true, removed: prev !== node.docs.length, node: enrichNode(store, node) };
+export function deletePlanLocal(ref, { keepChildren = false, ifRev = undefined, actor = 'cli' } = {}) {
+	return withPlanFileLock(() => {
+		const store = loadPlanFile();
+		const node = resolvePlanNodeRef(store, ref);
+		if (ifRev !== undefined && ifRev !== null && ifRev !== '' && Number(node.rev || 1) !== Number(ifRev)) {
+			throw makeConflictErrorLocal(node, ifRev);
+		}
+		const removeIDs = new Set([node.id]);
+		if (!keepChildren) {
+			for (const cid of getDescendantIDs(store, node.id)) removeIDs.add(cid);
+		}
+		else {
+			for (const n of store.nodes) {
+				if (n.parentId === node.id) n.parentId = node.parentId || null;
+			}
+		}
+		store.nodes = store.nodes.filter(n => !removeIDs.has(n.id));
+		store.rev = (Number(store.rev) || 1) + 1;
+		savePlanFile(store);
+		appendOpLogLocal({ actor, origin: 'offline', op: 'delete', nodeId: node.id, deletedIds: [...removeIDs] });
+		return { ok: true, storeRev: store.rev, deletedIds: [...removeIDs], count: removeIDs.size };
+	}, actor);
 }
 
-export function autoLayoutLocal() {
-	const store = loadPlanFile();
-	if (!store.nodes.length) return { ok: true, count: 0 };
+export function attachPlanDocsLocal(ref, docs = [], opts = {}) {
+	return withPlanFileLock(() => {
+		const res = updatePlanLocal(ref, { addDocs: docs, ifRev: opts.ifRev, actor: opts.actor || 'cli' });
+		return { ok: true, storeRev: res.storeRev, added: docs, node: res.node };
+	}, opts.actor || 'cli');
+}
+
+export function detachPlanDocLocal(ref, docKey, opts = {}) {
+	return withPlanFileLock(() => {
+		const res = updatePlanLocal(ref, { removeDocs: [docKey], ifRev: opts.ifRev, actor: opts.actor || 'cli' });
+		return { ok: true, storeRev: res.storeRev, removedKey: docKey, node: res.node };
+	}, opts.actor || 'cli');
+}
+
+function autoLayoutStoreLocal(store) {
+	if (!store.nodes.length) return;
 	const childrenMap = new Map();
 	for (const n of store.nodes) {
 		const p = n.parentId || null;
@@ -705,17 +905,109 @@ export function autoLayoutLocal() {
 		place(r, -280, curY);
 		curY += rh + LAYOUT_TREE_GAP;
 	}
-	savePlanFile(store);
-	return { ok: true, count: store.nodes.length };
+	store.rev = (Number(store.rev) || 1) + 1;
+}
+
+export function autoLayoutLocal(actor = 'cli') {
+	return withPlanFileLock(() => {
+		const store = loadPlanFile();
+		if (!store.nodes.length) return { ok: true, storeRev: store.rev, count: 0 };
+		autoLayoutStoreLocal(store);
+		savePlanFile(store);
+		return { ok: true, storeRev: store.rev, count: store.nodes.length };
+	}, actor);
+}
+
+export function applyPlanBatchLocal({ ops = [], actor = 'cli' } = {}) {
+	if (!Array.isArray(ops) || !ops.length) throw new Error('batch ops must be a non-empty array.');
+	return withPlanFileLock(() => {
+		const store = loadPlanFile();
+		const aliases = {};
+		const results = [];
+		const resolveRef = (raw) => {
+			if (!raw) return null;
+			const s = String(raw).trim();
+			if (aliases[s]) return aliases[s];
+			return resolvePlanNodeRef(store, s).id;
+		};
+		for (let i = 0; i < ops.length; i++) {
+			const step = ops[i];
+			const op = String(step?.op || '').trim().toLowerCase();
+			if (op === 'create' || op === 'add') {
+				const sched = step.schedule || ((step.date || step.endDate || step.startTime || step.endTime)
+					? { date: step.date || '', endDate: step.endDate || '', startTime: step.startTime || '', endTime: step.endTime || '' }
+					: null);
+				const node = createNodeInStoreLocal(store, {
+					title: step.title,
+					kind: step.kind || 'plan',
+					parent: step.parent ? resolveRef(step.parent) : null,
+					note: step.note || '',
+					deliverable: step.deliverable || '',
+					criteria: step.criteria || '',
+					status: step.status || 'todo',
+					schedule: sched,
+					docs: (step.docs || []).map(d => (typeof d === 'string' ? { key: d, title: d, format: 'DOC' } : d)),
+					x: step.x !== undefined ? step.x : null,
+					y: step.y !== undefined ? step.y : null,
+					actor,
+				});
+				if (step.as) aliases[String(step.as).trim()] = node.id;
+				results.push({ index: i, op: 'create', id: node.id, rev: node.rev, title: node.title });
+			}
+			else if (op === 'update' || op === 'done' || op === 'undone' || op === 'toggle' || op === 'status') {
+				const targetId = resolveRef(step.id || step.ref);
+				const patch = { ...(step.patch || {}), actor, ifRev: step.ifRev };
+				for (const k of ['title', 'kind', 'note', 'appendNote', 'deliverable', 'criteria', 'status', 'schedule', 'schedulePatch', 'addDocs', 'removeDocs', 'collapsed', 'x', 'y']) {
+					if (step[k] !== undefined) patch[k] = step[k];
+				}
+				if (op === 'done') patch.status = 'done';
+				else if (op === 'undone') patch.status = 'todo';
+				else if (op === 'toggle') {
+					const cur = store.nodes.find(n => n.id === targetId);
+					patch.status = cur?.status === 'done' ? 'todo' : 'done';
+				}
+				const updated = updateNodeInStoreLocal(store, targetId, patch);
+				results.push({ index: i, op, id: updated.id, rev: updated.rev, status: updated.status });
+			}
+			else if (op === 'doc.add' || op === 'doc_add') {
+				const targetId = resolveRef(step.id || step.ref);
+				const keys = Array.isArray(step.keys) ? step.keys : (step.key ? [step.key] : []);
+				const updated = updateNodeInStoreLocal(store, targetId, { addDocs: keys, ifRev: step.ifRev, actor });
+				results.push({ index: i, op: 'doc.add', id: updated.id, rev: updated.rev, docsCount: updated.docs.length });
+			}
+			else if (op === 'doc.remove' || op === 'doc_remove') {
+				const targetId = resolveRef(step.id || step.ref);
+				const keys = Array.isArray(step.keys) ? step.keys : (step.key ? [step.key] : []);
+				const updated = updateNodeInStoreLocal(store, targetId, { removeDocs: keys, ifRev: step.ifRev, actor });
+				results.push({ index: i, op: 'doc.remove', id: updated.id, rev: updated.rev, docsCount: updated.docs.length });
+			}
+			else if (op === 'layout') {
+				autoLayoutStoreLocal(store);
+				results.push({ index: i, op: 'layout', count: store.nodes.length });
+			}
+			else {
+				throw new Error(`Unsupported offline batch op at index ${i}: "${step?.op}"`);
+			}
+		}
+		savePlanFile(store);
+		appendOpLogLocal({ actor, origin: 'offline', op: 'batch', steps: ops.length, storeRev: store.rev });
+		return { ok: true, rev: store.rev, count: results.length, results, aliases };
+	}, actor);
 }
 
 // ---- Local Daily Archive Operations (archive/YYYY/MM/YYYY-MM-DD.json) ----
 
 function writeJsonAtomicLocal(filePath, payload) {
 	fs.mkdirSync(path.dirname(filePath), { recursive: true });
-	const tmp = `${filePath}.tmp`;
-	fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
-	fs.renameSync(tmp, filePath);
+	const tmp = uniqueTmpPathLocal(filePath);
+	try {
+		fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
+		fs.renameSync(tmp, filePath);
+	}
+	catch (err) {
+		try { fs.unlinkSync(tmp); } catch (_) {}
+		throw err;
+	}
 }
 
 function readJsonSafeLocal(filePath) {
@@ -861,7 +1153,11 @@ function updateArchiveIndexLocal(dayUpdates, removedDates = []) {
 	return next;
 }
 
-export function archivePlansLocal({ mode = 'expired', days = null, ref = null, subtree = true, dryRun = false } = {}) {
+export function archivePlansLocal(opts = {}) {
+	return withPlanFileLock(() => archivePlansLocalUnlocked(opts), opts.actor || 'cli');
+}
+
+function archivePlansLocalUnlocked({ mode = 'expired', days = null, ref = null, subtree = true, dryRun = false } = {}) {
 	const store = loadPlanFile();
 	const nowMs = Date.now();
 	let targetIdSet;
@@ -1000,7 +1296,11 @@ export function listArchiveLocal({ year = '', month = '', date = '', rebuild = f
 	return { ok: true, archiveDir: getArchiveDir(), totalNodes: days.reduce((a, d) => a + d.count, 0), days };
 }
 
-export function restoreArchiveLocal(dateStr, nodeId = null) {
+export function restoreArchiveLocal(dateStr, nodeId = null, actor = 'cli') {
+	return withPlanFileLock(() => restoreArchiveLocalUnlocked(dateStr, nodeId, actor), actor);
+}
+
+function restoreArchiveLocalUnlocked(dateStr, nodeId = null, actor = 'cli') {
 	if (!isValidDateStr(dateStr)) throw new Error(`Invalid archive date: "${dateStr}"`);
 	const fp = getArchiveDayPath(dateStr);
 	const parsed = readJsonSafeLocal(fp);
@@ -1067,13 +1367,16 @@ export function restoreArchiveLocal(dateStr, nodeId = null) {
 	return { ok: true, restored, count: restored.length, date: dateStr };
 }
 
-export function updatePlanSettingsLocal(patch = {}) {
-	const store = loadPlanFile();
-	store.settings = normalizeSettingsLocal({ ...(store.settings || {}), ...patch });
-	savePlanFile(store);
-	let autoResult = null;
-	if (store.settings.autoArchiveEnabled) {
-		autoResult = archivePlansLocal({ mode: 'expired', days: store.settings.autoArchiveDays });
-	}
-	return { ok: true, settings: store.settings, autoResult };
+export function updatePlanSettingsLocal(patch = {}, actor = 'cli') {
+	return withPlanFileLock(() => {
+		const store = loadPlanFile();
+		store.settings = normalizeSettingsLocal({ ...(store.settings || {}), ...patch });
+		store.rev = (Number(store.rev) || 1) + 1;
+		savePlanFile(store);
+		let autoResult = null;
+		if (store.settings.autoArchiveEnabled) {
+			autoResult = archivePlansLocalUnlocked({ mode: 'expired', days: store.settings.autoArchiveDays });
+		}
+		return { ok: true, settings: store.settings, autoResult };
+	}, actor);
 }

@@ -42,6 +42,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 	let _toastTimer = null;
 
 	let _isOpen = false;
+	let _pendingRefresh = false;
 	let _store = null;
 	let _selectedId = null;
 	let _editingId = null;
@@ -557,7 +558,14 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		window.addEventListener('keydown', onKeyDown, true);
 		window.addEventListener('keyup', onKeyUp, true);
 		window.addEventListener('zotero-mind-plan-updated', () => {
-			if (_isOpen && !_dragState && !_activeEditor) void refreshAll();
+			if (!_isOpen) return;
+			if (_dragState || _activeEditor) {
+				_pendingRefresh = true;
+			}
+			else {
+				_pendingRefresh = false;
+				void refreshAll();
+			}
 		});
 	}
 
@@ -620,7 +628,11 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			let next = String(raw).trim() || ed.originalTitle || '未命名计划';
 			ZoteroMindPlan.updateNodeSync(ed.nodeId, { title: next }, { silent: true, immediatePersist: true });
 		}
-		if (rerender) {
+		if (_pendingRefresh) {
+			_pendingRefresh = false;
+			void refreshAll();
+		}
+		else if (rerender) {
 			renderCanvas();
 		}
 		return true;
@@ -2228,6 +2240,10 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			else if (_selectedId !== st.id) {
 				_selectedId = st.id;
 				renderAll();
+			}
+			if (_pendingRefresh) {
+				_pendingRefresh = false;
+				void refreshAll();
 			}
 			return;
 		}

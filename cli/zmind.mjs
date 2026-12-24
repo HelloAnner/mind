@@ -18,6 +18,7 @@ import {
 	updateGraphRelationLocal,
 } from './mind-graph.mjs';
 import {
+	applyPlanBatchLocal,
 	archivePlansLocal,
 	attachPlanDocsLocal,
 	autoLayoutLocal,
@@ -149,13 +150,15 @@ Commands:
                                                    [--deliverable "..."] [--criteria "..."] [--status S] [--note "..."]
                                                    [--date YYYY-MM-DD] [--end-date YYYY-MM-DD]
                                                    [--start HH:mm] [--end HH:mm] [--preset now1h|today|tomorrow|weekend]
-                                                   [--doc k1,k2] [--x N] [--y N]
+                                                   [--doc k1,k2] [--op-id <key>] [--actor <name>] [--x N] [--y N]
   plan update <ref>      Update plan [--title "..."] [--kind plan|deliverable|criterion]
                                      [--deliverable "..."] [--criteria "..."] [--clear-deliverable] [--clear-criteria]
-                                     [--note "..."] [--status S]
+                                     [--note "..."] [--append-note "..."] [--status S]
                                      [--date YYYY-MM-DD] [--end-date YYYY-MM-DD] [--start HH:mm] [--end HH:mm]
                                      [--preset now1h|today|tomorrow|weekend] [--clear-time] [--collapsed true|false]
-                                     [--x N] [--y N]
+                                     [--add-doc k1,k2] [--remove-doc k1,k2] [--if-rev N] [--actor <name>] [--x N] [--y N]
+  plan batch             Atomic multi-step plan transaction [--file ops.json | --stdin | --ops '[...]']
+                                                            [--op-id <key>] [--actor <name>]
   plan done <ref>        Mark plan completed
   plan undone <ref>      Reopen completed plan (alias: reopen)
   plan toggle <ref>      Toggle plan done/undone
@@ -200,7 +203,7 @@ function parseArgs(argv) {
 		'parents', 'if-not-exists', 'allow-duplicate', 'root',
 		'delete-items', 'colored', 'include-orphans', 'any',
 		'delete-files', 'clear', 'clear-time', 'clear-deliverable', 'clear-criteria',
-		'keep-children', 'keep-pos', 'done', 'dry-run', 'no-subtree', 'rebuild',
+		'keep-children', 'keep-pos', 'done', 'dry-run', 'no-subtree', 'rebuild', 'offline',
 	]);
 
 	function setFlag(k, v) {
@@ -333,7 +336,7 @@ function readTextInput(flags) {
 	return '';
 }
 
-async function apiRequest(method, routePath, { query = null, body = null, port = DEFAULT_PORT, auth = true } = {}) {
+async function apiRequest(method, routePath, { query = null, body = null, port = DEFAULT_PORT, auth = true, retries = 3 } = {}) {
 	const url = new URL(`http://127.0.0.1:${port}${routePath}`);
 	if (query) {
 		for (const [k, v] of Object.entries(query)) {
@@ -344,12 +347,14 @@ async function apiRequest(method, routePath, { query = null, body = null, port =
 	}
 
 	const headers = {
-		'User-Agent': 'zmind-cli/1.0',
+		'User-Agent': 'zmind-cli/1.1',
 	};
 	if (auth) {
 		const token = readToken();
 		if (!token) {
-			throw new Error(`Token not found at ${TOKEN_PATH}. Make sure Zotero is running with the zotero-mind-bridge plugin enabled.`);
+			const e = new Error(`Token not found at ${TOKEN_PATH}. Make sure Zotero is running with the zotero-mind-bridge plugin enabled.`);
+			e.code = 'ECONNREFUSED';
+			throw e;
 		}
 		headers['X-Zmind-Token'] = token;
 	}
@@ -360,31 +365,63 @@ async function apiRequest(method, routePath, { query = null, body = null, port =
 		payload = JSON.stringify(body);
 	}
 
-	let res;
-	try {
-		res = await fetch(url, {
-			method,
-			headers,
-			body: payload,
-		});
-	}
-	catch (err) {
-		throw new Error(`Cannot connect to Zotero at http://127.0.0.1:${port} (${err.cause?.code || err.message}). Is Zotero running?`);
-	}
+	const backoffMs = [120, 260, 520];
+	for (let attempt = 0; attempt <= retries; attempt++) {
+		let res;
+		try {
+			res = await fetch(url, {
+				method,
+				headers,
+				body: payload,
+			});
+		}
+		catch (err) {
+			const causeCode = String(err?.cause?.code || '');
+			const msg = String(err?.message || '');
+			if (causeCode === 'ECONNREFUSED' || /ECONNREFUSED/i.test(msg)) {
+				const e = new Error(`Cannot connect to Zotero at http://127.0.0.1:${port} (ECONNREFUSED). Is Zotero running?`);
+				e.code = 'ECONNREFUSED';
+				throw e;
+			}
+			if (attempt < retries) {
+				const delay = (backoffMs[attempt] || 520) + Math.floor(Math.random() * 60);
+				await new Promise(r => setTimeout(r, delay));
+				continue;
+			}
+			const e = new Error(`Transient connection failure to Zotero at http://127.0.0.1:${port} (${causeCode || msg}).`);
+			e.code = causeCode || 'TRANSIENT_ERROR';
+			throw e;
+		}
 
-	const raw = await res.text();
-	let data;
-	try {
-		data = JSON.parse(raw);
-	}
-	catch (_) {
-		throw new Error(`Unexpected response (${res.status}) from ${routePath}: ${raw.slice(0, 200)}`);
-	}
+		const raw = await res.text();
+		let data;
+		try {
+			data = JSON.parse(raw);
+		}
+		catch (_) {
+			if (res.status >= 500 && attempt < retries) {
+				const delay = (backoffMs[attempt] || 520) + Math.floor(Math.random() * 60);
+				await new Promise(r => setTimeout(r, delay));
+				continue;
+			}
+			throw new Error(`Unexpected response (${res.status}) from ${routePath}: ${raw.slice(0, 200)}`);
+		}
 
-	if (!res.ok || data.ok === false) {
-		throw new Error(data.error || `HTTP ${res.status} error from ${routePath}`);
+		if ((res.status === 503 || res.status === 429 || data?.code === 'BUSY' || /SQLITE_BUSY/i.test(data?.error || '')) && attempt < retries) {
+			const delay = (backoffMs[attempt] || 520) + Math.floor(Math.random() * 60);
+			await new Promise(r => setTimeout(r, delay));
+			continue;
+		}
+
+		if (!res.ok || data.ok === false) {
+			const err = new Error(data.error || `HTTP ${res.status} error from ${routePath}`);
+			err.status = res.status;
+			err.code = data.code || (res.status === 409 ? 'CONFLICT' : `HTTP_${res.status}`);
+			err.data = data;
+			throw err;
+		}
+		return data;
 	}
-	return data;
 }
 
 function outputResult(data, asJson, formatter) {
@@ -1610,13 +1647,22 @@ async function main() {
 
 	if (cmd === 'plan' || cmd === 'plans') {
 		const action = sub || 'list';
+		const actorName = (flags.actor && flags.actor !== true)
+			? String(flags.actor).trim()
+			: String(process.env.ZMIND_ACTOR || 'cli').trim();
+		const ifRevVal = (flags['if-rev'] !== undefined && flags['if-rev'] !== true) ? Number(flags['if-rev']) : undefined;
+		const opIdVal = (flags['op-id'] && flags['op-id'] !== true) ? String(flags['op-id']).trim() : '';
+		const forceOffline = Boolean(flags.offline);
+
 		const tryBridge = async (method, routePath, opts = {}) => {
+			if (forceOffline) return null;
 			try {
 				return await apiRequest(method, routePath, { port, ...opts });
 			}
 			catch (err) {
-				const msg = String(err?.message || '');
-				if (/ECONNREFUSED|ECONNRESET|fetch failed|Cannot reach|connect/i.test(msg)) {
+				// Only fall back to local file when Zotero is genuinely not listening (ECONNREFUSED),
+				// NEVER on transient ECONNRESET / timeout / 5xx (prevents split-brain overwrite)
+				if (err?.code === 'ECONNREFUSED') {
 					return null;
 				}
 				throw err;
@@ -1647,22 +1693,31 @@ async function main() {
 			return `${statusIcon(st)} ${kindTag}${n.title}${prog}  [${n.id}]${timePart}${delivPart}${critPart}${docsPart}`;
 		};
 
-		const buildScheduleFromFlags = (base = null) => {
+		const buildScheduleUpdateFromFlags = () => {
 			if (flags.clear || flags['clear-time']) {
-				return { date: '', endDate: '', startTime: '', endTime: '' };
+				return { schedule: { date: '', endDate: '', startTime: '', endTime: '' } };
 			}
 			if (flags.preset && flags.preset !== true) {
-				return buildPresetSchedule(flags.preset);
+				return { schedule: buildPresetSchedule(flags.preset) };
 			}
-			const hasAny = flags.date !== undefined || flags['end-date'] !== undefined
-				|| flags.start !== undefined || flags.end !== undefined;
-			if (!hasAny) return undefined;
-			const cur = base || { date: '', endDate: '', startTime: '', endTime: '' };
+			const patch = {};
+			if (flags.date !== undefined && flags.date !== true) patch.date = String(flags.date);
+			if (flags['end-date'] !== undefined && flags['end-date'] !== true) patch.endDate = String(flags['end-date']);
+			if (flags.start !== undefined && flags.start !== true) patch.startTime = String(flags.start);
+			if (flags.end !== undefined && flags.end !== true) patch.endTime = String(flags.end);
+			if (!Object.keys(patch).length) return {};
+			return { schedulePatch: patch };
+		};
+
+		const buildInitialScheduleFromFlags = () => {
+			const res = buildScheduleUpdateFromFlags();
+			if (res.schedule) return res.schedule;
+			if (!res.schedulePatch) return null;
 			const next = {
-				date: flags.date !== undefined && flags.date !== true ? String(flags.date) : cur.date,
-				endDate: flags['end-date'] !== undefined && flags['end-date'] !== true ? String(flags['end-date']) : cur.endDate,
-				startTime: flags.start !== undefined && flags.start !== true ? String(flags.start) : cur.startTime,
-				endTime: flags.end !== undefined && flags.end !== true ? String(flags.end) : cur.endTime,
+				date: res.schedulePatch.date || '',
+				endDate: res.schedulePatch.endDate || '',
+				startTime: res.schedulePatch.startTime || '',
+				endTime: res.schedulePatch.endTime || '',
 			};
 			if (!next.date && (next.startTime || next.endTime)) {
 				const d = new Date();
@@ -1766,7 +1821,7 @@ async function main() {
 				const n = d.node;
 				console.log(formatPlanLine(n));
 				if (d.parent) console.log(`Parent:      ${d.parent.title} [${d.parent.id}]`);
-				console.log(`Kind:        ${n.kind || 'plan'} | Status: ${n.status} (effective: ${n.time?.effectiveState || n.status}) | Pos: (${n.x}, ${n.y})`);
+				console.log(`Kind:        ${n.kind || 'plan'} | Status: ${n.status} (effective: ${n.time?.effectiveState || n.status}) | Rev: ${n.rev || 1} (${n.updatedBy || 'ui'}) | Pos: (${n.x}, ${n.y})`);
 				if (n.deliverable) console.log(`Deliverable: ${n.deliverable}`);
 				if (n.criteria) console.log(`Criteria:    ${n.criteria}`);
 				if (n.note) console.log(`Note:        ${n.note}`);
@@ -1805,8 +1860,10 @@ async function main() {
 				deliverable: delivVal,
 				criteria: critVal,
 				status: flags.status && flags.status !== true ? String(flags.status) : 'todo',
-				schedule: buildScheduleFromFlags() || null,
+				schedule: buildInitialScheduleFromFlags(),
 				docs,
+				actor: actorName,
+				opId: opIdVal || undefined,
 			};
 			if (flags.x !== undefined && flags.x !== true) body.x = Number(flags.x);
 			if (flags.y !== undefined && flags.y !== true) body.y = Number(flags.y);
@@ -1822,11 +1879,13 @@ async function main() {
 
 		if (action === 'update') {
 			const ref = rest[0];
-			if (!ref) throw new Error('Usage: zmind plan update <ref> [--title "..."] [--status S] [--note "..."] [--date ...] [--start ...] [--end ...] [--clear-time]');
-			const body = { ref };
+			if (!ref) throw new Error('Usage: zmind plan update <ref> [--title "..."] [--status S] [--note "..."] [--append-note "..."] [--date ...] [--start ...] [--end ...] [--clear-time] [--if-rev N]');
+			const body = { ref, actor: actorName };
+			if (ifRevVal !== undefined) body.ifRev = ifRevVal;
 			if (flags.title !== undefined && flags.title !== true) body.title = String(flags.title);
 			if (flags.kind !== undefined && flags.kind !== true) body.kind = String(flags.kind);
 			if (flags.note !== undefined && flags.note !== true) body.note = String(flags.note);
+			if (flags['append-note'] !== undefined && flags['append-note'] !== true) body.appendNote = String(flags['append-note']);
 			if (flags['clear-deliverable']) body.deliverable = '';
 			else if (flags.deliverable !== undefined && flags.deliverable !== true) body.deliverable = String(flags.deliverable);
 			else if (flags.output !== undefined && flags.output !== true) body.deliverable = String(flags.output);
@@ -1835,77 +1894,77 @@ async function main() {
 			else if (flags.dod !== undefined && flags.dod !== true) body.criteria = String(flags.dod);
 			if (flags.status !== undefined && flags.status !== true) body.status = String(flags.status);
 			if (flags.collapsed !== undefined) body.collapsed = String(flags.collapsed) !== 'false';
+			if (flags['add-doc'] && flags['add-doc'] !== true) {
+				body.addDocs = String(flags['add-doc']).split(',').map(s => s.trim()).filter(Boolean);
+			}
+			if (flags['remove-doc'] && flags['remove-doc'] !== true) {
+				body.removeDocs = String(flags['remove-doc']).split(',').map(s => s.trim()).filter(Boolean);
+			}
 			if (flags.x !== undefined && flags.x !== true) body.x = Number(flags.x);
 			if (flags.y !== undefined && flags.y !== true) body.y = Number(flags.y);
 
-			// Preserve existing schedule fields when updating partial time flags
-			let existingSchedule = null;
-			if (!flags.clear && !flags['clear-time'] && !flags.preset
-				&& (flags.date !== undefined || flags['end-date'] !== undefined || flags.start !== undefined || flags.end !== undefined)) {
-				const cur = (await tryBridge('GET', '/mind/plan/get', { query: { ref } })) || getPlanLocal(ref);
-				existingSchedule = cur?.node?.schedule || null;
-			}
-			const sched = buildScheduleFromFlags(existingSchedule);
-			if (sched !== undefined) body.schedule = sched;
+			// Server-side atomic partial schedulePatch (no GET -> POST race!)
+			const schedPatch = buildScheduleUpdateFromFlags();
+			Object.assign(body, schedPatch);
 
 			let data = await tryBridge('POST', '/mind/plan/update', { body });
 			if (!data) data = updatePlanLocal(ref, body);
 			outputResult(data, asJson, (d) => {
-				console.log(`Updated plan: ${formatPlanLine(d.node)}`);
+				console.log(`Updated plan [rev:${d.node.rev || 1}]: ${formatPlanLine(d.node)}`);
 			});
 			return;
 		}
 
 		if (action === 'done') {
 			const ref = rest[0];
-			if (!ref) throw new Error('Usage: zmind plan done <ref>');
-			let data = await tryBridge('POST', '/mind/plan/update', { body: { ref, status: 'done' } });
-			if (!data) data = updatePlanLocal(ref, { status: 'done' });
+			if (!ref) throw new Error('Usage: zmind plan done <ref> [--if-rev N]');
+			const body = { ref, status: 'done', actor: actorName, ifRev: ifRevVal };
+			let data = await tryBridge('POST', '/mind/plan/update', { body });
+			if (!data) data = updatePlanLocal(ref, body);
 			outputResult(data, asJson, (d) => console.log(`Completed: ${formatPlanLine(d.node)}`));
 			return;
 		}
 
 		if (action === 'undone' || action === 'reopen' || action === 'todo') {
 			const ref = rest[0];
-			if (!ref) throw new Error(`Usage: zmind plan ${action} <ref>`);
-			let data = await tryBridge('POST', '/mind/plan/update', { body: { ref, status: 'todo' } });
-			if (!data) data = updatePlanLocal(ref, { status: 'todo' });
+			if (!ref) throw new Error(`Usage: zmind plan ${action} <ref> [--if-rev N]`);
+			const body = { ref, status: 'todo', actor: actorName, ifRev: ifRevVal };
+			let data = await tryBridge('POST', '/mind/plan/update', { body });
+			if (!data) data = updatePlanLocal(ref, body);
 			outputResult(data, asJson, (d) => console.log(`Reopened: ${formatPlanLine(d.node)}`));
 			return;
 		}
 
 		if (action === 'toggle') {
 			const ref = rest[0];
-			if (!ref) throw new Error('Usage: zmind plan toggle <ref>');
-			let data = await tryBridge('POST', '/mind/plan/toggle', { body: { ref } });
-			if (!data) data = togglePlanDoneLocal(ref);
+			if (!ref) throw new Error('Usage: zmind plan toggle <ref> [--if-rev N]');
+			const body = { ref, actor: actorName, ifRev: ifRevVal };
+			let data = await tryBridge('POST', '/mind/plan/toggle', { body });
+			if (!data) data = togglePlanDoneLocal(ref, body);
 			outputResult(data, asJson, (d) => console.log(`Toggled: ${formatPlanLine(d.node)}`));
 			return;
 		}
 
 		if (action === 'status') {
 			const [ref, nextStatus] = rest;
-			if (!ref || !nextStatus) throw new Error('Usage: zmind plan status <ref> <todo|in_progress|done|paused>');
-			let data = await tryBridge('POST', '/mind/plan/update', { body: { ref, status: nextStatus } });
-			if (!data) data = updatePlanLocal(ref, { status: nextStatus });
+			if (!ref || !nextStatus) throw new Error('Usage: zmind plan status <ref> <todo|in_progress|done|paused> [--if-rev N]');
+			const body = { ref, status: nextStatus, actor: actorName, ifRev: ifRevVal };
+			let data = await tryBridge('POST', '/mind/plan/update', { body });
+			if (!data) data = updatePlanLocal(ref, body);
 			outputResult(data, asJson, (d) => console.log(`Updated status: ${formatPlanLine(d.node)}`));
 			return;
 		}
 
 		if (action === 'schedule' || action === 'time') {
 			const ref = rest[0];
-			if (!ref) throw new Error('Usage: zmind plan schedule <ref> [--date YYYY-MM-DD] [--end-date YYYY-MM-DD] [--start HH:mm] [--end HH:mm] [--preset now1h|today|tomorrow|weekend] [--clear]');
-			let existingSchedule = null;
-			if (!flags.clear && !flags['clear-time'] && !flags.preset) {
-				const cur = (await tryBridge('GET', '/mind/plan/get', { query: { ref } })) || getPlanLocal(ref);
-				existingSchedule = cur?.node?.schedule || null;
-			}
-			const schedule = buildScheduleFromFlags(existingSchedule);
-			if (schedule === undefined) {
+			if (!ref) throw new Error('Usage: zmind plan schedule <ref> [--date YYYY-MM-DD] [--end-date YYYY-MM-DD] [--start HH:mm] [--end HH:mm] [--preset now1h|today|tomorrow|weekend] [--clear] [--if-rev N]');
+			const schedPatch = buildScheduleUpdateFromFlags();
+			if (!schedPatch.schedule && !schedPatch.schedulePatch) {
 				throw new Error('Provide at least one of --date, --end-date, --start, --end, --preset, or --clear.');
 			}
-			let data = await tryBridge('POST', '/mind/plan/update', { body: { ref, schedule } });
-			if (!data) data = updatePlanLocal(ref, { schedule });
+			const body = { ref, actor: actorName, ifRev: ifRevVal, ...schedPatch };
+			let data = await tryBridge('POST', '/mind/plan/update', { body });
+			if (!data) data = updatePlanLocal(ref, body);
 			outputResult(data, asJson, (d) => console.log(`Scheduled: ${formatPlanLine(d.node)}`));
 			return;
 		}
@@ -1913,27 +1972,55 @@ async function main() {
 		if (action === 'move' || action === 'reparent') {
 			const ref = rest[0];
 			if (!ref || (!flags.parent && !flags.root)) {
-				throw new Error('Usage: zmind plan move <ref> (--parent <newParentRef> | --root) [--keep-pos]');
+				throw new Error('Usage: zmind plan move <ref> (--parent <newParentRef> | --root) [--keep-pos] [--if-rev N]');
 			}
 			const body = {
 				ref,
 				parent: flags.parent && flags.parent !== true ? String(flags.parent) : null,
 				root: Boolean(flags.root),
 				keepPos: Boolean(flags['keep-pos']),
+				actor: actorName,
+				ifRev: ifRevVal,
 			};
 			let data = await tryBridge('POST', '/mind/plan/move', { body });
-			if (!data) data = movePlanLocal(ref, { parent: body.parent, root: body.root, autoPosition: !body.keepPos });
+			if (!data) data = movePlanLocal(ref, { parent: body.parent, root: body.root, autoPosition: !body.keepPos, ifRev: ifRevVal, actor: actorName });
 			outputResult(data, asJson, (d) => console.log(`Moved plan: ${formatPlanLine(d.node)}`));
 			return;
 		}
 
 		if (action === 'delete' || action === 'rm') {
 			const ref = rest[0];
-			if (!ref) throw new Error('Usage: zmind plan delete <ref> [--keep-children]');
-			const body = { ref, keepChildren: Boolean(flags['keep-children']) };
+			if (!ref) throw new Error('Usage: zmind plan delete <ref> [--keep-children] [--if-rev N]');
+			const body = { ref, keepChildren: Boolean(flags['keep-children']), actor: actorName, ifRev: ifRevVal };
 			let data = await tryBridge('POST', '/mind/plan/delete', { body });
-			if (!data) data = deletePlanLocal(ref, { keepChildren: body.keepChildren });
+			if (!data) data = deletePlanLocal(ref, { keepChildren: body.keepChildren, ifRev: ifRevVal, actor: actorName });
 			outputResult(data, asJson, (d) => console.log(`Deleted ${d.count} plan node(s): ${d.deletedIds.join(', ')}`));
+			return;
+		}
+
+		if (action === 'batch') {
+			let rawJson = '';
+			if (flags.file && flags.file !== true) rawJson = fs.readFileSync(path.resolve(flags.file), 'utf8');
+			else if (flags.stdin) rawJson = fs.readFileSync(0, 'utf8');
+			else if (flags.ops && flags.ops !== true) rawJson = String(flags.ops);
+			else if (rest[0]) rawJson = rest.join(' ');
+			if (!rawJson.trim()) throw new Error('Usage: zmind plan batch (--file ops.json | --stdin | --ops \'[...]\') [--op-id <key>] [--actor <name>]');
+			const parsed = JSON.parse(rawJson);
+			const ops = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.ops) ? parsed.ops : null);
+			if (!ops || !ops.length) throw new Error('batch payload must be a JSON array of ops or { "ops": [...] }.');
+			const body = {
+				ops,
+				opId: opIdVal || parsed?.opId || '',
+				actor: actorName || parsed?.actor || 'cli',
+			};
+			let data = await tryBridge('POST', '/mind/plan/batch', { body });
+			if (!data) data = applyPlanBatchLocal(body);
+			outputResult(data, asJson, (d) => {
+				console.log(`Batch committed (${d.count} step(s), storeRev=${d.rev}${d.replayed ? ', replayed via opId' : ''}).`);
+				if (d.aliases && Object.keys(d.aliases).length) {
+					console.log(`Aliases: ${Object.entries(d.aliases).map(([k, v]) => `${k}=${v}`).join(', ')}`);
+				}
+			});
 			return;
 		}
 
@@ -1957,16 +2044,16 @@ async function main() {
 				const [ref, rawKeys] = docArgs;
 				if (!ref || !rawKeys) throw new Error('Usage: zmind plan doc add <planRef> <itemKey[,key2,...]>');
 				const keys = String(rawKeys).split(',').map(s => s.trim()).filter(Boolean);
-				let data = await tryBridge('POST', '/mind/plan/doc/add', { body: { ref, keys } });
-				if (!data) data = attachPlanDocsLocal(ref, keys.map(k => ({ key: k, title: k, format: 'DOC' })));
+				let data = await tryBridge('POST', '/mind/plan/doc/add', { body: { ref, keys, actor: actorName, ifRev: ifRevVal } });
+				if (!data) data = attachPlanDocsLocal(ref, keys.map(k => ({ key: k, title: k, format: 'DOC' })), { actor: actorName, ifRev: ifRevVal });
 				outputResult(data, asJson, (d) => console.log(`Linked docs on plan: ${formatPlanLine(d.node)}`));
 				return;
 			}
 			if (docAction === 'remove' || docAction === 'rm' || docAction === 'unlink') {
 				const [ref, key] = docArgs;
 				if (!ref || !key) throw new Error('Usage: zmind plan doc remove <planRef> <itemKey>');
-				let data = await tryBridge('POST', '/mind/plan/doc/remove', { body: { ref, key } });
-				if (!data) data = detachPlanDocLocal(ref, key);
+				let data = await tryBridge('POST', '/mind/plan/doc/remove', { body: { ref, key, actor: actorName, ifRev: ifRevVal } });
+				if (!data) data = detachPlanDocLocal(ref, key, { actor: actorName, ifRev: ifRevVal });
 				outputResult(data, asJson, (d) => console.log(`Unlinked [${key}] from plan: ${formatPlanLine(d.node)}`));
 				return;
 			}
@@ -1974,8 +2061,8 @@ async function main() {
 		}
 
 		if (action === 'layout') {
-			let data = await tryBridge('POST', '/mind/plan/layout', { body: {} });
-			if (!data) data = autoLayoutLocal();
+			let data = await tryBridge('POST', '/mind/plan/layout', { body: { actor: actorName } });
+			if (!data) data = autoLayoutLocal(actorName);
 			outputResult(data, asJson, (d) => console.log(`Auto-laid out ${d.count} plan node(s).`));
 			return;
 		}
@@ -2093,10 +2180,15 @@ async function main() {
 main().catch((err) => {
 	const asJson = process.argv.includes('--json');
 	if (asJson) {
-		console.error(JSON.stringify({ ok: false, error: err.message }));
+		if (err?.data && typeof err.data === 'object') {
+			console.error(JSON.stringify(err.data));
+		}
+		else {
+			console.error(JSON.stringify({ ok: false, code: err?.code, error: err.message }));
+		}
 	}
 	else {
 		console.error(`Error: ${err.message}`);
 	}
-	process.exit(1);
+	process.exit(err?.status === 409 || err?.code === 'CONFLICT' ? 2 : 1);
 });

@@ -24,6 +24,43 @@
 	);
 
 	let _token = null;
+	let _libraryWriteQueue = Promise.resolve();
+
+	function withLibraryWriteLock(fn) {
+		let run = _libraryWriteQueue.then(() => fn());
+		_libraryWriteQueue = run.catch(() => {});
+		return run;
+	}
+
+	async function resolveZoteroDocs(rawDocs) {
+		let docs = [];
+		if (!Array.isArray(rawDocs)) return docs;
+		for (let raw of rawDocs) {
+			let k = String(typeof raw === 'string' ? raw : (raw?.key || '')).trim();
+			if (!k) continue;
+			let item = Zotero.Items.getByLibraryAndKey(Zotero.Libraries.userLibraryID, k);
+			if (item && !item.deleted) {
+				let owner = (item.parentItem && !item.parentItem.deleted) ? item.parentItem : item;
+				let format = owner.isNote?.() ? 'NOTE' : 'DOC';
+				if (!owner.isNote?.()) {
+					let att = owner.isAttachment?.() ? owner : (await owner.getBestAttachment?.());
+					if (att?.isPDFAttachment?.()) format = 'PDF';
+					else if (att?.isEPUBAttachment?.()) format = 'EPUB';
+				}
+				let docTitle = owner.isNote?.() ? (owner.getNoteTitle?.() || owner.key) : (owner.getField?.('title') || owner.key);
+				docs.push({ key: owner.key, title: docTitle, format, path: '' });
+			}
+			else {
+				docs.push({
+					key: k,
+					title: typeof raw === 'object' && raw?.title ? raw.title : k,
+					format: typeof raw === 'object' && raw?.format ? raw.format : 'DOC',
+					path: '',
+				});
+			}
+		}
+		return docs;
+	}
 
 	function jsonResponse(status, payload) {
 		return [status, 'application/json; charset=utf-8', JSON.stringify(payload)];
@@ -2281,6 +2318,7 @@
 			return {
 				ok: true,
 				planPath: mp.getPlanPath(),
+				storeRev: store.rev || 1,
 				updatedAt: store.updatedAt,
 				summary: mp.getSummary(nowMs),
 				nodes,
@@ -2303,6 +2341,7 @@
 			return {
 				ok: true,
 				planPath: mp.getPlanPath(),
+				storeRev: store.rev || 1,
 				updatedAt: store.updatedAt,
 				summary,
 				activeNodes,
@@ -2332,6 +2371,7 @@
 			return {
 				ok: true,
 				planPath: mp.getPlanPath(),
+				storeRev: store.rev || 1,
 				node: { ...node, time: mp.evaluateNodeTime(node, nowMs), subtreeProgress: mp.getSubtreeProgress(node.id) },
 				parent: parent ? { ...parent, time: mp.evaluateNodeTime(parent, nowMs) } : null,
 				children,
@@ -2358,30 +2398,7 @@
 				parentId = p.id;
 			}
 
-			// Resolve Zotero doc keys to rich doc metadata
-			let docs = [];
-			if (Array.isArray(body.docs)) {
-				for (let raw of body.docs) {
-					let k = String(typeof raw === 'string' ? raw : (raw?.key || '')).trim();
-					if (!k) continue;
-					let item = Zotero.Items.getByLibraryAndKey(Zotero.Libraries.userLibraryID, k);
-					if (item && !item.deleted) {
-						let owner = (item.parentItem && !item.parentItem.deleted) ? item.parentItem : item;
-						let format = owner.isNote?.() ? 'NOTE' : 'DOC';
-						if (!owner.isNote?.()) {
-							let att = owner.isAttachment?.() ? owner : (await owner.getBestAttachment?.());
-							if (att?.isPDFAttachment?.()) format = 'PDF';
-							else if (att?.isEPUBAttachment?.()) format = 'EPUB';
-						}
-						let docTitle = owner.isNote?.() ? (owner.getNoteTitle?.() || owner.key) : (owner.getField?.('title') || owner.key);
-						docs.push({ key: owner.key, title: docTitle, format, path: '' });
-					}
-					else {
-						docs.push({ key: k, title: typeof raw === 'object' && raw?.title ? raw.title : k, format: 'DOC', path: '' });
-					}
-				}
-			}
-
+			let docs = await resolveZoteroDocs(body.docs || []);
 			let mv = Zotero.getMainWindow()?.ZoteroMindPlanView;
 			let measuredSizes = mv?.isOpen ? mv.measureNodes?.() : null;
 			let node = await mp.createNode({
@@ -2397,11 +2414,14 @@
 				x: body.x !== undefined ? body.x : null,
 				y: body.y !== undefined ? body.y : null,
 				measuredSizes,
+				origin: 'api',
+				actor: String(body.actor || 'cli'),
+				opId: body.opId || '',
 			});
-			await mp.persistNow(false);
 			let nowMs = Date.now();
 			return {
 				ok: true,
+				storeRev: store.rev || 1,
 				node: { ...node, time: mp.evaluateNodeTime(node, nowMs), subtreeProgress: mp.getSubtreeProgress(node.id) },
 			};
 		},
@@ -2420,24 +2440,35 @@
 				|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql)); if (m.length > 1) throw new Error(`Ambiguous plan reference "${ref}"`); return m[0] || null; })();
 			if (!target) throw new Error(`Plan node not found: "${ref}"`);
 
-			mp.recordUndoSnapshot?.();
 			let patch = {};
 			if (body.title !== undefined) patch.title = body.title;
 			if (body.kind !== undefined) patch.kind = body.kind;
 			if (body.note !== undefined) patch.note = body.note;
+			if (body.appendNote !== undefined) patch.appendNote = body.appendNote;
 			if (body.deliverable !== undefined) patch.deliverable = body.deliverable;
 			if (body.criteria !== undefined) patch.criteria = body.criteria;
 			if (body.status !== undefined) patch.status = body.status;
 			if (body.schedule !== undefined) patch.schedule = body.schedule;
+			if (body.schedulePatch !== undefined) patch.schedulePatch = body.schedulePatch;
+			if (Array.isArray(body.addDocs) && body.addDocs.length) {
+				patch.addDocs = await resolveZoteroDocs(body.addDocs);
+			}
+			if (Array.isArray(body.removeDocs) && body.removeDocs.length) {
+				patch.removeDocs = body.removeDocs;
+			}
 			if (body.collapsed !== undefined) patch.collapsed = body.collapsed;
 			if (body.x !== undefined) patch.x = body.x;
 			if (body.y !== undefined) patch.y = body.y;
 
-			let updated = await mp.updateNode(target.id, patch, { immediatePersist: true });
-			await mp.persistNow(false);
+			let updated = await mp.updateNode(target.id, patch, {
+				origin: 'api',
+				actor: String(body.actor || 'cli'),
+				ifRev: body.ifRev,
+			});
 			let nowMs = Date.now();
 			return {
 				ok: true,
+				storeRev: store.rev || 1,
 				node: { ...updated, time: mp.evaluateNodeTime(updated, nowMs), subtreeProgress: mp.getSubtreeProgress(updated.id) },
 			};
 		},
@@ -2446,7 +2477,8 @@
 			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
 			if (!mp) throw new Error('ZoteroMindPlan is not available.');
 			let store = await mp.getState();
-			let ref = String(req.data?.id || req.data?.ref || '').trim();
+			let body = req.data || {};
+			let ref = String(body.id || body.ref || '').trim();
 			if (!ref) throw new Error('id/ref is required.');
 			let ql = ref.toLowerCase();
 			let target = store.nodes.find(n => n.id === ref)
@@ -2454,12 +2486,15 @@
 				|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase() === ql); return m.length === 1 ? m[0] : null; })()
 				|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql)); if (m.length > 1) throw new Error(`Ambiguous plan reference "${ref}"`); return m[0] || null; })();
 			if (!target) throw new Error(`Plan node not found: "${ref}"`);
-			mp.recordUndoSnapshot?.();
-			let updated = await mp.toggleDone(target.id);
-			await mp.persistNow(false);
+			let updated = await mp.toggleDone(target.id, {
+				origin: 'api',
+				actor: String(body.actor || 'cli'),
+				ifRev: body.ifRev,
+			});
 			let nowMs = Date.now();
 			return {
 				ok: true,
+				storeRev: store.rev || 1,
 				node: { ...updated, time: mp.evaluateNodeTime(updated, nowMs), subtreeProgress: mp.getSubtreeProgress(updated.id) },
 			};
 		},
@@ -2484,12 +2519,15 @@
 			let moved = await mp.reparentNode(target.id, nextParentId, {
 				autoPosition: body.keepPos ? false : true,
 				shiftSubtree: true,
+				origin: 'api',
+				actor: String(body.actor || 'cli'),
+				ifRev: body.ifRev,
 			});
 			if (!moved) throw new Error('Cannot reparent node (cycle or invalid target).');
-			await mp.persistNow(false);
 			let nowMs = Date.now();
 			return {
 				ok: true,
+				storeRev: store.rev || 1,
 				node: { ...moved, time: mp.evaluateNodeTime(moved, nowMs), subtreeProgress: mp.getSubtreeProgress(moved.id) },
 			};
 		},
@@ -2507,9 +2545,12 @@
 				|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase() === ql); return m.length === 1 ? m[0] : null; })()
 				|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql)); if (m.length > 1) throw new Error(`Ambiguous plan reference "${ref}"`); return m[0] || null; })();
 			if (!target) throw new Error(`Plan node not found: "${ref}"`);
-			let deletedIds = await mp.deleteNode(target.id, !body.keepChildren);
-			await mp.persistNow(false);
-			return { ok: true, deletedIds, count: deletedIds.length };
+			let deletedIds = await mp.deleteNode(target.id, !body.keepChildren, {
+				origin: 'api',
+				actor: String(body.actor || 'cli'),
+				ifRev: body.ifRev,
+			});
+			return { ok: true, storeRev: store.rev || 1, deletedIds, count: deletedIds.length };
 		},
 
 		'POST /mind/plan/doc/add': async (req) => {
@@ -2528,36 +2569,16 @@
 
 			let keys = Array.isArray(body.keys) ? body.keys : (body.key ? [body.key] : []);
 			if (!keys.length) throw new Error('At least one document key is required.');
-			mp.recordUndoSnapshot?.();
-			let added = [];
-			for (let rawKey of keys) {
-				let k = String(rawKey || '').trim();
-				if (!k) continue;
-				let docInfo = { key: k, title: k, format: 'DOC', path: '' };
-				let item = Zotero.Items.getByLibraryAndKey(Zotero.Libraries.userLibraryID, k);
-				if (item && !item.deleted) {
-					let owner = (item.parentItem && !item.parentItem.deleted) ? item.parentItem : item;
-					let format = owner.isNote?.() ? 'NOTE' : 'DOC';
-					if (!owner.isNote?.()) {
-						let att = owner.isAttachment?.() ? owner : (await owner.getBestAttachment?.());
-						if (att?.isPDFAttachment?.()) format = 'PDF';
-						else if (att?.isEPUBAttachment?.()) format = 'EPUB';
-					}
-					docInfo = {
-						key: owner.key,
-						title: owner.isNote?.() ? (owner.getNoteTitle?.() || owner.key) : (owner.getField?.('title') || owner.key),
-						format,
-						path: '',
-					};
-				}
-				await mp.attachDoc(target.id, docInfo);
-				added.push(docInfo);
-			}
-			await mp.persistNow(false);
-			let updated = store.nodes.find(n => n.id === target.id) || target;
+			let added = await resolveZoteroDocs(keys);
+			let updated = await mp.updateNode(target.id, { addDocs: added }, {
+				origin: 'api',
+				actor: String(body.actor || 'cli'),
+				ifRev: body.ifRev,
+			});
 			let nowMs = Date.now();
 			return {
 				ok: true,
+				storeRev: store.rev || 1,
 				added,
 				node: { ...updated, time: mp.evaluateNodeTime(updated, nowMs), subtreeProgress: mp.getSubtreeProgress(updated.id) },
 			};
@@ -2577,27 +2598,44 @@
 				|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase() === ql); return m.length === 1 ? m[0] : null; })()
 				|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql)); if (m.length > 1) throw new Error(`Ambiguous plan reference "${ref}"`); return m[0] || null; })();
 			if (!target) throw new Error(`Plan node not found: "${ref}"`);
-			mp.recordUndoSnapshot?.();
-			await mp.detachDoc(target.id, key);
-			await mp.persistNow(false);
-			let updated = store.nodes.find(n => n.id === target.id) || target;
+			let updated = await mp.updateNode(target.id, { removeDocs: [key] }, {
+				origin: 'api',
+				actor: String(body.actor || 'cli'),
+				ifRev: body.ifRev,
+			});
 			let nowMs = Date.now();
 			return {
 				ok: true,
+				storeRev: store.rev || 1,
 				removedKey: key,
 				node: { ...updated, time: mp.evaluateNodeTime(updated, nowMs), subtreeProgress: mp.getSubtreeProgress(updated.id) },
 			};
 		},
 
-		'POST /mind/plan/layout': async () => {
+		'POST /mind/plan/layout': async (req) => {
 			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
 			if (!mp) throw new Error('ZoteroMindPlan is not available.');
 			let mv = Zotero.getMainWindow()?.ZoteroMindPlanView;
 			let measuredSizes = mv?.isOpen ? mv.measureNodes?.() : null;
-			await mp.autoLayout(measuredSizes);
-			await mp.persistNow(false);
+			await mp.autoLayout(measuredSizes, { origin: 'api', actor: String(req.data?.actor || 'cli') });
 			let store = await mp.getState();
-			return { ok: true, count: store.nodes.length };
+			return { ok: true, storeRev: store.rev || 1, count: store.nodes.length };
+		},
+
+		'POST /mind/plan/batch': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let body = req.data || {};
+			let mv = Zotero.getMainWindow()?.ZoteroMindPlanView;
+			let measuredSizes = mv?.isOpen ? mv.measureNodes?.() : null;
+			return await mp.applyBatch({
+				ops: body.ops,
+				opId: body.opId || '',
+				actor: String(body.actor || 'cli'),
+				origin: 'api',
+				measuredSizes,
+				resolveDocs: resolveZoteroDocs,
+			});
 		},
 
 		'POST /mind/plan/archive': async (req) => {
@@ -2605,10 +2643,11 @@
 			if (!mp) throw new Error('ZoteroMindPlan is not available.');
 			let store = await mp.getState();
 			let body = req.data || {};
+			let actor = String(body.actor || 'cli');
 			let mode = String(body.mode || (body.done ? 'done' : (body.ref || body.id ? 'node' : 'expired'))).toLowerCase();
 			let dryRun = Boolean(body.dryRun);
 			if (mode === 'done') {
-				return await mp.archiveCompleted({ dryRun });
+				return await mp.archiveCompleted({ dryRun, origin: 'api', actor });
 			}
 			if (mode === 'node') {
 				let ref = String(body.id || body.ref || '').trim();
@@ -2619,10 +2658,10 @@
 					|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase() === ql); return m.length === 1 ? m[0] : null; })()
 					|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql)); if (m.length > 1) throw new Error(`Ambiguous plan reference "${ref}"`); return m[0] || null; })();
 				if (!target) throw new Error(`Plan node not found: "${ref}"`);
-				return await mp.archiveNode(target.id, { includeSubtree: body.subtree !== false, dryRun });
+				return await mp.archiveNode(target.id, { includeSubtree: body.subtree !== false, dryRun, origin: 'api', actor });
 			}
 			let days = body.days !== undefined && body.days !== null ? Number(body.days) : null;
-			return await mp.archiveExpired({ days, reason: 'manual-expired', dryRun });
+			return await mp.archiveExpired({ days, reason: 'manual-expired', dryRun, origin: 'api', actor });
 		},
 
 		'GET /mind/plan/archive/list': async (req) => {
@@ -2660,7 +2699,7 @@
 			if (!date) throw new Error('date (YYYY-MM-DD) is required.');
 			let mv = Zotero.getMainWindow()?.ZoteroMindPlanView;
 			let measuredSizes = mv?.isOpen ? mv.measureNodes?.() : null;
-			return await mp.restoreArchived(date, id, measuredSizes);
+			return await mp.restoreArchived(date, id, measuredSizes, { origin: 'api', actor: String(body.actor || 'cli') });
 		},
 
 		'POST /mind/plan/settings': async (req) => {
@@ -2670,7 +2709,7 @@
 			let patch = {};
 			if (body.autoArchiveEnabled !== undefined) patch.autoArchiveEnabled = Boolean(body.autoArchiveEnabled);
 			if (body.autoArchiveDays !== undefined) patch.autoArchiveDays = Number(body.autoArchiveDays);
-			let res = await mp.updateSettings(patch);
+			let res = await mp.updateSettings(patch, { origin: 'api', actor: String(body.actor || 'cli') });
 			return { ok: true, ...res };
 		},
 
@@ -2718,12 +2757,32 @@
 						if (!handler) {
 							return jsonResponse(405, { ok: false, error: `Method ${request.method} not allowed.` });
 						}
-						let result = await handler(request);
+						let isLibraryWrite = request.method === 'POST'
+							&& !routePath.startsWith('/mind/plan/')
+							&& !routePath.startsWith('/mind/graph/')
+							&& !routePath.startsWith('/mind/reader/');
+						let result = isLibraryWrite
+							? await withLibraryWriteLock(() => handler(request))
+							: await handler(request);
 						return jsonResponse(200, result);
 					}
 					catch (e) {
 						Zotero.logError(e);
-						return jsonResponse(400, { ok: false, error: e?.message || String(e) });
+						if (e?.code === 'CONFLICT' || e?.status === 409) {
+							return jsonResponse(409, {
+								ok: false,
+								code: 'CONFLICT',
+								error: e.message || 'Version conflict',
+								expectedRev: e.expectedRev,
+								currentRev: e.currentRev,
+								currentNode: e.currentNode,
+							});
+						}
+						let msg = e?.message || String(e);
+						if (/SQLITE_BUSY|database is locked/i.test(msg)) {
+							return jsonResponse(503, { ok: false, code: 'BUSY', error: msg });
+						}
+						return jsonResponse(400, { ok: false, error: msg });
 					}
 				},
 			};
