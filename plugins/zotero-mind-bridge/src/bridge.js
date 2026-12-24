@@ -2230,6 +2230,7 @@
 			let store = await mp.getState();
 			let nowMs = Date.now();
 			let status = String(req.searchParams.get('status') || '').trim().toLowerCase();
+			let kind = String(req.searchParams.get('kind') || '').trim().toLowerCase();
 			let query = String(req.searchParams.get('query') || '').trim().toLowerCase();
 			let parentRef = String(req.searchParams.get('parent') || '').trim();
 			let docKey = String(req.searchParams.get('doc') || '').trim();
@@ -2264,10 +2265,13 @@
 			})).filter((n) => {
 				if (parentRef && (n.parentId || null) !== parentIdFilter) return false;
 				if (status && n.time.effectiveState !== status && n.status !== status) return false;
+				if (kind && (n.kind || 'plan') !== mp.normalizeKind(kind)) return false;
 				if (docKey && !(n.docs || []).some(d => d.key === docKey)) return false;
 				if (query) {
 					let hit = (n.title || '').toLowerCase().includes(query)
 						|| (n.note || '').toLowerCase().includes(query)
+						|| (n.deliverable || '').toLowerCase().includes(query)
+						|| (n.criteria || '').toLowerCase().includes(query)
 						|| (n.docs || []).some(d => (d.title || '').toLowerCase().includes(query));
 					if (!hit) return false;
 				}
@@ -2378,15 +2382,21 @@
 				}
 			}
 
+			let mv = Zotero.getMainWindow()?.ZoteroMindPlanView;
+			let measuredSizes = mv?.isOpen ? mv.measureNodes?.() : null;
 			let node = await mp.createNode({
 				parentId,
+				kind: body.kind || 'plan',
 				title,
 				note: body.note || '',
+				deliverable: body.deliverable || '',
+				criteria: body.criteria || '',
 				status: body.status || 'todo',
 				schedule: body.schedule || null,
 				docs,
 				x: body.x !== undefined ? body.x : null,
 				y: body.y !== undefined ? body.y : null,
+				measuredSizes,
 			});
 			await mp.persistNow(false);
 			let nowMs = Date.now();
@@ -2413,7 +2423,10 @@
 			mp.recordUndoSnapshot?.();
 			let patch = {};
 			if (body.title !== undefined) patch.title = body.title;
+			if (body.kind !== undefined) patch.kind = body.kind;
 			if (body.note !== undefined) patch.note = body.note;
+			if (body.deliverable !== undefined) patch.deliverable = body.deliverable;
+			if (body.criteria !== undefined) patch.criteria = body.criteria;
 			if (body.status !== undefined) patch.status = body.status;
 			if (body.schedule !== undefined) patch.schedule = body.schedule;
 			if (body.collapsed !== undefined) patch.collapsed = body.collapsed;
@@ -2579,7 +2592,9 @@
 		'POST /mind/plan/layout': async () => {
 			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
 			if (!mp) throw new Error('ZoteroMindPlan is not available.');
-			await mp.autoLayout();
+			let mv = Zotero.getMainWindow()?.ZoteroMindPlanView;
+			let measuredSizes = mv?.isOpen ? mv.measureNodes?.() : null;
+			await mp.autoLayout(measuredSizes);
 			await mp.persistNow(false);
 			let store = await mp.getState();
 			return { ok: true, count: store.nodes.length };

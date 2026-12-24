@@ -136,15 +136,19 @@ Commands:
   graph categories       List relation categories
   graph stats            Show knowledge graph summary & path (~/Zotero/mind-graph/graph.json)
 
-  plan list              List all plans as tree [--flat] [--status todo|in_progress|active-now|overdue|done|paused]
+  plan list              List all plans as tree [--flat] [--kind plan|deliverable|criterion]
+                                                [--status todo|in_progress|active-now|overdue|done|paused]
                                                 [--query q] [--parent <id|title|root>] [--doc <itemKey>]
-  plan get <ref>         Show plan details, parent, children, time & linked docs (by ID or title)
+  plan get <ref>         Show plan details, kind, deliverable, criteria, time & linked docs
   plan stats             Show plan summary, active time-range & overdue items (~/Zotero/mind-plan/plans.json)
-  plan create <title>    Create root or child plan [--parent <ref>] [--status S] [--note "..."]
+  plan create <title>    Create root or child plan [--parent <ref>] [--kind plan|deliverable|criterion]
+                                                   [--deliverable "..."] [--criteria "..."] [--status S] [--note "..."]
                                                    [--date YYYY-MM-DD] [--end-date YYYY-MM-DD]
                                                    [--start HH:mm] [--end HH:mm] [--preset now1h|today|tomorrow|weekend]
                                                    [--doc k1,k2] [--x N] [--y N]
-  plan update <ref>      Update plan [--title "..."] [--note "..."] [--status S]
+  plan update <ref>      Update plan [--title "..."] [--kind plan|deliverable|criterion]
+                                     [--deliverable "..."] [--criteria "..."] [--clear-deliverable] [--clear-criteria]
+                                     [--note "..."] [--status S]
                                      [--date YYYY-MM-DD] [--end-date YYYY-MM-DD] [--start HH:mm] [--end HH:mm]
                                      [--preset now1h|today|tomorrow|weekend] [--clear-time] [--collapsed true|false]
                                      [--x N] [--y N]
@@ -185,7 +189,8 @@ function parseArgs(argv) {
 		'permanent', 'standalone', 'html', 'stdin', 'tree', 'flat',
 		'parents', 'if-not-exists', 'allow-duplicate', 'root',
 		'delete-items', 'colored', 'include-orphans', 'any',
-		'delete-files', 'clear', 'clear-time', 'keep-children', 'keep-pos',
+		'delete-files', 'clear', 'clear-time', 'clear-deliverable', 'clear-criteria',
+		'keep-children', 'keep-pos',
 	]);
 
 	function setFlag(k, v) {
@@ -1619,14 +1624,17 @@ async function main() {
 
 		const formatPlanLine = (n) => {
 			const st = n.time?.effectiveState || n.status || 'todo';
+			const kindTag = n.kind === 'deliverable' ? '[◆产物] ' : (n.kind === 'criterion' ? '[◎标准] ' : '');
 			const prog = n.subtreeProgress?.total > 0 ? ` (${n.subtreeProgress.done}/${n.subtreeProgress.total})` : '';
 			const timePart = n.time?.hasSchedule
 				? `  [${n.time.rangeLabel}${n.time.badgeText && (n.time.isActiveNow || n.time.isOverdue) ? ` · ${n.time.badgeText}` : ''}]`
 				: '';
+			const delivPart = n.deliverable ? `  ◆产物:${n.deliverable}` : '';
+			const critPart = n.criteria ? `  ◎标准:${n.criteria}` : '';
 			const docsPart = n.docs?.length
 				? `  ${n.docs.map(d => `<${d.format || 'DOC'}:${d.key} ${d.title}>`).join(' ')}`
 				: '';
-			return `${statusIcon(st)} ${n.title}${prog}  [${n.id}]${timePart}${docsPart}`;
+			return `${statusIcon(st)} ${kindTag}${n.title}${prog}  [${n.id}]${timePart}${delivPart}${critPart}${docsPart}`;
 		};
 
 		const buildScheduleFromFlags = (base = null) => {
@@ -1681,7 +1689,7 @@ async function main() {
 			outputResult(data, asJson, (d) => {
 				const s = d.summary;
 				console.log(`Plan file: ${d.planPath}`);
-				console.log(`Total: ${s.total} | Done: ${s.done} | Active now: ${s.activeNow} | Overdue: ${s.overdue} | In progress: ${s.inProgress} | Todo: ${s.todo} | Paused: ${s.paused}`);
+				console.log(`Total: ${s.total} | Done: ${s.done} | Active now: ${s.activeNow} | Overdue: ${s.overdue} | In progress: ${s.inProgress} | Todo: ${s.todo} | Paused: ${s.paused}${s.deliverables || s.criteria ? ` | Deliverables: ${s.deliverables || 0} | Criteria: ${s.criteria || 0}` : ''}`);
 				if (d.activeNodes?.length) {
 					console.log('\nActive now:');
 					for (const n of d.activeNodes) console.log(`  ● ${n.title} [${n.id}]  (${n.rangeLabel} · ${n.badgeText})`);
@@ -1697,6 +1705,7 @@ async function main() {
 		if (action === 'list' || action === 'ls') {
 			const query = {};
 			if (flags.status && flags.status !== true) query.status = String(flags.status);
+			if (flags.kind && flags.kind !== true) query.kind = String(flags.kind);
 			if (flags.query && flags.query !== true) query.query = String(flags.query);
 			if (flags.parent && flags.parent !== true) query.parent = String(flags.parent);
 			if (flags.doc && flags.doc !== true) query.doc = String(flags.doc);
@@ -1710,7 +1719,7 @@ async function main() {
 					console.log('(no plan nodes)');
 					return;
 				}
-				const isFiltered = Boolean(query.status || query.query || query.parent || query.doc || flags.flat);
+				const isFiltered = Boolean(query.status || query.kind || query.query || query.parent || query.doc || flags.flat);
 				if (isFiltered) {
 					for (const n of d.nodes) console.log(`  ${formatPlanLine(n)}`);
 					return;
@@ -1746,11 +1755,13 @@ async function main() {
 			outputResult(data, asJson, (d) => {
 				const n = d.node;
 				console.log(formatPlanLine(n));
-				if (d.parent) console.log(`Parent:   ${d.parent.title} [${d.parent.id}]`);
-				console.log(`Status:   ${n.status} (effective: ${n.time?.effectiveState || n.status}) | Pos: (${n.x}, ${n.y})`);
-				if (n.note) console.log(`Note:     ${n.note}`);
+				if (d.parent) console.log(`Parent:      ${d.parent.title} [${d.parent.id}]`);
+				console.log(`Kind:        ${n.kind || 'plan'} | Status: ${n.status} (effective: ${n.time?.effectiveState || n.status}) | Pos: (${n.x}, ${n.y})`);
+				if (n.deliverable) console.log(`Deliverable: ${n.deliverable}`);
+				if (n.criteria) console.log(`Criteria:    ${n.criteria}`);
+				if (n.note) console.log(`Note:        ${n.note}`);
 				if (n.time?.hasSchedule) {
-					console.log(`Schedule: ${n.time.rangeLabel}${n.time.badgeText ? ` (${n.time.badgeText})` : ''}`);
+					console.log(`Schedule:    ${n.time.rangeLabel}${n.time.badgeText ? ` (${n.time.badgeText})` : ''}`);
 				}
 				if (n.docs?.length) {
 					console.log(`Docs (${n.docs.length}):`);
@@ -1770,10 +1781,19 @@ async function main() {
 			const docs = flags.doc && flags.doc !== true
 				? String(flags.doc).split(',').map(s => s.trim()).filter(Boolean)
 				: [];
+			const delivVal = (flags.deliverable && flags.deliverable !== true)
+				? String(flags.deliverable)
+				: ((flags.output && flags.output !== true) ? String(flags.output) : '');
+			const critVal = (flags.criteria && flags.criteria !== true)
+				? String(flags.criteria)
+				: ((flags.dod && flags.dod !== true) ? String(flags.dod) : '');
 			const body = {
 				title,
+				kind: flags.kind && flags.kind !== true ? String(flags.kind) : 'plan',
 				parent: flags.parent && flags.parent !== true ? String(flags.parent) : null,
 				note: flags.note && flags.note !== true ? String(flags.note) : '',
+				deliverable: delivVal,
+				criteria: critVal,
 				status: flags.status && flags.status !== true ? String(flags.status) : 'todo',
 				schedule: buildScheduleFromFlags() || null,
 				docs,
@@ -1795,7 +1815,14 @@ async function main() {
 			if (!ref) throw new Error('Usage: zmind plan update <ref> [--title "..."] [--status S] [--note "..."] [--date ...] [--start ...] [--end ...] [--clear-time]');
 			const body = { ref };
 			if (flags.title !== undefined && flags.title !== true) body.title = String(flags.title);
+			if (flags.kind !== undefined && flags.kind !== true) body.kind = String(flags.kind);
 			if (flags.note !== undefined && flags.note !== true) body.note = String(flags.note);
+			if (flags['clear-deliverable']) body.deliverable = '';
+			else if (flags.deliverable !== undefined && flags.deliverable !== true) body.deliverable = String(flags.deliverable);
+			else if (flags.output !== undefined && flags.output !== true) body.deliverable = String(flags.output);
+			if (flags['clear-criteria']) body.criteria = '';
+			else if (flags.criteria !== undefined && flags.criteria !== true) body.criteria = String(flags.criteria);
+			else if (flags.dod !== undefined && flags.dod !== true) body.criteria = String(flags.dod);
 			if (flags.status !== undefined && flags.status !== true) body.status = String(flags.status);
 			if (flags.collapsed !== undefined) body.collapsed = String(flags.collapsed) !== 'false';
 			if (flags.x !== undefined && flags.x !== true) body.x = Number(flags.x);

@@ -239,9 +239,13 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		let map = new Map();
 		for (let [id, wrapEl] of _nodeWrapMap.entries()) {
 			let cardEl = _nodeCardMap.get(id);
+			let shelfEl = wrapEl.querySelector('.zmp-node-shelf');
 			let cardW = cardEl?.offsetWidth || DEFAULT_CARD_W;
-			let w = Math.max(cardW, Math.min(500, wrapEl.offsetWidth || cardW));
-			let hVal = wrapEl.offsetHeight || DEFAULT_WRAP_H;
+			let shelfW = shelfEl?.offsetWidth || 0;
+			let w = Math.max(cardW, Math.min(500, Math.max(wrapEl.offsetWidth || cardW, shelfW)));
+			let cardH = cardEl?.offsetHeight || DEFAULT_CARD_H;
+			let shelfH = shelfEl?.offsetHeight || 0;
+			let hVal = Math.max(wrapEl.offsetHeight || DEFAULT_WRAP_H, cardH + (shelfH ? shelfH + 8 : 0));
 			map.set(id, { cardW, w, h: hVal });
 		}
 		return map;
@@ -330,8 +334,10 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			let q = _searchQuery;
 			let inTitle = (node.title || '').toLowerCase().includes(q);
 			let inNote = (node.note || '').toLowerCase().includes(q);
+			let inDeliv = (node.deliverable || '').toLowerCase().includes(q);
+			let inCrit = (node.criteria || '').toLowerCase().includes(q);
 			let inDocs = (node.docs || []).some(d => (d.title || '').toLowerCase().includes(q));
-			if (!inTitle && !inNote && !inDocs) return false;
+			if (!inTitle && !inNote && !inDeliv && !inCrit && !inDocs) return false;
 		}
 		return true;
 	}
@@ -612,12 +618,13 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		focusNode(node.id);
 	}
 
-	async function fissionChild(parentId) {
+	async function fissionChild(parentId, kind = 'plan') {
 		flushActiveEditor({ rerender: false });
 		closePopover();
 		let boxes = measureVisibleWrapBoxes();
 		let node = await ZoteroMindPlan.createNode({
 			parentId,
+			kind,
 			title: '',
 			measuredSizes: boxes,
 		});
@@ -828,14 +835,15 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 
 	function buildNodeElement(node, ev, { isSelected, isEditing, isDimmed, childCount, subProg }) {
 		let state = ev.effectiveState;
+		let kind = node.kind || 'plan';
 		let isRoot = !node.parentId;
 		let isDone = state === 'done';
 
 		// 1. Minimalist Capsule Card
 		let checkBtn = h('button', {
 			type: 'button',
-			className: `zmp-check is-${state}${isDone ? ' is-checked' : ''}`,
-			title: isDone ? '标记为未完成' : '点击完成',
+			className: `zmp-check is-${state} is-kind-${kind}${isDone ? ' is-checked' : ''}`,
+			title: isDone ? '标记为未完成' : (kind === 'criterion' ? '点击标记已达标' : '点击完成'),
 		},
 			isDone
 				? svgIcon([['path', { d: 'M3.5 8.2l3 3 6-6.2' }]], '0 0 16 16', '2.1')
@@ -849,9 +857,19 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			void ZoteroMindPlan.toggleDone(node.id);
 		});
 
+		let kindBadgeEl = null;
+		if (kind === 'deliverable') {
+			kindBadgeEl = h('span', { className: 'zmp-kind-pill is-deliverable', title: '预期输出产物节点' }, '◆ 产物');
+		}
+		else if (kind === 'criterion') {
+			kindBadgeEl = h('span', { className: 'zmp-kind-pill is-criterion', title: '完成标准 / 验收节点' }, '◎ 标准');
+		}
+
 		let titleEl;
 		if (isEditing) {
-			let placeholderText = isRoot ? '输入计划内容…' : '输入子计划…';
+			let placeholderText = kind === 'deliverable'
+				? '输入预期输出产物…'
+				: (kind === 'criterion' ? '输入完成标准 / 验收条件…' : (isRoot ? '输入计划内容…' : '输入子计划…'));
 			let inputEl = h('textarea', {
 				className: 'zmp-node-title-input',
 				rows: '1',
@@ -974,11 +992,12 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		});
 
 		let cardEl = h('div', {
-			className: `zmp-node-card is-${state}${isRoot ? ' is-root' : ''}${isSelected ? ' is-selected' : ''}${isEditing ? ' is-editing' : ''}`,
+			className: `zmp-node-card is-${state} is-kind-${kind}${isRoot ? ' is-root' : ''}${isSelected ? ' is-selected' : ''}${isEditing ? ' is-editing' : ''}`,
 		},
 			ev.isActiveNow ? h('div', { className: 'zmp-live-halo', 'aria-hidden': 'true' }) : null,
 			h('div', { className: 'zmp-node-row' },
 				checkBtn,
+				kindBadgeEl,
 				titleEl,
 				metaEls.length ? h('div', { className: 'zmp-node-meta' }, metaEls) : null,
 			),
@@ -1024,6 +1043,44 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				openPopover('time', node.id, rect.left, rect.bottom + 6);
 			});
 			shelfItems.push(timeChip);
+		}
+
+		// 2a2. Inline Deliverable & Completion Criteria micro-cards (always visible when set!)
+		if (node.deliverable) {
+			let delivChip = h('button', {
+				type: 'button',
+				className: 'zmp-micro zmp-micro-deliverable',
+				title: `预期输出产物：${node.deliverable}（点击编辑）`,
+			},
+				h('span', { className: 'zmp-micro-tag is-deliverable' }, '◆ 产物'),
+				h('span', { className: 'zmp-micro-spec-text' }, node.deliverable),
+			);
+			delivChip.addEventListener('mousedown', (e) => e.stopPropagation());
+			delivChip.addEventListener('click', (e) => {
+				e.stopPropagation();
+				_selectedId = node.id;
+				let rect = delivChip.getBoundingClientRect();
+				openPopover('spec', node.id, rect.left, rect.bottom + 6);
+			});
+			shelfItems.push(delivChip);
+		}
+		if (node.criteria) {
+			let critChip = h('button', {
+				type: 'button',
+				className: 'zmp-micro zmp-micro-criterion',
+				title: `完成标准：${node.criteria}（点击编辑）`,
+			},
+				h('span', { className: 'zmp-micro-tag is-criterion' }, '◎ 标准'),
+				h('span', { className: 'zmp-micro-spec-text' }, node.criteria),
+			);
+			critChip.addEventListener('mousedown', (e) => e.stopPropagation());
+			critChip.addEventListener('click', (e) => {
+				e.stopPropagation();
+				_selectedId = node.id;
+				let rect = critChip.getBoundingClientRect();
+				openPopover('spec', node.id, rect.left, rect.bottom + 6);
+			});
+			shelfItems.push(critChip);
 		}
 
 		// 2b. Linked Document micro-cards (always shown so user sees global plan + docs at a glance!)
@@ -1102,6 +1159,24 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		});
 		shelfItems.push(addDocChip);
 
+		if (!node.deliverable || !node.criteria) {
+			let addSpecChip = h('button', {
+				type: 'button',
+				className: 'zmp-micro zmp-micro-ghost',
+				title: '设置预期输出产物、完成标准或切换节点类型',
+			},
+				h('span', null, '标准/产物'),
+			);
+			addSpecChip.addEventListener('mousedown', (e) => e.stopPropagation());
+			addSpecChip.addEventListener('click', (e) => {
+				e.stopPropagation();
+				_selectedId = node.id;
+				let rect = addSpecChip.getBoundingClientRect();
+				openPopover('spec', node.id, rect.left, rect.bottom + 6);
+			});
+			shelfItems.push(addSpecChip);
+		}
+
 		let moreChip = h('button', {
 			type: 'button',
 			className: 'zmp-micro zmp-micro-ghost zmp-micro-more',
@@ -1117,7 +1192,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		shelfItems.push(moreChip);
 
 		let shelfEl = h('div', {
-			className: `zmp-node-shelf${(ev.hasSchedule || node.docs?.length) ? ' has-pinned' : ''}`,
+			className: `zmp-node-shelf${(ev.hasSchedule || node.docs?.length || node.deliverable || node.criteria) ? ' has-pinned' : ''}`,
 		}, shelfItems);
 
 		let wrapCls = [
@@ -1179,13 +1254,14 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			let ev = evalMap?.get(child.id) || ZoteroMindPlan.evaluateNodeTime(child, now);
 			let isRelatedSel = _selectedId && (child.id === _selectedId || parent.id === _selectedId);
 			let isDetaching = child.id === detachingChildId;
-			let edgeCls = `zmp-edge is-${ev.effectiveState}${isRelatedSel ? ' is-highlighted' : ''}${isDetaching ? ' is-detaching' : ''}`;
+			let childKind = child.kind || 'plan';
+			let edgeCls = `zmp-edge is-${ev.effectiveState} is-kind-${childKind}${isRelatedSel ? ' is-highlighted' : ''}${isDetaching ? ' is-detaching' : ''}`;
 
 			frag.appendChild(svgNode('path', { class: edgeCls, d }));
 			if (ev.isActiveNow && !isDetaching) {
 				frag.appendChild(svgNode('path', { class: 'zmp-edge-flow', d }));
 			}
-			frag.appendChild(svgNode('circle', { class: `zmp-edge-dot is-${ev.effectiveState}${isDetaching ? ' is-detaching' : ''}`, cx: x2, cy: y2, r: 2.8 }));
+			frag.appendChild(svgNode('circle', { class: `zmp-edge-dot is-${ev.effectiveState} is-kind-${childKind}${isDetaching ? ' is-detaching' : ''}`, cx: x2, cy: y2, r: 2.8 }));
 		}
 
 		// Live magnetic preview connector when dragging onto a new parent node
@@ -1255,6 +1331,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		let popEl;
 		if (_popover.type === 'time') popEl = buildTimePopover(node);
 		else if (_popover.type === 'docs') popEl = buildDocsPopover(node);
+		else if (_popover.type === 'spec') popEl = buildSpecPopover(node);
 		else popEl = buildMenuPopover(node);
 
 		popEl.addEventListener('mousedown', (e) => e.stopPropagation());
@@ -1484,6 +1561,85 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		);
 	}
 
+	function buildSpecPopover(node) {
+		const kinds = [
+			{ id: 'plan', label: '计划节点' },
+			{ id: 'deliverable', label: '◆ 预期产物' },
+			{ id: 'criterion', label: '◎ 完成标准' },
+		];
+		let kindRow = h('div', { className: 'zmp-pop-kind-row' },
+			kinds.map(k => {
+				let btn = h('button', {
+					type: 'button',
+					className: `zmp-pop-kind is-${k.id}${(node.kind || 'plan') === k.id ? ' is-selected' : ''}`,
+				}, k.label);
+				btn.addEventListener('click', () => {
+					ZoteroMindPlan.recordUndoSnapshot?.();
+					void ZoteroMindPlan.updateNode(node.id, { kind: k.id }, { immediatePersist: true });
+				});
+				return btn;
+			})
+		);
+
+		let delivInp = h('textarea', {
+			className: 'zmp-pop-textarea',
+			rows: '2',
+			placeholder: '例：飞书年度复盘总纲文档 + 5 篇精选专题…',
+			spellcheck: 'false',
+		});
+		delivInp.value = node.deliverable || '';
+
+		let critInp = h('textarea', {
+			className: 'zmp-pop-textarea',
+			rows: '2',
+			placeholder: '例：数据经代码仓核验、脱敏无敏感信息、挂齐链接…',
+			spellcheck: 'false',
+		});
+		critInp.value = node.criteria || '';
+
+		let saveTimer = null;
+		const saveFields = (immediate = false) => {
+			clearTimeout(saveTimer);
+			const run = () => {
+				ZoteroMindPlan.updateNodeSync(node.id, {
+					deliverable: delivInp.value,
+					criteria: critInp.value,
+				}, { silent: false, immediatePersist: immediate });
+			};
+			if (immediate) run();
+			else saveTimer = setTimeout(run, 180);
+		};
+		for (let ta of [delivInp, critInp]) {
+			ta.addEventListener('keydown', (e) => {
+				let mod = Zotero.isMac ? e.metaKey : e.ctrlKey;
+				if (mod && !e.altKey && !e.shiftKey && e.code === 'KeyW') return;
+				if (e.key === 'Escape') {
+					e.preventDefault();
+					saveFields(true);
+					closePopover();
+					return;
+				}
+				e.stopPropagation();
+			});
+			ta.addEventListener('input', () => saveFields(false));
+			ta.addEventListener('blur', () => saveFields(true));
+		}
+
+		setTimeout(() => {
+			if (!delivInp.value) delivInp.focus();
+			else critInp.focus();
+		}, 10);
+
+		return h('div', { className: 'zmp-popover is-spec' },
+			h('div', { className: 'zmp-pop-sec-lbl' }, '节点类型'),
+			kindRow,
+			h('div', { className: 'zmp-pop-sec-lbl is-deliverable' }, '◆ 预期输出产物'),
+			delivInp,
+			h('div', { className: 'zmp-pop-sec-lbl is-criterion' }, '◎ 完成标准 / 验收条件'),
+			critInp,
+		);
+	}
+
 	function buildMenuPopover(node) {
 		let descCount = ZoteroMindPlan.getDescendantIDs(node.id).size;
 		const statuses = [
@@ -1527,11 +1683,18 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		return h('div', { className: 'zmp-popover is-menu' },
 			statusRow,
 			h('div', { className: 'zmp-pop-sep' }),
-			makeItem('裂变子计划', 'Tab', () => void fissionChild(node.id)),
+			makeItem('裂变子计划', 'Tab', () => void fissionChild(node.id, 'plan')),
+			makeItem('裂变预期产物节点', '◆', () => void fissionChild(node.id, 'deliverable')),
+			makeItem('裂变完成标准节点', '◎', () => void fissionChild(node.id, 'criterion')),
 			makeItem('新建同级计划', '↵', () => void createSibling(node.id)),
 			makeItem('编辑标题', 'F2', () => {
 				_editingId = node.id;
+				_editingSelectAll = false;
 				renderCanvas();
+			}),
+			makeItem('预期产物与完成标准', '', () => {
+				let cardRect = _nodeCardMap.get(node.id)?.getBoundingClientRect();
+				if (cardRect) openPopover('spec', node.id, cardRect.left, cardRect.bottom + 8);
 			}),
 			makeItem('设置日期与时间段', '', () => {
 				let cardRect = _nodeCardMap.get(node.id)?.getBoundingClientRect();
@@ -2007,6 +2170,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		open,
 		close,
 		toggle,
+		measureNodes: measureVisibleWrapBoxes,
 		get isOpen() { return _isOpen; },
 	};
 })();

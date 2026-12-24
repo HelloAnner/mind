@@ -15,12 +15,21 @@
 var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 	const SCHEMA_VERSION = 1;
 	const VALID_STATUSES = new Set(['todo', 'in_progress', 'done', 'paused']);
+	const VALID_KINDS = new Set(['plan', 'deliverable', 'criterion']);
 
 	const DEFAULT_NODE_W = 268;
 	const DEFAULT_NODE_H = 104;
-	const LAYOUT_H_GAP = 86;
-	const LAYOUT_V_GAP = 26;
-	const LAYOUT_TREE_GAP = 72;
+	const LAYOUT_H_GAP = 88;
+	const LAYOUT_V_GAP = 28;
+	const LAYOUT_BRANCH_GAP = 44;
+	const LAYOUT_TREE_GAP = 80;
+
+	function normalizeKind(raw) {
+		let k = String(raw || 'plan').trim().toLowerCase();
+		if (k === 'output' || k === 'artifact' || k === 'deliverable' || k === '产物') return 'deliverable';
+		if (k === 'dod' || k === 'standard' || k === 'acceptance' || k === 'criteria' || k === 'criterion' || k === '标准') return 'criterion';
+		return VALID_KINDS.has(k) ? k : 'plan';
+	}
 
 	let _store = null;
 	let _loadPromise = null;
@@ -124,8 +133,11 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		return {
 			id: String(n.id),
 			parentId: n.parentId ? String(n.parentId) : null,
+			kind: normalizeKind(n.kind),
 			title: String(n.title ?? '').trim() || '未命名计划',
 			note: String(n.note ?? ''),
+			deliverable: String(n.deliverable ?? '').trim(),
+			criteria: String(n.criteria ?? '').trim(),
 			status,
 			prevStatus: VALID_STATUSES.has(n.prevStatus) && n.prevStatus !== 'done' ? n.prevStatus : 'todo',
 			x: Number.isFinite(Number(n.x)) ? Math.round(Number(n.x)) : 0,
@@ -458,10 +470,12 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 	}
 
 	function getSummary(nowMs = Date.now()) {
-		let counts = { total: 0, done: 0, activeNow: 0, overdue: 0, inProgress: 0, todo: 0, paused: 0 };
+		let counts = { total: 0, done: 0, activeNow: 0, overdue: 0, inProgress: 0, todo: 0, paused: 0, deliverables: 0, criteria: 0 };
 		if (!_store) return counts;
 		counts.total = _store.nodes.length;
 		for (let n of _store.nodes) {
+			if (n.kind === 'deliverable') counts.deliverables++;
+			else if (n.kind === 'criterion') counts.criteria++;
 			let ev = evaluateNodeTime(n, nowMs);
 			if (ev.effectiveState === 'done') counts.done++;
 			else if (ev.effectiveState === 'overdue') counts.overdue++;
@@ -473,11 +487,59 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		return counts;
 	}
 
+	function estimateNodeSize(node) {
+		let title = String(node?.title || '');
+		let textPx = 0;
+		for (let ch of title) {
+			textPx += ch.charCodeAt(0) > 127 ? 13.5 : 7.5;
+		}
+		let kindPad = (node?.kind === 'deliverable' || node?.kind === 'criterion') ? 46 : 0;
+		let rawCardW = Math.max(176, textPx + 66 + kindPad);
+		let cardW = Math.min(500, rawCardW);
+		let titleLines = Math.max(1, Math.ceil((textPx + kindPad) / 410));
+		let cardH = titleLines * 21 + 22;
+
+		// Estimate under-node satellite shelf rows conservatively matching Gecko flex-wrap width
+		let chips = [];
+		if (node?.schedule?.date) chips.push(148);
+		if (node?.deliverable) chips.push(Math.min(280, 74 + Math.min(22, node.deliverable.length) * 10));
+		if (node?.criteria) chips.push(Math.min(280, 74 + Math.min(22, node.criteria.length) * 10));
+		for (let d of (node?.docs || [])) {
+			chips.push(Math.min(208, 62 + Math.min(18, String(d.title || '').length) * 9.5));
+		}
+		// Gecko shrinks .zmp-node-shelf inside .zmp-node-wrap to ~cardW (capped at 460px)
+		let shelfW = Math.min(460, Math.max(176, cardW));
+		let shelfRows = 1;
+		let maxRowW = 0;
+		if (chips.length) {
+			let curW = 0;
+			shelfRows = 1;
+			for (let cw of chips) {
+				if (curW > 0 && curW + 5 + cw > shelfW) {
+					if (curW > maxRowW) maxRowW = curW;
+					shelfRows++;
+					curW = cw;
+				}
+				else {
+					curW = curW > 0 ? (curW + 5 + cw) : cw;
+				}
+			}
+			if (curW > maxRowW) maxRowW = curW;
+		}
+		let shelfH = 6 + shelfRows * 27;
+		return {
+			cardW: Math.round(cardW),
+			w: Math.round(Math.max(cardW, maxRowW)),
+			h: Math.round(cardH + shelfH + 8),
+		};
+	}
+
 	function getMeasuredBox(node, measuredSizes) {
+		let est = estimateNodeSize(node);
 		let m = measuredSizes?.get?.(node.id);
-		let cardW = m?.cardW ? Math.max(168, m.cardW) : (m?.w ? Math.max(168, m.w) : DEFAULT_NODE_W);
-		let w = m?.w ? Math.max(cardW, m.w) : cardW;
-		let h = m?.h ? Math.max(68, m.h) : DEFAULT_NODE_H;
+		let cardW = m?.cardW ? Math.max(168, m.cardW) : est.cardW;
+		let w = m?.w ? Math.max(cardW, m.w) : Math.max(cardW, est.w);
+		let h = m?.h ? Math.max(est.h, m.h + 6) : est.h;
 		return { cardW, w, h };
 	}
 
@@ -548,8 +610,11 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 
 	async function createNode({
 		parentId = null,
+		kind = 'plan',
 		title = '',
 		note = '',
+		deliverable = '',
+		criteria = '',
 		status = 'todo',
 		x = null,
 		y = null,
@@ -576,11 +641,15 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 
 		let nowIso = new Date().toISOString();
 		let cleanStatus = VALID_STATUSES.has(status) ? status : 'todo';
+		let cleanKind = normalizeKind(kind);
 		let node = {
 			id: makeNodeID(),
 			parentId: pId,
+			kind: cleanKind,
 			title: title === '' ? '' : (String(title || '').trim() || (pId ? '新子计划' : '新计划')),
 			note: String(note || ''),
+			deliverable: String(deliverable || '').trim(),
+			criteria: String(criteria || '').trim(),
 			status: cleanStatus,
 			prevStatus: cleanStatus === 'done' ? 'todo' : cleanStatus,
 			x: pos.x,
@@ -607,8 +676,17 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		if (patch.title !== undefined) {
 			node.title = String(patch.title).trim() || '未命名计划';
 		}
+		if (patch.kind !== undefined) {
+			node.kind = normalizeKind(patch.kind);
+		}
 		if (patch.note !== undefined) {
 			node.note = String(patch.note);
+		}
+		if (patch.deliverable !== undefined) {
+			node.deliverable = String(patch.deliverable || '').trim();
+		}
+		if (patch.criteria !== undefined) {
+			node.criteria = String(patch.criteria || '').trim();
 		}
 		if (patch.status !== undefined && VALID_STATUSES.has(patch.status)) {
 			if (patch.status === 'done' && node.status !== 'done') {
@@ -823,12 +901,12 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			list.sort((a, b) => (a.order - b.order) || (a.y - b.y));
 		}
 
-		const getSize = (n) => {
-			let m = measuredSizes?.get?.(n.id);
-			return {
-				w: m?.w ? Math.max(220, m.w) : DEFAULT_NODE_W,
-				h: m?.h ? Math.max(76, m.h) : DEFAULT_NODE_H,
-			};
+		const getSize = (n) => getMeasuredBox(n, measuredSizes);
+
+		const getChildGap = (prevKid, nextKid) => {
+			let prevHasKids = !prevKid.collapsed && (childrenMap.get(prevKid.id)?.length > 0);
+			let nextHasKids = !nextKid.collapsed && (childrenMap.get(nextKid.id)?.length > 0);
+			return (prevHasKids || nextHasKids) ? LAYOUT_BRANCH_GAP : LAYOUT_V_GAP;
 		};
 
 		let subtreeHeight = new Map();
@@ -841,7 +919,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			}
 			let totalKidsH = 0;
 			for (let i = 0; i < kids.length; i++) {
-				if (i > 0) totalKidsH += LAYOUT_V_GAP;
+				if (i > 0) totalKidsH += getChildGap(kids[i - 1], kids[i]);
 				totalKidsH += measureHeight(kids[i]);
 			}
 			let h = Math.max(sz.h, totalKidsH);
@@ -860,11 +938,11 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			}
 			let kidsTotalH = 0;
 			for (let i = 0; i < kids.length; i++) {
-				if (i > 0) kidsTotalH += LAYOUT_V_GAP;
-				kidsTotalH += subtreeHeight.get(kids[i]) || DEFAULT_NODE_H;
+				if (i > 0) kidsTotalH += getChildGap(kids[i - 1], kids[i]);
+				kidsTotalH += subtreeHeight.get(kids[i].id) || DEFAULT_NODE_H;
 			}
 			let curY = topY + (totalH - kidsTotalH) / 2;
-			let childX = x + sz.w + LAYOUT_H_GAP;
+			let childX = Math.round(x + sz.w + LAYOUT_H_GAP);
 			let firstMid = null;
 			let lastMid = null;
 			for (let i = 0; i < kids.length; i++) {
@@ -872,13 +950,18 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 				let kh = subtreeHeight.get(kid.id) || DEFAULT_NODE_H;
 				placeSubtree(kid, childX, curY);
 				let kidSz = getSize(kid);
-				let mid = kid.y + kidSz.h / 2;
+				let mid = kid.y + Math.min(46, kidSz.h) / 2;
 				if (firstMid === null) firstMid = mid;
 				lastMid = mid;
-				curY += kh + LAYOUT_V_GAP;
+				if (i < kids.length - 1) {
+					curY += kh + getChildGap(kid, kids[i + 1]);
+				}
 			}
 			node.x = Math.round(x);
-			node.y = Math.round(((firstMid + lastMid) / 2) - sz.h / 2);
+			let idealY = Math.round(((firstMid + lastMid) / 2) - Math.min(46, sz.h) / 2);
+			let minY = Math.round(topY);
+			let maxY = Math.round(topY + totalH - sz.h);
+			node.y = Math.max(minY, Math.min(maxY, idealY));
 		};
 
 		let roots = childrenMap.get(null) || [];
@@ -1045,6 +1128,8 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		detachDoc,
 		deleteNode,
 		autoLayout,
+		estimateNodeSize,
+		normalizeKind,
 		recordUndoSnapshot,
 		undo,
 		redo,

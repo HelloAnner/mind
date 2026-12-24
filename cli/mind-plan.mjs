@@ -6,11 +6,54 @@ export const DEFAULT_PLAN_ROOT = process.env.ZMIND_PLAN_DIR
 	|| path.join(os.homedir(), 'Zotero', 'mind-plan');
 
 const VALID_STATUSES = new Set(['todo', 'in_progress', 'done', 'paused']);
+const VALID_KINDS = new Set(['plan', 'deliverable', 'criterion']);
 const DEFAULT_NODE_W = 268;
 const DEFAULT_NODE_H = 104;
-const LAYOUT_H_GAP = 86;
-const LAYOUT_V_GAP = 26;
-const LAYOUT_TREE_GAP = 72;
+const LAYOUT_H_GAP = 88;
+const LAYOUT_V_GAP = 28;
+const LAYOUT_BRANCH_GAP = 44;
+const LAYOUT_TREE_GAP = 80;
+
+export function normalizeKind(raw) {
+	const k = String(raw || 'plan').trim().toLowerCase();
+	if (k === 'output' || k === 'artifact' || k === 'deliverable' || k === '产物') return 'deliverable';
+	if (k === 'dod' || k === 'standard' || k === 'acceptance' || k === 'criteria' || k === 'criterion' || k === '标准') return 'criterion';
+	return VALID_KINDS.has(k) ? k : 'plan';
+}
+
+function estimateNodeSizeLocal(node) {
+	const title = String(node?.title || '');
+	let textPx = 0;
+	for (const ch of title) textPx += ch.charCodeAt(0) > 127 ? 13.5 : 7.5;
+	const kindPad = (node?.kind === 'deliverable' || node?.kind === 'criterion') ? 46 : 0;
+	const cardW = Math.min(500, Math.max(176, textPx + 66 + kindPad));
+	const titleLines = Math.max(1, Math.ceil((textPx + kindPad) / 410));
+	const cardH = titleLines * 21 + 22;
+	const chips = [];
+	if (node?.schedule?.date) chips.push(148);
+	if (node?.deliverable) chips.push(Math.min(280, 74 + Math.min(22, node.deliverable.length) * 10));
+	if (node?.criteria) chips.push(Math.min(280, 74 + Math.min(22, node.criteria.length) * 10));
+	for (const d of (node?.docs || [])) chips.push(Math.min(208, 62 + Math.min(18, String(d.title || '').length) * 9.5));
+	const shelfW = Math.min(460, Math.max(176, cardW));
+	let shelfRows = 1;
+	let maxRowW = 0;
+	if (chips.length) {
+		let curW = 0;
+		for (const cw of chips) {
+			if (curW > 0 && curW + 5 + cw > shelfW) {
+				if (curW > maxRowW) maxRowW = curW;
+				shelfRows++;
+				curW = cw;
+			}
+			else curW = curW > 0 ? (curW + 5 + cw) : cw;
+		}
+		if (curW > maxRowW) maxRowW = curW;
+	}
+	return {
+		w: Math.round(Math.max(cardW, maxRowW)),
+		h: Math.round(cardH + 6 + shelfRows * 27 + 8),
+	};
+}
 
 export function getPlanPath() {
 	return path.join(DEFAULT_PLAN_ROOT, 'plans.json');
@@ -297,8 +340,10 @@ function enrichNode(store, node, nowMs = Date.now()) {
 
 export function getPlanSummaryLocal(store = null, nowMs = Date.now()) {
 	const s = store || loadPlanFile();
-	const counts = { total: s.nodes.length, done: 0, activeNow: 0, overdue: 0, inProgress: 0, todo: 0, paused: 0 };
+	const counts = { total: s.nodes.length, done: 0, activeNow: 0, overdue: 0, inProgress: 0, todo: 0, paused: 0, deliverables: 0, criteria: 0 };
 	for (const n of s.nodes) {
+		if (n.kind === 'deliverable') counts.deliverables++;
+		else if (n.kind === 'criterion') counts.criteria++;
 		const ev = evaluateNodeTime(n, nowMs);
 		if (ev.effectiveState === 'done') counts.done++;
 		else if (ev.effectiveState === 'overdue') counts.overdue++;
@@ -310,7 +355,7 @@ export function getPlanSummaryLocal(store = null, nowMs = Date.now()) {
 	return counts;
 }
 
-export function listPlansLocal({ status = '', query = '', parent = '', doc = '' } = {}) {
+export function listPlansLocal({ status = '', kind = '', query = '', parent = '', doc = '' } = {}) {
 	const store = loadPlanFile();
 	const nowMs = Date.now();
 	const summary = getPlanSummaryLocal(store, nowMs);
@@ -320,15 +365,19 @@ export function listPlansLocal({ status = '', query = '', parent = '', doc = '' 
 	}
 	const q = String(query || '').trim().toLowerCase();
 	const st = String(status || '').trim().toLowerCase();
+	const normKind = kind ? normalizeKind(kind) : '';
 	const docKey = String(doc || '').trim();
 
 	const enriched = store.nodes.map(n => enrichNode(store, n, nowMs)).filter((n) => {
 		if (parent && (n.parentId || null) !== parentIdFilter) return false;
 		if (st && n.time.effectiveState !== st && n.status !== st) return false;
+		if (normKind && (n.kind || 'plan') !== normKind) return false;
 		if (docKey && !(n.docs || []).some(d => d.key === docKey)) return false;
 		if (q) {
 			const hit = (n.title || '').toLowerCase().includes(q)
 				|| (n.note || '').toLowerCase().includes(q)
+				|| (n.deliverable || '').toLowerCase().includes(q)
+				|| (n.criteria || '').toLowerCase().includes(q)
 				|| (n.docs || []).some(d => (d.title || '').toLowerCase().includes(q));
 			if (!hit) return false;
 		}
@@ -399,7 +448,7 @@ function computeNextPosLocal(store, parentId) {
 	return avoidCollisionsLocal(store, minRootX, maxY + LAYOUT_TREE_GAP);
 }
 
-export function createPlanLocal({ title, parent = null, note = '', status = 'todo', schedule = null, docs = [], x = null, y = null }) {
+export function createPlanLocal({ title, kind = 'plan', parent = null, note = '', deliverable = '', criteria = '', status = 'todo', schedule = null, docs = [], x = null, y = null }) {
 	const store = loadPlanFile();
 	const pId = parent ? resolvePlanNodeRef(store, parent).id : null;
 	if (pId) {
@@ -416,8 +465,11 @@ export function createPlanLocal({ title, parent = null, note = '', status = 'tod
 	const node = {
 		id: makeNodeID(),
 		parentId: pId,
+		kind: normalizeKind(kind),
 		title: String(title || '').trim() || '未命名计划',
 		note: String(note || ''),
+		deliverable: String(deliverable || '').trim(),
+		criteria: String(criteria || '').trim(),
 		status: cleanStatus,
 		prevStatus: cleanStatus === 'done' ? 'todo' : cleanStatus,
 		x: pos.x,
@@ -439,7 +491,10 @@ export function updatePlanLocal(ref, patch = {}) {
 	const store = loadPlanFile();
 	const node = resolvePlanNodeRef(store, ref);
 	if (patch.title !== undefined) node.title = String(patch.title).trim() || '未命名计划';
+	if (patch.kind !== undefined) node.kind = normalizeKind(patch.kind);
 	if (patch.note !== undefined) node.note = String(patch.note);
+	if (patch.deliverable !== undefined) node.deliverable = String(patch.deliverable || '').trim();
+	if (patch.criteria !== undefined) node.criteria = String(patch.criteria || '').trim();
 	if (patch.status !== undefined) {
 		if (!VALID_STATUSES.has(patch.status)) {
 			throw new Error(`Invalid status "${patch.status}". Valid: todo, in_progress, done, paused`);
@@ -566,40 +621,51 @@ export function autoLayoutLocal() {
 		childrenMap.get(p).push(n);
 	}
 	for (const list of childrenMap.values()) list.sort((a, b) => (a.order - b.order) || (a.y - b.y));
+	const sizeMap = new Map(store.nodes.map(n => [n.id, estimateNodeSizeLocal(n)]));
+	const getGap = (a, b) => {
+		const aKids = !a.collapsed && (childrenMap.get(a.id)?.length > 0);
+		const bKids = !b.collapsed && (childrenMap.get(b.id)?.length > 0);
+		return (aKids || bKids) ? LAYOUT_BRANCH_GAP : LAYOUT_V_GAP;
+	};
 	const subtreeH = new Map();
 	const measure = (node) => {
+		const sz = sizeMap.get(node.id);
 		const kids = node.collapsed ? [] : (childrenMap.get(node.id) || []);
-		if (!kids.length) { subtreeH.set(node.id, DEFAULT_NODE_H); return DEFAULT_NODE_H; }
+		if (!kids.length) { subtreeH.set(node.id, sz.h); return sz.h; }
 		let sum = 0;
-		for (let i = 0; i < kids.length; i++) sum += (i > 0 ? LAYOUT_V_GAP : 0) + measure(kids[i]);
-		const h = Math.max(DEFAULT_NODE_H, sum);
+		for (let i = 0; i < kids.length; i++) sum += (i > 0 ? getGap(kids[i - 1], kids[i]) : 0) + measure(kids[i]);
+		const h = Math.max(sz.h, sum);
 		subtreeH.set(node.id, h);
 		return h;
 	};
 	const place = (node, x, topY) => {
-		const totalH = subtreeH.get(node.id) || DEFAULT_NODE_H;
+		const sz = sizeMap.get(node.id);
+		const totalH = subtreeH.get(node.id) || sz.h;
 		const kids = node.collapsed ? [] : (childrenMap.get(node.id) || []);
 		if (!kids.length) {
 			node.x = Math.round(x);
-			node.y = Math.round(topY + (totalH - DEFAULT_NODE_H) / 2);
+			node.y = Math.round(topY + (totalH - sz.h) / 2);
 			return;
 		}
 		let kidsH = 0;
-		for (let i = 0; i < kids.length; i++) kidsH += (i > 0 ? LAYOUT_V_GAP : 0) + (subtreeH.get(kids[i]) || DEFAULT_NODE_H);
+		for (let i = 0; i < kids.length; i++) kidsH += (i > 0 ? getGap(kids[i - 1], kids[i]) : 0) + (subtreeH.get(kids[i].id) || DEFAULT_NODE_H);
 		let curY = topY + (totalH - kidsH) / 2;
-		const childX = x + DEFAULT_NODE_W + LAYOUT_H_GAP;
+		const childX = Math.round(x + sz.w + LAYOUT_H_GAP);
 		let firstMid = null;
 		let lastMid = null;
-		for (const kid of kids) {
+		for (let i = 0; i < kids.length; i++) {
+			const kid = kids[i];
 			const kh = subtreeH.get(kid.id) || DEFAULT_NODE_H;
 			place(kid, childX, curY);
-			const mid = kid.y + DEFAULT_NODE_H / 2;
+			const kidSz = sizeMap.get(kid.id);
+			const mid = kid.y + Math.min(46, kidSz.h) / 2;
 			if (firstMid === null) firstMid = mid;
 			lastMid = mid;
-			curY += kh + LAYOUT_V_GAP;
+			if (i < kids.length - 1) curY += kh + getGap(kid, kids[i + 1]);
 		}
 		node.x = Math.round(x);
-		node.y = Math.round(((firstMid + lastMid) / 2) - DEFAULT_NODE_H / 2);
+		const idealY = Math.round(((firstMid + lastMid) / 2) - Math.min(46, sz.h) / 2);
+		node.y = Math.max(Math.round(topY), Math.min(Math.round(topY + totalH - sz.h), idealY));
 	};
 	const roots = childrenMap.get(null) || [];
 	let allH = 0;
