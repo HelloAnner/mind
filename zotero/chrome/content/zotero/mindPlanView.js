@@ -36,6 +36,9 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 	let _searchInputEl = null;
 	let _zoomLabelEl = null;
 	let _focusLiveBtnEl = null;
+	let _readingBtnEl = null;
+	let _readingBadgeEl = null;
+	let _readingFilterGate = 'all';
 	let _archiveBtnEl = null;
 	let _archiveBadgeEl = null;
 	let _toastEl = null;
@@ -343,6 +346,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			let actionable = childCount === 0 || (node.dependsOn?.length > 0) || !!node.worktree || !!node.parallelGroup;
 			if (!ex.isReady || !actionable) return false;
 		}
+		if (_activeFilter === 'human' && !ex.needsHuman) return false;
 		if (_activeFilter === 'blocked' && !ex.isBlocked) return false;
 		if (_activeFilter === 'overdue' && !ev.isOverdue) return false;
 		if (_activeFilter === 'done' && ev.effectiveState !== 'done') return false;
@@ -391,6 +395,29 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		_searchInputEl.addEventListener('input', () => {
 			_searchQuery = (_searchInputEl.value || '').trim().toLowerCase();
 			renderCanvas();
+		});
+
+		_readingBadgeEl = h('span', { className: 'zmp-reading-badge', hidden: true });
+		_readingBtnEl = h('button', {
+			type: 'button',
+			className: 'zmp-ghost-btn zmp-reading-btn',
+			title: '快速查看当前待我阅读 / 待我批注的文档与 PDF',
+		},
+			svgIcon([
+				['path', { d: 'M2.5 3.8A1.8 1.8 0 0 1 4.3 2H7.5v11.5H4.3a1.8 1.8 0 0 0-1.8 1.5V3.8z' }],
+				['path', { d: 'M13.5 3.8A1.8 1.8 0 0 0 11.7 2H8.5v11.5h3.2a1.8 1.8 0 0 1 1.8 1.5V3.8z' }],
+			], '0 0 16 16', '1.45'),
+			h('span', null, '待阅读'),
+			_readingBadgeEl,
+		);
+		_readingBtnEl.addEventListener('click', (e) => {
+			e.stopPropagation();
+			if (_popover?.type === 'reading') {
+				closePopover();
+				return;
+			}
+			let rect = _readingBtnEl.getBoundingClientRect();
+			openReadingPopover(rect.right - 376, rect.bottom + 8);
 		});
 
 		_archiveBadgeEl = h('span', { className: 'zmp-archive-badge', hidden: true });
@@ -466,6 +493,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 					svgIcon([['circle', { cx: '7.2', cy: '7.2', r: '4.6' }], ['path', { d: 'M10.8 10.8L14 14' }]]),
 					_searchInputEl,
 				),
+				_readingBtnEl,
 				_archiveBtnEl,
 				layoutBtn,
 				newRootBtn,
@@ -807,6 +835,14 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		if (_focusLiveBtnEl) {
 			_focusLiveBtnEl.hidden = sum.activeNow === 0;
 		}
+		if (_readingBtnEl && _readingBadgeEl) {
+			let nowCount = sum.waitingHuman || 0;
+			let totalHuman = sum.humanPending || 0;
+			let badgeVal = nowCount > 0 ? nowCount : totalHuman;
+			_readingBadgeEl.hidden = badgeVal === 0;
+			_readingBadgeEl.textContent = badgeVal > 0 ? String(badgeVal) : '';
+			_readingBtnEl.classList.toggle('has-pending', nowCount > 0);
+		}
 		if (_archiveBadgeEl && ZoteroMindPlan.countArchiveEligible) {
 			let { expiredCount } = ZoteroMindPlan.countArchiveEligible();
 			_archiveBadgeEl.hidden = expiredCount === 0;
@@ -815,6 +851,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 
 		const filters = [
 			{ id: 'all', label: '全部', count: sum.total },
+			...(sum.humanPending > 0 || _activeFilter === 'human' ? [{ id: 'human', label: '待我参与', count: sum.humanPending || 0 }] : []),
 			{ id: 'active-now', label: '当前时段', count: sum.activeNow },
 			{ id: 'ready', label: '可并行', count: sum.ready || 0 },
 			...(sum.blocked > 0 || _activeFilter === 'blocked' ? [{ id: 'blocked', label: '待前置', count: sum.blocked || 0 }] : []),
@@ -941,6 +978,29 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		}
 		else if (kind === 'criterion') {
 			kindBadgeEl = h('span', { className: 'zmp-kind-pill is-criterion', title: '完成标准 / 验收节点' }, '◎ 标准');
+		}
+
+		let humanBadgeEl = null;
+		if (ex.humanGate) {
+			const gateMeta = {
+				reading: { active: '📖 待我阅读', done: '✓ 已读', title: '人工阅读节点：需要我阅读关联文档/PDF' },
+				annotate: { active: '✍️ 待我批注', done: '✓ 已批注', title: '人工批注门禁：需在 Zotero 批注确认后再推进下游' },
+				review: { active: '👤 待我确认', done: '✓ 已确认', title: '人工审阅确认节点' },
+			}[ex.humanGate];
+			if (gateMeta) {
+				humanBadgeEl = h('button', {
+					type: 'button',
+					className: `zmp-human-pill is-${ex.humanGate}${isDone ? ' is-done' : (ex.isWaitingHuman ? ' is-now' : ' is-upcoming')}`,
+					title: `${gateMeta.title}（点击修改）`,
+				}, isDone ? gateMeta.done : gateMeta.active);
+				humanBadgeEl.addEventListener('mousedown', (e) => e.stopPropagation());
+				humanBadgeEl.addEventListener('click', (e) => {
+					e.stopPropagation();
+					_selectedId = node.id;
+					let rect = humanBadgeEl.getBoundingClientRect();
+					openPopover('spec', node.id, rect.left, rect.bottom + 6);
+				});
+			}
 		}
 
 		let titleEl;
@@ -1070,12 +1130,13 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		});
 
 		let cardEl = h('div', {
-			className: `zmp-node-card is-${state} is-kind-${kind}${isRoot ? ' is-root' : ''}${ex.isBlocked ? ' is-blocked' : ''}${isSelected ? ' is-selected' : ''}${isEditing ? ' is-editing' : ''}`,
+			className: `zmp-node-card is-${state} is-kind-${kind}${isRoot ? ' is-root' : ''}${ex.isWaitingHuman ? ' is-waiting-human' : ''}${ex.humanGate ? ` has-human-${ex.humanGate}` : ''}${ex.isBlocked ? ' is-blocked' : ''}${isSelected ? ' is-selected' : ''}${isEditing ? ' is-editing' : ''}`,
 		},
 			ev.isActiveNow ? h('div', { className: 'zmp-live-halo', 'aria-hidden': 'true' }) : null,
 			h('div', { className: 'zmp-node-row' },
 				checkBtn,
 				kindBadgeEl,
+				humanBadgeEl,
 				titleEl,
 				metaEls.length ? h('div', { className: 'zmp-node-meta' }, metaEls) : null,
 			),
@@ -1568,6 +1629,17 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		}, durationMs);
 	}
 
+	function openReadingPopover(clientX, clientY) {
+		flushActiveEditor({ rerender: false });
+		_popover = {
+			type: 'reading',
+			nodeId: null,
+			anchorX: clientX,
+			anchorY: clientY,
+		};
+		renderPopover();
+	}
+
 	function openArchivePopover(clientX, clientY) {
 		flushActiveEditor({ rerender: false });
 		_popover = {
@@ -1601,6 +1673,13 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		if (!_popoverLayerEl) return;
 		if (!_popover || !_store) {
 			_popoverLayerEl.textContent = '';
+			return;
+		}
+		if (_popover.type === 'reading') {
+			let popEl = buildReadingPopover();
+			popEl.addEventListener('mousedown', (e) => e.stopPropagation());
+			_popoverLayerEl.replaceChildren(popEl);
+			positionPopoverEl(popEl, _popover.anchorX, _popover.anchorY);
 			return;
 		}
 		if (_popover.type === 'archive') {
@@ -2072,6 +2151,117 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		);
 	}
 
+	function buildReadingPopover() {
+		let gateParam = _readingFilterGate === 'all' ? '' : _readingFilterGate;
+		let queue = ZoteroMindPlan.getReadingQueue({ gate: gateParam, includeBlocked: true });
+		let tabs = [
+			{ id: 'all', label: '全部' },
+			{ id: 'annotate', label: '✍️ 待批注' },
+			{ id: 'reading', label: '📖 待阅读' },
+			{ id: 'review', label: '👤 待确认' },
+		];
+		let tabRow = h('div', { className: 'zmp-reading-tabs' },
+			tabs.map(t => {
+				let btn = h('button', {
+					type: 'button',
+					className: `zmp-reading-tab${_readingFilterGate === t.id ? ' is-active' : ''}`,
+				}, t.label);
+				btn.addEventListener('click', () => {
+					_readingFilterGate = t.id;
+					renderPopover();
+				});
+				return btn;
+			})
+		);
+
+		const buildQueueCard = (item, isNow) => {
+			let doneBtn = h('button', {
+				type: 'button',
+				className: 'zmp-reading-done-btn',
+				title: '标记已完成并解锁后续节点',
+			}, '✓ 完成');
+			doneBtn.addEventListener('click', async (e) => {
+				e.stopPropagation();
+				await ZoteroMindPlan.toggleDone(item.id);
+				showToast(`已完成：${item.title}`);
+			});
+
+			let titleBtn = h('button', {
+				type: 'button',
+				className: 'zmp-reading-item-title',
+				title: '定位到画布节点',
+			}, item.title);
+			titleBtn.addEventListener('click', () => {
+				_selectedId = item.id;
+				closePopover();
+				renderAll();
+				focusNode(item.id, Math.max(0.95, _zoom));
+			});
+
+			let metaParts = [];
+			if (item.parentTitle) metaParts.push(`隶属：${item.parentTitle}`);
+			if (item.execution?.unblocks?.length) {
+				metaParts.push(`完成后解锁 ${item.execution.unblocks.length} 项：${item.execution.unblocks.map(u => u.title).slice(0, 2).join('、')}`);
+			}
+			if (!isNow && item.execution?.blockedBy?.length) {
+				metaParts.push(`等待前置：${item.execution.blockedBy.map(b => b.title).join('、')}`);
+			}
+
+			let docsWrap = (item.docs && item.docs.length)
+				? h('div', { className: 'zmp-reading-docs' },
+					item.docs.map(doc => {
+						let btn = h('button', {
+							type: 'button',
+							className: 'zmp-reading-doc-btn',
+							title: `在 Zotero 中打开：${doc.title} [${doc.key}]`,
+						},
+							h('span', { className: `zmp-micro-fmt is-${(doc.format || 'doc').toLowerCase()}` }, doc.format || 'DOC'),
+							h('span', { className: 'zmp-reading-doc-name' }, doc.title),
+							h('span', { className: 'zmp-micro-jump' }, '↗'),
+						);
+						btn.addEventListener('click', (e) => {
+							e.stopPropagation();
+							void jumpToDoc(doc.key);
+						});
+						return btn;
+					})
+				)
+				: h('div', { className: 'zmp-reading-no-doc' }, '尚未挂载 PDF / 文档（可在节点下点击「文档」关联）');
+
+			return h('div', { className: `zmp-reading-card is-${item.humanGate}${isNow ? ' is-now' : ' is-upcoming'}` },
+				h('div', { className: 'zmp-reading-card-top' },
+					h('span', { className: `zmp-human-pill is-${item.humanGate} is-compact` }, item.humanGateLabel),
+					titleBtn,
+					isNow ? doneBtn : null,
+				),
+				metaParts.length ? h('div', { className: 'zmp-reading-card-meta' }, metaParts.join(' · ')) : null,
+				docsWrap,
+			);
+		};
+
+		let bodyEls = [];
+		if (queue.readyNow.length) {
+			bodyEls.push(h('div', { className: 'zmp-reading-sec-hd is-now' }, `⚡ 现在需要我处理 (${queue.readyNow.length})`));
+			for (let item of queue.readyNow) bodyEls.push(buildQueueCard(item, true));
+		}
+		if (queue.upcoming.length) {
+			bodyEls.push(h('div', { className: 'zmp-reading-sec-hd is-upcoming' }, `⏳ 等待前置产出后需我处理 (${queue.upcoming.length})`));
+			for (let item of queue.upcoming) bodyEls.push(buildQueueCard(item, false));
+		}
+		if (!bodyEls.length) {
+			bodyEls.push(h('div', { className: 'zmp-reading-empty' }, '当前没有待你阅读或批注的文档。在任意节点点击「依赖/属性」即可标记「📖 待阅读」或「✍️ 待批注」。'));
+		}
+
+		return h('div', { className: 'zmp-popover is-reading' },
+			h('div', { className: 'zmp-reading-hd' },
+				h('span', { className: 'zmp-reading-title' }, '待我阅读与批注清单'),
+				h('span', { className: 'zmp-reading-sub' }, `${queue.pdfCount} 份文档`),
+			),
+			tabRow,
+			h('div', { className: 'zmp-reading-body' }, bodyEls),
+		);
+	}
+
 	function buildSpecPopover(node) {
 		const kinds = [
 			{ id: 'plan', label: '计划节点' },
@@ -2087,6 +2277,27 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				btn.addEventListener('click', () => {
 					ZoteroMindPlan.recordUndoSnapshot?.();
 					void ZoteroMindPlan.updateNode(node.id, { kind: k.id }, { immediatePersist: true });
+				});
+				return btn;
+			})
+		);
+
+		const humanGates = [
+			{ id: '', label: '无需人工' },
+			{ id: 'reading', label: '📖 待阅读' },
+			{ id: 'annotate', label: '✍️ 待批注' },
+			{ id: 'review', label: '👤 待确认' },
+		];
+		let curGate = ZoteroMindPlan.normalizeHumanGate(node.humanGate);
+		let humanRow = h('div', { className: 'zmp-pop-human-row' },
+			humanGates.map(g => {
+				let btn = h('button', {
+					type: 'button',
+					className: `zmp-pop-human is-${g.id || 'none'}${curGate === g.id ? ' is-selected' : ''}`,
+				}, g.label);
+				btn.addEventListener('click', () => {
+					ZoteroMindPlan.recordUndoSnapshot?.();
+					void ZoteroMindPlan.updateNode(node.id, { humanGate: g.id }, { immediatePersist: true });
 				});
 				return btn;
 			})
@@ -2219,6 +2430,8 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		return h('div', { className: 'zmp-popover is-spec' },
 			h('div', { className: 'zmp-pop-sec-lbl' }, '节点类型'),
 			kindRow,
+			h('div', { className: 'zmp-pop-sec-lbl is-human' }, '👤 需我参与（人工阅读 / 批注门禁）'),
+			humanRow,
 			h('div', { className: 'zmp-pop-two-col' },
 				h('div', { className: 'zmp-pop-col' },
 					h('div', { className: 'zmp-pop-sec-lbl is-wt' }, '⎇ Worktree'),
@@ -2294,6 +2507,14 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			makeItem('属性、并行与前置依赖', '', () => {
 				let cardRect = _nodeCardMap.get(node.id)?.getBoundingClientRect();
 				if (cardRect) openPopover('spec', node.id, cardRect.left, cardRect.bottom + 8);
+			}),
+			makeItem(node.humanGate === 'annotate' ? '取消「待我批注」标记' : '标为「✍️ 待我批注」', '', () => {
+				ZoteroMindPlan.recordUndoSnapshot?.();
+				void ZoteroMindPlan.updateNode(node.id, { humanGate: node.humanGate === 'annotate' ? '' : 'annotate' }, { immediatePersist: true });
+			}),
+			makeItem(node.humanGate === 'reading' ? '取消「待我阅读」标记' : '标为「📖 待我阅读」', '', () => {
+				ZoteroMindPlan.recordUndoSnapshot?.();
+				void ZoteroMindPlan.updateNode(node.id, { humanGate: node.humanGate === 'reading' ? '' : 'reading' }, { immediatePersist: true });
 			}),
 			makeItem('设置日期与时间段', '', () => {
 				let cardRect = _nodeCardMap.get(node.id)?.getBoundingClientRect();

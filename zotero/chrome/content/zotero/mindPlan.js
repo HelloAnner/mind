@@ -16,6 +16,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 	const SCHEMA_VERSION = 1;
 	const VALID_STATUSES = new Set(['todo', 'in_progress', 'done', 'paused']);
 	const VALID_KINDS = new Set(['plan', 'deliverable', 'criterion']);
+	const VALID_HUMAN_GATES = new Set(['', 'reading', 'annotate', 'review']);
 
 	const DEFAULT_NODE_W = 268;
 	const DEFAULT_NODE_H = 104;
@@ -30,6 +31,23 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		if (k === 'output' || k === 'artifact' || k === 'deliverable' || k === '产物') return 'deliverable';
 		if (k === 'dod' || k === 'standard' || k === 'acceptance' || k === 'criteria' || k === 'criterion' || k === '标准') return 'criterion';
 		return VALID_KINDS.has(k) ? k : 'plan';
+	}
+
+	function normalizeHumanGate(raw) {
+		if (raw === null || raw === undefined || raw === false) return '';
+		let g = String(raw).trim().toLowerCase();
+		if (!g || g === 'none' || g === 'off' || g === 'false' || g === '0' || g === 'clear') return '';
+		if (g === 'read' || g === 'reading' || g === 'pdf' || g === 'doc' || g === '阅读' || g === '待阅读' || g === '待我阅读') return 'reading';
+		if (g === 'annotate' || g === 'annotation' || g === 'comment' || g === 'mark' || g === '批注' || g === '待批注' || g === '待我批注') return 'annotate';
+		if (g === 'review' || g === 'approve' || g === 'confirm' || g === 'check' || g === 'human' || g === '审阅' || g === '待审阅' || g === '确认' || g === '待确认' || g === '待我确认' || g === '人工') return 'review';
+		return VALID_HUMAN_GATES.has(g) ? g : '';
+	}
+
+	function humanGateLabel(gate) {
+		if (gate === 'reading') return '待我阅读';
+		if (gate === 'annotate') return '待我批注';
+		if (gate === 'review') return '待我确认';
+		return '';
 	}
 
 	let _store = null;
@@ -344,6 +362,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			dependsOn: normalizeDependsOn(n.dependsOn, id),
 			parallelGroup: String(n.parallelGroup ?? '').trim(),
 			worktree: String(n.worktree ?? '').trim(),
+			humanGate: normalizeHumanGate(n.humanGate),
 			order: Number.isFinite(Number(n.order)) ? Number(n.order) : idx,
 			rev: Number.isFinite(Number(n.rev)) && Number(n.rev) >= 1 ? Math.round(Number(n.rev)) : 1,
 			updatedBy: String(n.updatedBy || 'ui'),
@@ -751,15 +770,22 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			}
 		}
 		let status = node?.status || 'todo';
+		let humanGate = normalizeHumanGate(node?.humanGate);
+		let needsHuman = Boolean(humanGate && status !== 'done' && status !== 'paused');
 		let state = 'ready';
 		if (status === 'done') state = 'done';
 		else if (status === 'paused') state = 'paused';
 		else if (blockedBy.length > 0) state = 'blocked';
+		else if (needsHuman) state = 'waiting_human';
 		else state = 'ready';
 
 		return {
 			state,
 			isReady: state === 'ready',
+			isWaitingHuman: state === 'waiting_human',
+			needsHuman,
+			humanGate,
+			humanGateLabel: humanGateLabel(humanGate),
 			isBlocked: state === 'blocked',
 			dependsOn: deps,
 			blockedBy,
@@ -774,7 +800,11 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		if (!store || !store.nodes.length) {
 			return {
 				ok: true,
+				readyCount: 0,
+				waitingHumanCount: 0,
+				blockedCount: 0,
 				ready: [],
+				waitingHuman: [],
 				blocked: [],
 				waves: [],
 				byWorktree: {},
@@ -796,15 +826,16 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			if (n.status === 'done' || n.status === 'paused') return false;
 			if (worktree && (n.worktree || '').toLowerCase() !== worktree.toLowerCase()) return false;
 			if (parallelGroup && (n.parallelGroup || '').toLowerCase() !== parallelGroup.toLowerCase()) return false;
-			// By default focus on actionable leaf tasks (or explicitly tagged/dependent containers)
+			// By default focus on actionable leaf tasks (or explicitly tagged/dependent/human-gate containers)
 			let isContainer = hasChildrenSet.has(n.id);
-			if (!includeContainers && isContainer && !(n.dependsOn?.length) && !n.worktree && !n.parallelGroup) {
+			if (!includeContainers && isContainer && !(n.dependsOn?.length) && !n.worktree && !n.parallelGroup && !n.humanGate) {
 				return false;
 			}
 			return true;
 		});
 
 		let ready = [];
+		let waitingHuman = [];
 		let blocked = [];
 		for (let n of candidates) {
 			let exec = evaluateNodeExecution(n, store);
@@ -814,6 +845,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 				execution: exec,
 			};
 			if (exec.isReady) ready.push(rec);
+			else if (exec.isWaitingHuman) waitingHuman.push(rec);
 			else if (exec.isBlocked) blocked.push(rec);
 		}
 
@@ -870,6 +902,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 					status: n.status,
 					worktree: n.worktree || '',
 					parallelGroup: n.parallelGroup || '',
+					humanGate: normalizeHumanGate(n.humanGate),
 					dependsOn: n.dependsOn || [],
 					execution: evaluateNodeExecution(n, store),
 				})),
@@ -883,8 +916,10 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		return {
 			ok: true,
 			readyCount: ready.length,
+			waitingHumanCount: waitingHuman.length,
 			blockedCount: blocked.length,
 			ready,
+			waitingHuman,
 			blocked,
 			byWorktree,
 			byParallelGroup,
@@ -893,8 +928,103 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		};
 	}
 
+	function getReadingQueue({ parentId = null, gate = '', includeBlocked = true } = {}) {
+		let store = _store;
+		if (!store || !store.nodes.length) {
+			return {
+				ok: true,
+				readyNowCount: 0,
+				upcomingCount: 0,
+				pdfCount: 0,
+				readyNow: [],
+				upcoming: [],
+				pdfs: [],
+			};
+		}
+		let scopeSet = null;
+		if (parentId) {
+			scopeSet = new Set([parentId, ...getDescendantIDs(parentId)]);
+		}
+		let normGate = gate ? normalizeHumanGate(gate) : '';
+		let byId = new Map(store.nodes.map(n => [n.id, n]));
+		let nowMs = Date.now();
+		let gatePriority = { annotate: 0, reading: 1, review: 2 };
+
+		let readyNow = [];
+		let upcoming = [];
+		for (let n of store.nodes) {
+			if (scopeSet && !scopeSet.has(n.id)) continue;
+			if (n.status === 'done' || n.status === 'paused') continue;
+			let g = normalizeHumanGate(n.humanGate);
+			if (!g) continue;
+			if (normGate && g !== normGate) continue;
+			let exec = evaluateNodeExecution(n, store);
+			let parent = n.parentId ? byId.get(n.parentId) : null;
+			let rec = {
+				...n,
+				humanGate: g,
+				humanGateLabel: humanGateLabel(g),
+				parentTitle: parent ? parent.title : '',
+				time: evaluateNodeTime(n, nowMs),
+				execution: exec,
+			};
+			if (exec.isWaitingHuman) readyNow.push(rec);
+			else if (includeBlocked && exec.isBlocked) upcoming.push(rec);
+		}
+
+		const sortFn = (a, b) => {
+			let pa = gatePriority[a.humanGate] ?? 9;
+			let pb = gatePriority[b.humanGate] ?? 9;
+			if (pa !== pb) return pa - pb;
+			let ua = b.execution?.unblocks?.length || 0;
+			let ub = a.execution?.unblocks?.length || 0;
+			if (ua !== ub) return ua - ub;
+			return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+		};
+		readyNow.sort(sortFn);
+		upcoming.sort(sortFn);
+
+		let pdfs = [];
+		let seenDocPlan = new Set();
+		for (let bucket of [
+			{ list: readyNow, canStartNow: true },
+			{ list: upcoming, canStartNow: false },
+		]) {
+			for (let item of bucket.list) {
+				for (let doc of (item.docs || [])) {
+					let k = `${doc.key}:${item.id}`;
+					if (seenDocPlan.has(k)) continue;
+					seenDocPlan.add(k);
+					pdfs.push({
+						key: doc.key,
+						title: doc.title || doc.key,
+						format: doc.format || 'DOC',
+						gate: item.humanGate,
+						gateLabel: item.humanGateLabel,
+						canStartNow: bucket.canStartNow,
+						planId: item.id,
+						planTitle: item.title,
+						parentTitle: item.parentTitle,
+						blockedBy: item.execution?.blockedBy || [],
+						unblocks: item.execution?.unblocks || [],
+					});
+				}
+			}
+		}
+
+		return {
+			ok: true,
+			readyNowCount: readyNow.length,
+			upcomingCount: upcoming.length,
+			pdfCount: pdfs.length,
+			readyNow,
+			upcoming,
+			pdfs,
+		};
+	}
+
 	function getSummary(nowMs = Date.now()) {
-		let counts = { total: 0, done: 0, activeNow: 0, overdue: 0, inProgress: 0, todo: 0, paused: 0, deliverables: 0, criteria: 0, ready: 0, blocked: 0 };
+		let counts = { total: 0, done: 0, activeNow: 0, overdue: 0, inProgress: 0, todo: 0, paused: 0, deliverables: 0, criteria: 0, ready: 0, waitingHuman: 0, humanPending: 0, blocked: 0 };
 		if (!_store) return counts;
 		counts.total = _store.nodes.length;
 		let hasChildren = new Set();
@@ -912,8 +1042,10 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 
 			if (n.status !== 'done' && n.status !== 'paused') {
 				let exec = evaluateNodeExecution(n, _store);
+				if (exec.needsHuman) counts.humanPending++;
 				let actionable = !hasChildren.has(n.id) || (n.dependsOn?.length > 0) || !!n.worktree || !!n.parallelGroup;
 				if (exec.isBlocked) counts.blocked++;
+				else if (exec.isWaitingHuman) counts.waitingHuman++;
 				else if (actionable && exec.isReady) counts.ready++;
 			}
 		}
@@ -927,7 +1059,8 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			textPx += ch.charCodeAt(0) > 127 ? 13.5 : 7.5;
 		}
 		let kindPad = (node?.kind === 'deliverable' || node?.kind === 'criterion') ? 46 : 0;
-		let rawCardW = Math.max(176, textPx + 66 + kindPad);
+		let humanPad = node?.humanGate ? 72 : 0;
+		let rawCardW = Math.max(176, textPx + 66 + kindPad + humanPad);
 		let cardW = Math.min(500, rawCardW);
 		let titleLines = Math.max(1, Math.ceil((textPx + kindPad) / 410));
 		let cardH = titleLines * 21 + 22;
@@ -1084,6 +1217,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		dependsOn = [],
 		parallelGroup = '',
 		worktree = '',
+		humanGate = '',
 		measuredSizes = null,
 		origin = 'ui',
 		actor = 'ui',
@@ -1131,6 +1265,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			dependsOn: cleanDeps,
 			parallelGroup: String(parallelGroup || '').trim(),
 			worktree: String(worktree || '').trim(),
+			humanGate: normalizeHumanGate(humanGate),
 			order: nextOrder,
 			rev: 1,
 			updatedBy: String(actor || (origin === 'ui' ? 'ui' : 'cli')),
@@ -1272,6 +1407,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		}
 		if (patch.worktree !== undefined) {
 			node.worktree = String(patch.worktree || '').trim();
+		}
+		if (patch.humanGate !== undefined) {
+			node.humanGate = normalizeHumanGate(patch.humanGate);
 		}
 		if (patch.dependsOn !== undefined) {
 			let idSet = new Set(_store.nodes.map(n => n.id));
@@ -1809,6 +1947,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 							dependsOn: depIds,
 							parallelGroup: step.parallelGroup || '',
 							worktree: step.worktree || '',
+							humanGate: step.humanGate || '',
 							x: step.x !== undefined ? step.x : null,
 							y: step.y !== undefined ? step.y : null,
 							measuredSizes,
@@ -1825,7 +1964,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 						let targetId = resolveRef(step.id || step.ref);
 						if (!targetId) throw new Error(`Batch step ${i} (${op}): plan node not found "${step.id || step.ref}"`);
 						let patch = { ...(step.patch || {}) };
-						for (let k of ['title', 'kind', 'note', 'appendNote', 'deliverable', 'criteria', 'status', 'schedule', 'schedulePatch', 'parallelGroup', 'worktree', 'collapsed', 'x', 'y']) {
+						for (let k of ['title', 'kind', 'note', 'appendNote', 'deliverable', 'criteria', 'status', 'schedule', 'schedulePatch', 'parallelGroup', 'worktree', 'humanGate', 'collapsed', 'x', 'y']) {
 							if (step[k] !== undefined) patch[k] = step[k];
 						}
 						if (Array.isArray(step.dependsOn)) {
@@ -2675,6 +2814,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		evaluateNodeTime,
 		evaluateNodeExecution,
 		getExecutionPlan,
+		getReadingQueue,
+		normalizeHumanGate,
+		humanGateLabel,
 		getChildren,
 		getDescendantIDs,
 		getSubtreeProgress,

@@ -2273,6 +2273,7 @@
 			let docKey = String(req.searchParams.get('doc') || '').trim();
 			let worktree = String(req.searchParams.get('worktree') || '').trim().toLowerCase();
 			let parallelGroup = String(req.searchParams.get('parallelGroup') || '').trim().toLowerCase();
+			let humanFilter = String(req.searchParams.get('human') || '').trim().toLowerCase();
 			let readyOnly = req.searchParams.get('ready') === 'true' || req.searchParams.get('ready') === '1';
 			let blockedOnly = req.searchParams.get('blocked') === 'true' || req.searchParams.get('blocked') === '1';
 
@@ -2313,6 +2314,20 @@
 				if (parallelGroup && (n.parallelGroup || '').toLowerCase() !== parallelGroup) return false;
 				if (readyOnly && !n.execution.isReady) return false;
 				if (blockedOnly && !n.execution.isBlocked) return false;
+				if (humanFilter) {
+					if (humanFilter === 'true' || humanFilter === '1' || humanFilter === 'any') {
+						if (!n.execution.humanGate) return false;
+					}
+					else if (humanFilter === 'pending') {
+						if (!n.execution.needsHuman) return false;
+					}
+					else if (humanFilter === 'now') {
+						if (!n.execution.isWaitingHuman) return false;
+					}
+					else if (n.execution.humanGate !== mp.normalizeHumanGate(humanFilter)) {
+						return false;
+					}
+				}
 				if (query) {
 					let hit = (n.title || '').toLowerCase().includes(query)
 						|| (n.note || '').toLowerCase().includes(query)
@@ -2361,6 +2376,33 @@
 				storeRev: store.rev || 1,
 				updatedAt: store.updatedAt,
 				...plan,
+			};
+		},
+
+		'GET /mind/plan/reading': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let store = await mp.getState();
+			let parentRef = String(req.searchParams.get('parent') || '').trim();
+			let gate = String(req.searchParams.get('gate') || '').trim();
+			let includeBlocked = req.searchParams.get('includeBlocked') !== 'false' && req.searchParams.get('includeBlocked') !== '0';
+			let parentId = null;
+			if (parentRef) {
+				let ql = parentRef.toLowerCase();
+				let p = store.nodes.find(n => n.id === parentRef)
+					|| (() => { let m = store.nodes.filter(n => n.id.toLowerCase().startsWith(ql)); return m.length === 1 ? m[0] : null; })()
+					|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase() === ql); return m.length === 1 ? m[0] : null; })()
+					|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql)); if (m.length > 1) throw new Error(`Ambiguous plan reference "${parentRef}"`); return m[0] || null; })();
+				if (!p) throw new Error(`Parent plan node not found: "${parentRef}"`);
+				parentId = p.id;
+			}
+			let queue = mp.getReadingQueue({ parentId, gate, includeBlocked });
+			return {
+				ok: true,
+				planPath: mp.getPlanPath(),
+				storeRev: store.rev || 1,
+				updatedAt: store.updatedAt,
+				...queue,
 			};
 		},
 
@@ -2462,6 +2504,7 @@
 				dependsOn,
 				parallelGroup: body.parallelGroup || '',
 				worktree: body.worktree || '',
+				humanGate: body.humanGate || '',
 				x: body.x !== undefined ? body.x : null,
 				y: body.y !== undefined ? body.y : null,
 				measuredSizes,
@@ -2520,6 +2563,7 @@
 			}
 			if (body.parallelGroup !== undefined) patch.parallelGroup = body.parallelGroup;
 			if (body.worktree !== undefined) patch.worktree = body.worktree;
+			if (body.humanGate !== undefined) patch.humanGate = body.humanGate;
 			if (Array.isArray(body.dependsOn)) {
 				patch.dependsOn = body.dependsOn.map(d => resolveAnyRef(d).id);
 			}

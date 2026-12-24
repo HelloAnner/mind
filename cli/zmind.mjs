@@ -29,6 +29,7 @@ import {
 	detachPlanDocLocal,
 	getExecutionPlanLocal,
 	getPlanLocal,
+	getReadingQueueLocal,
 	listArchiveLocal,
 	listPlansLocal,
 	movePlanLocal,
@@ -146,15 +147,20 @@ Commands:
 
   plan list              List all plans as tree [--flat] [--kind plan|deliverable|criterion]
                                                 [--status todo|in_progress|active-now|overdue|done|paused]
-                                                [--ready] [--blocked] [--worktree|--wt <name>] [--parallel|--group <name>]
+                                                [--ready] [--blocked] [--human [reading|annotate|review|now|pending]]
+                                                [--worktree|--wt <name>] [--parallel|--group <name>]
                                                 [--query q] [--parent <id|title|root>] [--doc <itemKey>]
-  plan ready             Show parallel-ready tasks grouped by worktree & DAG waves (alias: parallel, waves)
+  plan reading           Show PDFs & docs currently waiting for you to read / annotate / confirm
+                         (alias: pdfs, inbox, human, review)
+                         [--gate reading|annotate|review] [--parent <ref>] [--now-only] [--open]
+  plan ready             Show parallel-ready tasks grouped by worktree, human gates & DAG waves (alias: parallel, waves)
                          [--parent <ref>] [--worktree|--wt <name>] [--parallel|--group <name>]
                          [--waves] [--include-containers]
-  plan get <ref>         Show plan details, kind, deliverable, criteria, deps, worktree, time & linked docs
-  plan stats             Show plan summary, active time-range, ready/blocked & overdue items
+  plan get <ref>         Show plan details, kind, deliverable, criteria, humanGate, deps, worktree, time & linked docs
+  plan stats             Show plan summary, waiting-human, active time-range, ready/blocked & overdue items
   plan create <title>    Create root or child plan [--parent <ref>] [--kind plan|deliverable|criterion]
                                                    [--deliverable "..."] [--criteria "..."] [--status S] [--note "..."]
+                                                   [--human reading|annotate|review | --need-read | --need-annotate | --need-review]
                                                    [--after|--depends-on <ref1,ref2>] [--parallel|--group <name>]
                                                    [--worktree|--wt <name>]
                                                    [--date YYYY-MM-DD] [--end-date YYYY-MM-DD]
@@ -162,6 +168,7 @@ Commands:
                                                    [--doc k1,k2] [--op-id <key>] [--actor <name>] [--x N] [--y N]
   plan update <ref>      Update plan [--title "..."] [--kind plan|deliverable|criterion]
                                      [--deliverable "..."] [--criteria "..."] [--clear-deliverable] [--clear-criteria]
+                                     [--human reading|annotate|review|none | --need-read | --need-annotate | --need-review | --clear-human]
                                      [--after|--depends-on <r1,r2>] [--add-after <r1,r2>] [--remove-after <r1>] [--clear-after]
                                      [--parallel|--group <name>] [--clear-parallel] [--worktree|--wt <name>] [--clear-worktree]
                                      [--note "..."] [--append-note "..."] [--status S]
@@ -220,6 +227,7 @@ function parseArgs(argv) {
 		'delete-items', 'colored', 'include-orphans', 'any',
 		'delete-files', 'clear', 'clear-time', 'clear-deliverable', 'clear-criteria',
 		'clear-after', 'clear-parallel', 'clear-worktree', 'ready', 'blocked', 'waves', 'include-containers',
+		'need-read', 'need-annotate', 'need-review', 'clear-human', 'now-only', 'open',
 		'keep-children', 'keep-pos', 'done', 'dry-run', 'no-subtree', 'rebuild', 'offline',
 	]);
 
@@ -1695,9 +1703,35 @@ async function main() {
 			return '○';
 		};
 
+		const formatHumanGateTag = (gate, isDone = false) => {
+			if (!gate) return '';
+			if (isDone) {
+				if (gate === 'reading') return '[✓已读] ';
+				if (gate === 'annotate') return '[✓已批注] ';
+				if (gate === 'review') return '[✓已确认] ';
+			}
+			if (gate === 'reading') return '[📖待我阅读] ';
+			if (gate === 'annotate') return '[✍️待我批注] ';
+			if (gate === 'review') return '[👤待我确认] ';
+			return '';
+		};
+
+		const resolveHumanFlag = () => {
+			if (flags['clear-human']) return '';
+			if (flags['need-annotate']) return 'annotate';
+			if (flags['need-read']) return 'reading';
+			if (flags['need-review']) return 'review';
+			if (flags.human !== undefined && flags.human !== true) return String(flags.human).trim();
+			if (flags.gate !== undefined && flags.gate !== true) return String(flags.gate).trim();
+			if (flags['need-human'] !== undefined && flags['need-human'] !== true) return String(flags['need-human']).trim();
+			if (flags.human === true || flags['need-human'] === true) return 'review';
+			return undefined;
+		};
+
 		const formatPlanLine = (n) => {
 			const st = n.time?.effectiveState || n.status || 'todo';
 			const kindTag = n.kind === 'deliverable' ? '[◆产物] ' : (n.kind === 'criterion' ? '[◎标准] ' : '');
+			const humanTag = formatHumanGateTag(n.humanGate || n.execution?.humanGate, st === 'done');
 			const prog = n.subtreeProgress?.total > 0 ? ` (${n.subtreeProgress.done}/${n.subtreeProgress.total})` : '';
 			const wtPart = n.worktree ? `  [⎇ ${n.worktree}]` : '';
 			const parPart = n.parallelGroup ? `  [∥ ${n.parallelGroup}]` : '';
@@ -1705,6 +1739,9 @@ async function main() {
 			let depPart = '';
 			if (exec?.isBlocked) {
 				depPart = `  [⏳等前置: ${exec.blockedBy.map(d => d.title).join(', ')}]`;
+			}
+			else if (exec?.isWaitingHuman) {
+				depPart = '  [👤等你处理]';
 			}
 			else if (exec?.isReady && exec?.dependsOn?.length > 0) {
 				depPart = '  [⚡前置就绪]';
@@ -1718,7 +1755,7 @@ async function main() {
 			const docsPart = n.docs?.length
 				? `  ${n.docs.map(d => `<${d.format || 'DOC'}:${d.key} ${d.title}>`).join(' ')}`
 				: '';
-			return `${statusIcon(st)} ${kindTag}${n.title}${prog}  [${n.id}]${wtPart}${parPart}${depPart}${unbPart}${timePart}${delivPart}${critPart}${docsPart}`;
+			return `${statusIcon(st)} ${kindTag}${humanTag}${n.title}${prog}  [${n.id}]${wtPart}${parPart}${depPart}${unbPart}${timePart}${delivPart}${critPart}${docsPart}`;
 		};
 
 		const buildScheduleUpdateFromFlags = () => {
@@ -1782,7 +1819,7 @@ async function main() {
 			outputResult(data, asJson, (d) => {
 				const s = d.summary;
 				console.log(`Plan file: ${d.planPath}`);
-				console.log(`Total: ${s.total} | Done: ${s.done} | Ready: ${s.ready ?? 0} | Blocked: ${s.blocked ?? 0} | Active now: ${s.activeNow} | Overdue: ${s.overdue} | In progress: ${s.inProgress} | Todo: ${s.todo} | Paused: ${s.paused}${s.deliverables || s.criteria ? ` | Deliverables: ${s.deliverables || 0} | Criteria: ${s.criteria || 0}` : ''}`);
+				console.log(`Total: ${s.total} | Done: ${s.done} | Waiting Human: ${s.waitingHuman ?? 0} (total pending: ${s.humanPending ?? 0}) | Ready: ${s.ready ?? 0} | Blocked: ${s.blocked ?? 0} | Active now: ${s.activeNow} | Overdue: ${s.overdue} | In progress: ${s.inProgress} | Todo: ${s.todo} | Paused: ${s.paused}${s.deliverables || s.criteria ? ` | Deliverables: ${s.deliverables || 0} | Criteria: ${s.criteria || 0}` : ''}`);
 				if (d.activeNodes?.length) {
 					console.log('\nActive now:');
 					for (const n of d.activeNodes) console.log(`  ● ${n.title} [${n.id}]  (${n.rangeLabel} · ${n.badgeText})`);
@@ -1790,6 +1827,71 @@ async function main() {
 				if (d.overdueNodes?.length) {
 					console.log('\nOverdue:');
 					for (const n of d.overdueNodes) console.log(`  ! ${n.title} [${n.id}]  (${n.rangeLabel} · ${n.badgeText})`);
+				}
+			});
+			return;
+		}
+
+		if (action === 'reading' || action === 'pdfs' || action === 'pdf' || action === 'inbox' || action === 'human' || action === 'review' || action === 'annotate') {
+			const query = {};
+			if (flags.parent && flags.parent !== true) query.parent = String(flags.parent);
+			else if (rest[0] && !['reading', 'annotate', 'review'].includes(rest[0].toLowerCase())) query.parent = String(rest[0]);
+			let gateVal = (flags.gate && flags.gate !== true)
+				? String(flags.gate)
+				: (action === 'annotate' ? 'annotate' : (rest[0] && ['reading', 'annotate', 'review'].includes(rest[0].toLowerCase()) ? rest[0] : ''));
+			if (gateVal) query.gate = gateVal;
+			if (flags['now-only']) query.includeBlocked = 'false';
+
+			let data = await tryBridge('GET', '/mind/plan/reading', { query });
+			if (!data) {
+				data = getReadingQueueLocal({
+					parent: query.parent || '',
+					gate: query.gate || '',
+					includeBlocked: !flags['now-only'],
+				});
+			}
+
+			let openedDoc = null;
+			if (flags.open && data.pdfs?.length) {
+				const firstNow = data.pdfs.find(p => p.canStartNow) || data.pdfs[0];
+				if (firstNow?.key) {
+					try {
+						await apiRequest('POST', '/mind/reader/open', { port, body: { key: firstNow.key } });
+						openedDoc = firstNow;
+					}
+					catch (_) {}
+				}
+			}
+
+			outputResult(openedDoc ? { ...data, opened: openedDoc } : data, asJson, (d) => {
+				console.log(`待我阅读与批注清单 · 现在待处理 ${d.readyNowCount} 项 | 即将到来 ${d.upcomingCount} 项 | 涉及文档 ${d.pdfCount} 份`);
+				const nowPdfs = (d.pdfs || []).filter(p => p.canStartNow);
+				if (nowPdfs.length) {
+					console.log('\n📄 当前立即可阅读 / 批注的 PDF 与文档:');
+					for (const p of nowPdfs) {
+						const tag = p.gate === 'annotate' ? '✍️ 待批注' : (p.gate === 'reading' ? '📖 待阅读' : '👤 待确认');
+						const unb = p.unblocks?.length ? `  → 完成后解锁 ${p.unblocks.length} 项` : '';
+						console.log(`  [${tag}] [${p.key}] (${p.format}) ${p.title}`);
+						console.log(`      计划: ${p.planTitle} [${p.planId}]${p.parentTitle ? ` (${p.parentTitle})` : ''}${unb}`);
+						console.log(`      打开: zmind reader open ${p.key}`);
+					}
+				}
+				if (d.readyNow?.length) {
+					const noDocNow = d.readyNow.filter(item => !(item.docs && item.docs.length));
+					if (noDocNow.length) {
+						console.log('\n👤 当前待我处理（尚未挂载 PDF/文档）:');
+						for (const item of noDocNow) console.log(`  ${formatPlanLine(item)}`);
+					}
+				}
+				else if (!nowPdfs.length) {
+					console.log('\n(当前没有立即可阅读或批注的文档)');
+				}
+				if (d.upcoming?.length) {
+					console.log(`\n⏳ 稍后需我阅读 / 批注（等待前置产出 · ${d.upcoming.length} 项）:`);
+					for (const item of d.upcoming) console.log(`  ${formatPlanLine(item)}`);
+				}
+				if (openedDoc) {
+					console.log(`\n↗ 已在 Zotero Reader 打开: [${openedDoc.key}] ${openedDoc.title}`);
 				}
 			});
 			return;
@@ -1817,7 +1919,11 @@ async function main() {
 
 			const showWaves = Boolean(flags.waves || action === 'waves' || action === 'dag' || (data.waves?.length > 1));
 			outputResult(data, asJson, (d) => {
-				console.log(`并行执行视图 · 可立即并行 ${d.readyCount} | 等待前置 ${d.blockedCount} | 波次 ${d.waves?.length || 0}`);
+				console.log(`并行执行视图 · 等待我参与 ${d.waitingHumanCount || 0} | 可立即并行 ${d.readyCount} | 等待前置 ${d.blockedCount} | 波次 ${d.waves?.length || 0}`);
+				if (d.waitingHuman?.length) {
+					console.log('\n👤 等待我参与（阅读 / 批注 / 确认 · 完成后将解锁下游）:');
+					for (const n of d.waitingHuman) console.log(`  ${formatPlanLine(n)}`);
+				}
 				if (d.worktreeConflicts?.length) {
 					console.log('\n⚠️  同 Worktree 并行冲突（建议拆到独立 worktree 或加前置依赖串行）:');
 					for (const c of d.worktreeConflicts) {
@@ -1827,7 +1933,7 @@ async function main() {
 				console.log('\n⚡ 可立即并行（按 Worktree 分组）:');
 				const wtEntries = Object.entries(d.byWorktree || {});
 				if (!wtEntries.length) {
-					console.log('  (无立即可执行任务)');
+					console.log('  (无立即可并行自动任务)');
 				}
 				else {
 					for (const [wt, list] of wtEntries) {
@@ -1853,12 +1959,13 @@ async function main() {
 						const tag = w.canStartNow ? '可立即并行' : (w.externallyBlocked ? '受外部/暂停前置阻塞' : '前置波次完成后解锁');
 						console.log(`  Wave ${w.wave} (${w.count} · ${tag}):`);
 						for (const wn of w.nodes) {
+							const hg = formatHumanGateTag(wn.humanGate, wn.status === 'done');
 							const wt = wn.worktree ? ` [⎇ ${wn.worktree}]` : '';
 							const grp = wn.parallelGroup ? ` [∥ ${wn.parallelGroup}]` : '';
 							const deps = wn.execution?.blockedBy?.length
 								? `  ← 等: ${wn.execution.blockedBy.map(x => x.title).join(', ')}`
 								: '';
-							console.log(`    - ${wn.title} [${wn.id}]${wt}${grp}${deps}`);
+							console.log(`    - ${hg}${wn.title} [${wn.id}]${wt}${grp}${deps}`);
 						}
 					}
 				}
@@ -1930,17 +2037,18 @@ async function main() {
 			if (grpFlag) query.parallelGroup = grpFlag;
 			if (flags.ready) query.ready = 'true';
 			if (flags.blocked) query.blocked = 'true';
+			if (flags.human !== undefined) query.human = flags.human === true ? 'pending' : String(flags.human);
 			let data = await tryBridge('GET', '/mind/plan/list', { query });
 			if (!data) data = listPlansLocal({ ...query, ready: Boolean(flags.ready), blocked: Boolean(flags.blocked) });
 
 			outputResult(data, asJson, (d) => {
 				const s = d.summary;
-				console.log(`我的计划 (${s.done}/${s.total} 已完成${s.ready ? ` · 可并行 ${s.ready}` : ''}${s.blocked ? ` · 等前置 ${s.blocked}` : ''}${s.activeNow ? ` · 当前时段 ${s.activeNow}` : ''}${s.overdue ? ` · 已逾期 ${s.overdue}` : ''})`);
+				console.log(`我的计划 (${s.done}/${s.total} 已完成${s.waitingHuman ? ` · 待我参与 ${s.waitingHuman}` : ''}${s.ready ? ` · 可并行 ${s.ready}` : ''}${s.blocked ? ` · 等前置 ${s.blocked}` : ''}${s.activeNow ? ` · 当前时段 ${s.activeNow}` : ''}${s.overdue ? ` · 已逾期 ${s.overdue}` : ''})`);
 				if (!d.nodes.length) {
 					console.log('(no plan nodes)');
 					return;
 				}
-				const isFiltered = Boolean(query.status || query.kind || query.query || query.parent || query.doc || query.worktree || query.parallelGroup || flags.ready || flags.blocked || flags.flat);
+				const isFiltered = Boolean(query.status || query.kind || query.query || query.parent || query.doc || query.worktree || query.parallelGroup || query.human || flags.ready || flags.blocked || flags.flat);
 				if (isFiltered) {
 					for (const n of d.nodes) console.log(`  ${formatPlanLine(n)}`);
 					return;
@@ -1980,6 +2088,10 @@ async function main() {
 				console.log(`Kind:        ${n.kind || 'plan'} | Status: ${n.status} (effective: ${n.time?.effectiveState || n.status}, exec: ${n.execution?.state || 'ready'}) | Rev: ${n.rev || 1} (${n.updatedBy || 'ui'}) | Pos: (${n.x}, ${n.y})`);
 				if (n.worktree || n.parallelGroup) {
 					console.log(`Parallel:    ${n.worktree ? `worktree=${n.worktree}` : 'worktree=(unset)'}${n.parallelGroup ? ` | group=${n.parallelGroup}` : ''}`);
+				}
+				if (n.humanGate || n.execution?.humanGate) {
+					const hg = n.humanGate || n.execution?.humanGate;
+					console.log(`Human Gate:  ${formatHumanGateTag(hg, n.status === 'done').trim()} (${hg})`);
 				}
 				if (n.execution?.dependsOn?.length) {
 					console.log(`Depends on (${n.execution.dependsOn.length}): ${n.execution.dependsOn.map(dep => `${dep.status === 'done' ? '✓' : '⏳'}${dep.title} [${dep.id}]`).join(', ')}`);
@@ -2027,6 +2139,7 @@ async function main() {
 			const worktree = (flags.worktree && flags.worktree !== true)
 				? String(flags.worktree).trim()
 				: ((flags.wt && flags.wt !== true) ? String(flags.wt).trim() : '');
+			const humanGate = resolveHumanFlag() || '';
 			const body = {
 				title,
 				kind: flags.kind && flags.kind !== true ? String(flags.kind) : 'plan',
@@ -2040,6 +2153,7 @@ async function main() {
 				dependsOn,
 				parallelGroup,
 				worktree,
+				humanGate,
 				actor: actorName,
 				opId: opIdVal || undefined,
 			};
@@ -2084,6 +2198,8 @@ async function main() {
 			if (flags['clear-worktree']) body.worktree = '';
 			else if (flags.worktree !== undefined && flags.worktree !== true) body.worktree = String(flags.worktree).trim();
 			else if (flags.wt !== undefined && flags.wt !== true) body.worktree = String(flags.wt).trim();
+			const humanGatePatch = resolveHumanFlag();
+			if (humanGatePatch !== undefined) body.humanGate = humanGatePatch;
 			if (flags['clear-after']) {
 				body.dependsOn = [];
 			}

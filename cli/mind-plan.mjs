@@ -7,6 +7,24 @@ export const DEFAULT_PLAN_ROOT = process.env.ZMIND_PLAN_DIR
 
 const VALID_STATUSES = new Set(['todo', 'in_progress', 'done', 'paused']);
 const VALID_KINDS = new Set(['plan', 'deliverable', 'criterion']);
+const VALID_HUMAN_GATES = new Set(['', 'reading', 'annotate', 'review']);
+
+export function normalizeHumanGate(raw) {
+	if (raw === null || raw === undefined || raw === false) return '';
+	const g = String(raw).trim().toLowerCase();
+	if (!g || g === 'none' || g === 'off' || g === 'false' || g === '0' || g === 'clear') return '';
+	if (g === 'read' || g === 'reading' || g === 'pdf' || g === 'doc' || g === '阅读' || g === '待阅读' || g === '待我阅读') return 'reading';
+	if (g === 'annotate' || g === 'annotation' || g === 'comment' || g === 'mark' || g === '批注' || g === '待批注' || g === '待我批注') return 'annotate';
+	if (g === 'review' || g === 'approve' || g === 'confirm' || g === 'check' || g === 'human' || g === '审阅' || g === '待审阅' || g === '确认' || g === '待确认' || g === '待我确认' || g === '人工') return 'review';
+	return VALID_HUMAN_GATES.has(g) ? g : '';
+}
+
+export function humanGateLabel(gate) {
+	if (gate === 'reading') return '待我阅读';
+	if (gate === 'annotate') return '待我批注';
+	if (gate === 'review') return '待我确认';
+	return '';
+}
 const DEFAULT_NODE_W = 268;
 const DEFAULT_NODE_H = 104;
 const LAYOUT_H_GAP = 88;
@@ -27,7 +45,8 @@ function estimateNodeSizeLocal(node) {
 	let textPx = 0;
 	for (const ch of title) textPx += ch.charCodeAt(0) > 127 ? 13.5 : 7.5;
 	const kindPad = (node?.kind === 'deliverable' || node?.kind === 'criterion') ? 46 : 0;
-	const cardW = Math.min(500, Math.max(176, textPx + 66 + kindPad));
+	const humanPad = node?.humanGate ? 72 : 0;
+	const cardW = Math.min(500, Math.max(176, textPx + 66 + kindPad + humanPad));
 	const titleLines = Math.max(1, Math.ceil((textPx + kindPad) / 410));
 	const cardH = titleLines * 21 + 22;
 	const chips = [];
@@ -312,6 +331,7 @@ export function loadPlanFile() {
 					dependsOn: normalizeDependsOnLocal(n.dependsOn, n.id),
 					parallelGroup: String(n.parallelGroup ?? '').trim(),
 					worktree: String(n.worktree ?? '').trim(),
+					humanGate: normalizeHumanGate(n.humanGate),
 					rev: Number.isFinite(Number(n.rev)) && Number(n.rev) >= 1 ? Math.round(Number(n.rev)) : 1,
 					updatedBy: String(n.updatedBy || 'ui'),
 				}))
@@ -564,13 +584,20 @@ export function evaluateNodeExecutionLocal(store, node) {
 		}
 	}
 	const status = node?.status || 'todo';
+	const humanGate = normalizeHumanGate(node?.humanGate);
+	const needsHuman = Boolean(humanGate && status !== 'done' && status !== 'paused');
 	let state = 'ready';
 	if (status === 'done') state = 'done';
 	else if (status === 'paused') state = 'paused';
 	else if (blockedBy.length > 0) state = 'blocked';
+	else if (needsHuman) state = 'waiting_human';
 	return {
 		state,
 		isReady: state === 'ready',
+		isWaitingHuman: state === 'waiting_human',
+		needsHuman,
+		humanGate,
+		humanGateLabel: humanGateLabel(humanGate),
 		isBlocked: state === 'blocked',
 		dependsOn: deps,
 		blockedBy,
@@ -596,7 +623,7 @@ function enrichNode(store, node, nowMs = Date.now()) {
 
 export function getPlanSummaryLocal(store = null, nowMs = Date.now()) {
 	const s = store || loadPlanFile();
-	const counts = { total: s.nodes.length, done: 0, activeNow: 0, overdue: 0, inProgress: 0, todo: 0, paused: 0, deliverables: 0, criteria: 0, ready: 0, blocked: 0 };
+	const counts = { total: s.nodes.length, done: 0, activeNow: 0, overdue: 0, inProgress: 0, todo: 0, paused: 0, deliverables: 0, criteria: 0, ready: 0, waitingHuman: 0, humanPending: 0, blocked: 0 };
 	const hasChildren = new Set();
 	for (const n of s.nodes) if (n.parentId) hasChildren.add(n.parentId);
 	for (const n of s.nodes) {
@@ -612,15 +639,17 @@ export function getPlanSummaryLocal(store = null, nowMs = Date.now()) {
 
 		if (n.status !== 'done' && n.status !== 'paused') {
 			const exec = evaluateNodeExecutionLocal(s, n);
+			if (exec.needsHuman) counts.humanPending++;
 			const actionable = !hasChildren.has(n.id) || (n.dependsOn?.length > 0) || !!n.worktree || !!n.parallelGroup;
 			if (exec.isBlocked) counts.blocked++;
+			else if (exec.isWaitingHuman) counts.waitingHuman++;
 			else if (actionable && exec.isReady) counts.ready++;
 		}
 	}
 	return counts;
 }
 
-export function listPlansLocal({ status = '', kind = '', query = '', parent = '', doc = '', worktree = '', parallelGroup = '', ready = false, blocked = false } = {}) {
+export function listPlansLocal({ status = '', kind = '', query = '', parent = '', doc = '', worktree = '', parallelGroup = '', human = '', ready = false, blocked = false } = {}) {
 	const store = loadPlanFile();
 	const nowMs = Date.now();
 	const summary = getPlanSummaryLocal(store, nowMs);
@@ -634,6 +663,7 @@ export function listPlansLocal({ status = '', kind = '', query = '', parent = ''
 	const docKey = String(doc || '').trim();
 	const wt = String(worktree || '').trim().toLowerCase();
 	const grp = String(parallelGroup || '').trim().toLowerCase();
+	const humanFilter = String(human || '').trim().toLowerCase();
 
 	const enriched = store.nodes.map(n => enrichNode(store, n, nowMs)).filter((n) => {
 		if (parent && (n.parentId || null) !== parentIdFilter) return false;
@@ -644,6 +674,20 @@ export function listPlansLocal({ status = '', kind = '', query = '', parent = ''
 		if (grp && (n.parallelGroup || '').toLowerCase() !== grp) return false;
 		if (ready && !n.execution?.isReady) return false;
 		if (blocked && !n.execution?.isBlocked) return false;
+		if (humanFilter) {
+			if (humanFilter === 'true' || humanFilter === '1' || humanFilter === 'any') {
+				if (!n.execution?.humanGate) return false;
+			}
+			else if (humanFilter === 'pending') {
+				if (!n.execution?.needsHuman) return false;
+			}
+			else if (humanFilter === 'now') {
+				if (!n.execution?.isWaitingHuman) return false;
+			}
+			else if (n.execution?.humanGate !== normalizeHumanGate(humanFilter)) {
+				return false;
+			}
+		}
 		if (q) {
 			const hit = (n.title || '').toLowerCase().includes(q)
 				|| (n.note || '').toLowerCase().includes(q)
@@ -676,17 +720,19 @@ export function getExecutionPlanLocal({ parent = '', worktree = '', parallelGrou
 		if (worktree && (n.worktree || '').toLowerCase() !== String(worktree).toLowerCase()) return false;
 		if (parallelGroup && (n.parallelGroup || '').toLowerCase() !== String(parallelGroup).toLowerCase()) return false;
 		const isContainer = hasChildrenSet.has(n.id);
-		if (!includeContainers && isContainer && !(n.dependsOn?.length) && !n.worktree && !n.parallelGroup) {
+		if (!includeContainers && isContainer && !(n.dependsOn?.length) && !n.worktree && !n.parallelGroup && !n.humanGate) {
 			return false;
 		}
 		return true;
 	});
 
 	const ready = [];
+	const waitingHuman = [];
 	const blocked = [];
 	for (const n of candidates) {
 		const rec = enrichNode(store, n, nowMs);
 		if (rec.execution.isReady) ready.push(rec);
+		else if (rec.execution.isWaitingHuman) waitingHuman.push(rec);
 		else if (rec.execution.isBlocked) blocked.push(rec);
 	}
 
@@ -739,6 +785,7 @@ export function getExecutionPlanLocal({ parent = '', worktree = '', parallelGrou
 				status: n.status,
 				worktree: n.worktree || '',
 				parallelGroup: n.parallelGroup || '',
+				humanGate: normalizeHumanGate(n.humanGate),
 				dependsOn: n.dependsOn || [],
 				execution: evaluateNodeExecutionLocal(store, n),
 			})),
@@ -755,13 +802,102 @@ export function getExecutionPlanLocal({ parent = '', worktree = '', parallelGrou
 		storeRev: store.rev || 1,
 		updatedAt: store.updatedAt,
 		readyCount: ready.length,
+		waitingHumanCount: waitingHuman.length,
 		blockedCount: blocked.length,
 		ready,
+		waitingHuman,
 		blocked,
 		byWorktree,
 		byParallelGroup,
 		worktreeConflicts,
 		waves,
+	};
+}
+
+export function getReadingQueueLocal({ parent = '', gate = '', includeBlocked = true } = {}) {
+	const store = loadPlanFile();
+	const nowMs = Date.now();
+	let scopeSet = null;
+	if (parent) {
+		const pNode = resolvePlanNodeRef(store, parent);
+		scopeSet = new Set([pNode.id, ...getDescendantIDs(store, pNode.id)]);
+	}
+	const normGate = gate ? normalizeHumanGate(gate) : '';
+	const byId = new Map(store.nodes.map(n => [n.id, n]));
+	const gatePriority = { annotate: 0, reading: 1, review: 2 };
+
+	const readyNow = [];
+	const upcoming = [];
+	for (const n of store.nodes) {
+		if (scopeSet && !scopeSet.has(n.id)) continue;
+		if (n.status === 'done' || n.status === 'paused') continue;
+		const g = normalizeHumanGate(n.humanGate);
+		if (!g) continue;
+		if (normGate && g !== normGate) continue;
+		const exec = evaluateNodeExecutionLocal(store, n);
+		const p = n.parentId ? byId.get(n.parentId) : null;
+		const rec = {
+			...n,
+			humanGate: g,
+			humanGateLabel: humanGateLabel(g),
+			parentTitle: p ? p.title : '',
+			time: evaluateNodeTime(n, nowMs),
+			execution: exec,
+		};
+		if (exec.isWaitingHuman) readyNow.push(rec);
+		else if (includeBlocked && exec.isBlocked) upcoming.push(rec);
+	}
+	const sortFn = (a, b) => {
+		const pa = gatePriority[a.humanGate] ?? 9;
+		const pb = gatePriority[b.humanGate] ?? 9;
+		if (pa !== pb) return pa - pb;
+		const ua = b.execution?.unblocks?.length || 0;
+		const ub = a.execution?.unblocks?.length || 0;
+		if (ua !== ub) return ua - ub;
+		return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+	};
+	readyNow.sort(sortFn);
+	upcoming.sort(sortFn);
+
+	const pdfs = [];
+	const seen = new Set();
+	for (const bucket of [
+		{ list: readyNow, canStartNow: true },
+		{ list: upcoming, canStartNow: false },
+	]) {
+		for (const item of bucket.list) {
+			for (const doc of (item.docs || [])) {
+				const k = `${doc.key}:${item.id}`;
+				if (seen.has(k)) continue;
+				seen.add(k);
+				pdfs.push({
+					key: doc.key,
+					title: doc.title || doc.key,
+					format: doc.format || 'DOC',
+					gate: item.humanGate,
+					gateLabel: item.humanGateLabel,
+					canStartNow: bucket.canStartNow,
+					planId: item.id,
+					planTitle: item.title,
+					parentTitle: item.parentTitle,
+					blockedBy: item.execution?.blockedBy || [],
+					unblocks: item.execution?.unblocks || [],
+				});
+			}
+		}
+	}
+
+	return {
+		ok: true,
+		planPath: getPlanPath(),
+		storeRev: store.rev || 1,
+		updatedAt: store.updatedAt,
+		readyNowCount: readyNow.length,
+		upcomingCount: upcoming.length,
+		pdfCount: pdfs.length,
+		readyNow,
+		upcoming,
+		pdfs,
 	};
 }
 
@@ -827,7 +963,7 @@ function computeNextPosLocal(store, parentId) {
 	return avoidCollisionsLocal(store, Math.round(maxRight + LAYOUT_TREE_H_GAP), baseY);
 }
 
-function createNodeInStoreLocal(store, { title, kind = 'plan', parent = null, note = '', deliverable = '', criteria = '', status = 'todo', schedule = null, docs = [], dependsOn = [], parallelGroup = '', worktree = '', x = null, y = null, actor = 'cli' }) {
+function createNodeInStoreLocal(store, { title, kind = 'plan', parent = null, note = '', deliverable = '', criteria = '', status = 'todo', schedule = null, docs = [], dependsOn = [], parallelGroup = '', worktree = '', humanGate = '', x = null, y = null, actor = 'cli' }) {
 	const pId = parent ? resolvePlanNodeRef(store, parent).id : null;
 	if (pId) {
 		const pNode = store.nodes.find(n => n.id === pId);
@@ -864,6 +1000,7 @@ function createNodeInStoreLocal(store, { title, kind = 'plan', parent = null, no
 		dependsOn: resolvedDeps,
 		parallelGroup: String(parallelGroup || '').trim(),
 		worktree: String(worktree || '').trim(),
+		humanGate: normalizeHumanGate(humanGate),
 		order: nextOrder,
 		rev: 1,
 		updatedBy: String(actor || 'cli'),
@@ -942,6 +1079,7 @@ function updateNodeInStoreLocal(store, ref, patch = {}) {
 	}
 	if (patch.parallelGroup !== undefined) node.parallelGroup = String(patch.parallelGroup || '').trim();
 	if (patch.worktree !== undefined) node.worktree = String(patch.worktree || '').trim();
+	if (patch.humanGate !== undefined) node.humanGate = normalizeHumanGate(patch.humanGate);
 	if (Array.isArray(patch.dependsOn)) {
 		const nextDeps = [];
 		for (const rawDep of patch.dependsOn) {
@@ -1242,6 +1380,7 @@ export function applyPlanBatchLocal({ ops = [], actor = 'cli' } = {}) {
 					dependsOn: Array.isArray(step.dependsOn) ? step.dependsOn.map(d => resolveRef(d)).filter(Boolean) : [],
 					parallelGroup: step.parallelGroup || '',
 					worktree: step.worktree || '',
+					humanGate: step.humanGate || '',
 					x: step.x !== undefined ? step.x : null,
 					y: step.y !== undefined ? step.y : null,
 					actor,
@@ -1252,7 +1391,7 @@ export function applyPlanBatchLocal({ ops = [], actor = 'cli' } = {}) {
 			else if (op === 'update' || op === 'done' || op === 'undone' || op === 'toggle' || op === 'status') {
 				const targetId = resolveRef(step.id || step.ref);
 				const patch = { ...(step.patch || {}), actor, ifRev: step.ifRev };
-				for (const k of ['title', 'kind', 'note', 'appendNote', 'deliverable', 'criteria', 'status', 'schedule', 'schedulePatch', 'addDocs', 'removeDocs', 'parallelGroup', 'worktree', 'collapsed', 'x', 'y']) {
+				for (const k of ['title', 'kind', 'note', 'appendNote', 'deliverable', 'criteria', 'status', 'schedule', 'schedulePatch', 'addDocs', 'removeDocs', 'parallelGroup', 'worktree', 'humanGate', 'collapsed', 'x', 'y']) {
 					if (step[k] !== undefined) patch[k] = step[k];
 				}
 				if (Array.isArray(step.dependsOn)) patch.dependsOn = step.dependsOn.map(d => resolveRef(d)).filter(Boolean);
@@ -1652,6 +1791,7 @@ function restoreArchiveLocalUnlocked(dateStr, nodeId = null, actor = 'cli') {
 			dependsOn: normalizeDependsOnLocal(raw.dependsOn, raw.id).filter(d => existingIds.has(d)),
 			parallelGroup: String(raw.parallelGroup || '').trim(),
 			worktree: String(raw.worktree || '').trim(),
+			humanGate: normalizeHumanGate(raw.humanGate),
 			order: store.nodes.length,
 			createdAt: raw.createdAt || new Date().toISOString(),
 			updatedAt: new Date().toISOString(),
