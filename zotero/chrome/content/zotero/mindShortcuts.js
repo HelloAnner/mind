@@ -57,6 +57,20 @@ var ZoteroMindShortcuts = window.ZoteroMindShortcuts = (function () {
 		},
 		// 阅读与导航
 		{
+			id: 'prevPanel',
+			group: '阅读与导航',
+			label: '上一个左侧列表入口',
+			desc: '在「正在阅读 / 同级目录 / 最近添加」之间向上循环切换',
+			defaultCombo: 'Meta+ArrowUp',
+		},
+		{
+			id: 'nextPanel',
+			group: '阅读与导航',
+			label: '下一个左侧列表入口',
+			desc: '在「正在阅读 / 同级目录 / 最近添加」之间向下循环切换',
+			defaultCombo: 'Meta+ArrowDown',
+		},
+		{
 			id: 'prevDoc',
 			group: '阅读与导航',
 			label: '上一篇文档',

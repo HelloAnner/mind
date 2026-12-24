@@ -19,6 +19,8 @@ export class KeyboardManager {
 			openGraph: 'Meta+KeyG',
 			globalSearch: 'Meta+KeyK',
 			selectLibrary: 'Meta+Digit0',
+			prevPanel: 'Meta+ArrowUp',
+			nextPanel: 'Meta+ArrowDown',
 			prevDoc: 'Alt+ArrowUp',
 			nextDoc: 'Alt+ArrowDown',
 			closeActive: 'Meta+KeyW',
@@ -312,6 +314,18 @@ export class KeyboardManager {
 						event.preventDefault();
 						event.stopPropagation();
 						window.dispatchEvent(new CustomEvent('zotero-workspace-shortcut', { detail: { action: 'library' } }));
+						return;
+					}
+					if (ms.prevPanel && actual === ms.prevPanel) {
+						event.preventDefault();
+						event.stopPropagation();
+						window.dispatchEvent(new CustomEvent('zotero-workspace-shortcut', { detail: { action: 'prev-panel' } }));
+						return;
+					}
+					if (ms.nextPanel && actual === ms.nextPanel) {
+						event.preventDefault();
+						event.stopPropagation();
+						window.dispatchEvent(new CustomEvent('zotero-workspace-shortcut', { detail: { action: 'next-panel' } }));
 						return;
 					}
 					if (ms.prevDoc && actual === ms.prevDoc) {

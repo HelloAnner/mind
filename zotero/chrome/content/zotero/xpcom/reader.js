@@ -585,6 +585,12 @@ class ReaderInstance {
 			else if (detail.action === 'close-active') {
 				ws.closeActiveDocument?.();
 			}
+			else if (detail.action === 'prev-panel') {
+				ws.stepSidebarPanel?.(-1);
+			}
+			else if (detail.action === 'next-panel') {
+				ws.stepSidebarPanel?.(1);
+			}
 			else if (detail.action === 'prev-doc') {
 				ws.stepActiveListDocument?.(-1);
 			}

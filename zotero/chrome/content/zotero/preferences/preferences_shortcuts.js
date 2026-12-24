@@ -16,6 +16,8 @@ Zotero_Preferences.Shortcuts = (function () {
 		{ id: 'openGraph', group: '界面与侧栏', label: '打开笔记图谱', desc: '查看全部笔记与文档的关联关系图谱', defaultCombo: 'Meta+KeyG' },
 		{ id: 'globalSearch', group: '界面与侧栏', label: '全局搜索', desc: '检索文档标题、全文、标注、笔记与分类', defaultCombo: 'Meta+KeyK' },
 		{ id: 'selectLibrary', group: '界面与侧栏', label: '返回我的书库', desc: '一键切回书库文件浏览器视图', defaultCombo: 'Meta+Digit0' },
+		{ id: 'prevPanel', group: '阅读与导航', label: '上一个左侧列表入口', desc: '在「正在阅读 / 同级目录 / 最近添加」之间向上循环切换', defaultCombo: 'Meta+ArrowUp' },
+		{ id: 'nextPanel', group: '阅读与导航', label: '下一个左侧列表入口', desc: '在「正在阅读 / 同级目录 / 最近添加」之间向下循环切换', defaultCombo: 'Meta+ArrowDown' },
 		{ id: 'prevDoc', group: '阅读与导航', label: '上一篇文档', desc: '按左侧当前激活列表向上切换文档', defaultCombo: 'Alt+ArrowUp' },
 		{ id: 'nextDoc', group: '阅读与导航', label: '下一篇文档', desc: '按左侧当前激活列表向下切换文档', defaultCombo: 'Alt+ArrowDown' },
 		{ id: 'closeActive', group: '阅读与导航', label: '关闭当前阅读并移出列表', desc: '仅从左侧当前列表移除，不删除书库文档', defaultCombo: 'Meta+KeyW' },

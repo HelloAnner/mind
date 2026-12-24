@@ -26,6 +26,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	const DEFAULT_WIDTH = 248;
 	const MIN_WIDTH = 196;
 	const MAX_WIDTH = 380;
+	const PANEL_ORDER = ['reading', 'siblings', 'added'];
 
 	const SVG_SPECS = {
 		search: {
@@ -182,6 +183,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	let _unfiledReadableDocs = [];
 	let _libraryRefreshTimer = null;
 	let _notifierID = null;
+	let _shortcutsObserverID = null;
 	let _renderTimer = null;
 	let _pollTimer = null;
 	let _dragTabID = null;
@@ -1070,32 +1072,48 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		let outlineCount = activeEntry?.outline?.length ? flattenOutline(activeEntry.outline, 200).length : 0;
 		let siblingCount = siblingCtx?.docs?.length || siblingCtx?.subfolders?.length || 0;
 
+		let ms = window.ZoteroMindShortcuts;
+		let bindings = ms?.getBindings?.() || null;
+		let fmt = (id, fallback) => {
+			if (!ms || !bindings) return fallback;
+			return bindings[id] ? ms.formatCombo(bindings[id]) : '';
+		};
+		let libKey = fmt('selectLibrary', '⌘0');
+		let graphKey = fmt('openGraph', '⌘G');
+		let prevPanelKey = fmt('prevPanel', '⌘↑');
+		let nextPanelKey = fmt('nextPanel', '⌘↓');
+		let closeActiveKey = fmt('closeActive', '⌘W');
+		let panelSwitchHint = prevPanelKey && nextPanelKey
+			? `${prevPanelKey}/${nextPanelKey} 切换入口`
+			: (prevPanelKey || nextPanelKey ? `${prevPanelKey || nextPanelKey} 切换入口` : '');
+		let readingHints = [panelSwitchHint, closeActiveKey ? `${closeActiveKey} 关闭当前文档` : ''].filter(Boolean).join('，');
+
 		_navEl.replaceChildren(
 			h('button', {
 				type: 'button',
 				className: `zws-nav-item${libActive ? ' is-library-active' : ''}`,
-				title: '返回完整书库分类与列表 (⌘0)',
+				title: libKey ? `返回完整书库分类与列表 (${libKey})` : '返回完整书库分类与列表',
 				dataset: { action: 'library' },
 			},
 				h('span', { className: 'zws-nav-icon' }, createSvgIcon('library')),
 				h('span', { className: 'zws-nav-label' }, '我的书库'),
-				h('kbd', { className: 'zws-kbd' }, '⌘0')
+				libKey ? h('kbd', { className: 'zws-kbd' }, libKey) : null
 			),
 			h('button', {
 				type: 'button',
 				className: 'zws-nav-item',
-				title: '打开笔记关联图谱 (⌘G)',
+				title: graphKey ? `打开笔记关联图谱 (${graphKey})` : '打开笔记关联图谱',
 				dataset: { action: 'graph' },
 			},
 				h('span', { className: 'zws-nav-icon' }, createSvgIcon('graph')),
 				h('span', { className: 'zws-nav-label' }, '笔记图谱'),
-				h('kbd', { className: 'zws-kbd' }, '⌘G')
+				graphKey ? h('kbd', { className: 'zws-kbd' }, graphKey) : null
 			),
 			h('div', { className: 'zws-nav-divider' }),
 			h('button', {
 				type: 'button',
 				className: `zws-nav-item${_activePanel === 'reading' ? ' is-active' : ''}`,
-				title: '查看并切换当前正在阅读的文档（⌘W 关闭当前文档）',
+				title: readingHints ? `查看并切换当前正在阅读的文档（${readingHints}）` : '查看并切换当前正在阅读的文档',
 				dataset: { action: 'panel', panel: 'reading' },
 			},
 				h('span', { className: 'zws-nav-icon' }, createSvgIcon('reading')),
@@ -1105,7 +1123,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			h('button', {
 				type: 'button',
 				className: `zws-nav-item${_activePanel === 'siblings' ? ' is-active' : ''}`,
-				title: '查看当前文档所在书库目录下的全部同级文档',
+				title: panelSwitchHint ? `查看当前文档所在书库目录下的全部同级文档（${panelSwitchHint}）` : '查看当前文档所在书库目录下的全部同级文档',
 				dataset: { action: 'panel', panel: 'siblings' },
 			},
 				h('span', { className: 'zws-nav-icon' }, createSvgIcon('folder')),
@@ -1115,7 +1133,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			h('button', {
 				type: 'button',
 				className: `zws-nav-item${_activePanel === 'added' ? ' is-active' : ''}`,
-				title: '查看最近添加到书库的文档',
+				title: panelSwitchHint ? `查看最近添加到书库的文档（${panelSwitchHint}）` : '查看最近添加到书库的文档',
 				dataset: { action: 'panel', panel: 'added' },
 			},
 				h('span', { className: 'zws-nav-icon' }, createSvgIcon('added')),
@@ -1646,6 +1664,29 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		}
 	}
 
+	function setActivePanel(nextPanel) {
+		if (nextPanel !== 'reading' && nextPanel !== 'siblings' && nextPanel !== 'outline' && nextPanel !== 'added') {
+			return false;
+		}
+		_activePanel = nextPanel;
+		try { window.localStorage?.setItem(LS_ACTIVE_PANEL, _activePanel); } catch (_) {}
+		if (_panelBodyEl) _panelBodyEl.scrollTop = 0;
+		if (nextPanel === 'added') {
+			scheduleLibraryRefresh(0);
+		}
+		scheduleRender(0);
+		return true;
+	}
+
+	function stepSidebarPanel(delta) {
+		if (!delta) return false;
+		let curIdx = PANEL_ORDER.indexOf(_activePanel);
+		if (curIdx === -1) curIdx = 0;
+		let len = PANEL_ORDER.length;
+		let nextIdx = ((curIdx + delta) % len + len) % len;
+		return setActivePanel(PANEL_ORDER[nextIdx]);
+	}
+
 	async function openDocTarget(target) {
 		if (!target) return;
 		if (target.tabID && window.Zotero_Tabs) {
@@ -2169,16 +2210,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				return;
 			}
 			if (action === 'panel') {
-				let nextPanel = actionEl.dataset.panel;
-				if (nextPanel === 'reading' || nextPanel === 'siblings' || nextPanel === 'outline' || nextPanel === 'added') {
-					_activePanel = nextPanel;
-					try { window.localStorage?.setItem(LS_ACTIVE_PANEL, _activePanel); } catch (_) {}
-					if (_panelBodyEl) _panelBodyEl.scrollTop = 0;
-					if (nextPanel === 'added') {
-						scheduleLibraryRefresh(0);
-					}
-					scheduleRender(0);
-				}
+				setActivePanel(actionEl.dataset.panel);
 				return;
 			}
 			if (action === 'sibling-col') {
@@ -2378,7 +2410,14 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 							try { Zotero.Notifier.unregisterObserver(_notifierID); } catch (_) {}
 							_notifierID = null;
 						}
+						if (_shortcutsObserverID) {
+							try { Zotero.Prefs.unregisterObserver(_shortcutsObserverID); } catch (_) {}
+							_shortcutsObserverID = null;
+						}
 					}, { once: true });
+				}
+				if (Zotero.Prefs?.registerObserver && !_shortcutsObserverID) {
+					_shortcutsObserverID = Zotero.Prefs.registerObserver('mind.shortcuts', () => scheduleRender(0));
 				}
 			}
 			catch (_) {}
@@ -2397,6 +2436,8 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 					openGraph: 'Meta+KeyG',
 					globalSearch: 'Meta+KeyK',
 					selectLibrary: 'Meta+Digit0',
+					prevPanel: 'Meta+ArrowUp',
+					nextPanel: 'Meta+ArrowDown',
 					prevDoc: 'Alt+ArrowUp',
 					nextDoc: 'Alt+ArrowDown',
 					closeActive: 'Meta+KeyW',
@@ -2444,6 +2485,18 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 						e.stopPropagation();
 						internalReader.toggleOutlineSidebar();
 					}
+					return;
+				}
+				if (!inEditable && matches(bindings.prevPanel)) {
+					e.preventDefault();
+					e.stopPropagation();
+					stepSidebarPanel(-1);
+					return;
+				}
+				if (!inEditable && matches(bindings.nextPanel)) {
+					e.preventDefault();
+					e.stopPropagation();
+					stepSidebarPanel(1);
 					return;
 				}
 				if (!inEditable && matches(bindings.prevDoc)) {
@@ -2553,6 +2606,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		refresh: () => scheduleRender(0),
 		selectLibrary,
 		selectReadingIndex,
+		stepSidebarPanel,
 		stepActiveListDocument,
 		closeActiveDocument,
 	};
