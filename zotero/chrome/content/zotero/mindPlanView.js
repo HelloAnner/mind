@@ -41,6 +41,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 	let _store = null;
 	let _selectedId = null;
 	let _editingId = null;
+	let _activeEditor = null; // { nodeId, inputEl, originalTitle, committed }
 	let _activeFilter = 'all'; // 'all' | 'active-now' | 'pending' | 'overdue' | 'done'
 	let _searchQuery = '';
 	let _focusLiveIdx = 0;
@@ -507,13 +508,44 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		window.addEventListener('keydown', onKeyDown, true);
 		window.addEventListener('keyup', onKeyUp, true);
 		window.addEventListener('zotero-mind-plan-updated', () => {
-			if (_isOpen && !_dragState) void refreshAll();
+			if (_isOpen && !_dragState && !_activeEditor) void refreshAll();
 		});
+	}
+
+	// ---- Synchronous Inline Editor Auto-Save ----
+
+	function flushActiveEditor({ cancel = false, rerender = false } = {}) {
+		if (!_activeEditor || _activeEditor.committed) return false;
+		let ed = _activeEditor;
+		// Force blur first so macOS IME commits any active composition buffer into inputEl.value
+		if (document.activeElement === ed.inputEl) {
+			ed.committed = true; // prevent re-entrant blur handler recursion
+			try { ed.inputEl.blur(); } catch (_) {}
+		}
+		else {
+			ed.committed = true;
+		}
+		_activeEditor = null;
+		_editingId = null;
+
+		if (cancel) {
+			ZoteroMindPlan.updateNodeSync(ed.nodeId, { title: ed.originalTitle }, { silent: true, immediatePersist: true });
+		}
+		else {
+			let raw = ed.inputEl?.value ?? '';
+			let next = String(raw).trim() || ed.originalTitle || '未命名计划';
+			ZoteroMindPlan.updateNodeSync(ed.nodeId, { title: next }, { silent: true, immediatePersist: true });
+		}
+		if (rerender) {
+			renderCanvas();
+		}
+		return true;
 	}
 
 	// ---- Actions ----
 
 	async function createPlanAtCenter(parentId = null) {
+		flushActiveEditor({ rerender: false });
 		closePopover();
 		let pos = null;
 		if (!parentId) {
@@ -538,6 +570,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 	}
 
 	async function fissionChild(parentId) {
+		flushActiveEditor({ rerender: false });
 		closePopover();
 		let node = await ZoteroMindPlan.createNode({
 			parentId,
@@ -551,6 +584,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 	}
 
 	async function createSibling(nodeId) {
+		flushActiveEditor({ rerender: false });
 		closePopover();
 		if (!_store) return;
 		let cur = _store.nodes.find(n => n.id === nodeId);
@@ -568,6 +602,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 
 	async function jumpToDoc(key) {
 		if (!key) return;
+		flushActiveEditor({ rerender: false });
 		closePopover();
 		await ZoteroMindPlan.persistNow(false);
 		close();
@@ -746,6 +781,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		checkBtn.addEventListener('mousedown', (e) => e.stopPropagation());
 		checkBtn.addEventListener('click', (e) => {
 			e.stopPropagation();
+			flushActiveEditor({ rerender: false });
 			void ZoteroMindPlan.toggleDone(node.id);
 		});
 
@@ -758,49 +794,51 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				spellcheck: 'false',
 				size: String(Math.max(8, Math.min(28, (node.title || '').length + 4))),
 			});
-			let committed = false;
-			const commitEdit = async (save) => {
-				if (committed) return;
-				committed = true;
-				_editingId = null;
-				if (save) {
-					let next = (titleEl.value || '').trim();
-					if (next && next !== node.title) {
-						await ZoteroMindPlan.updateNode(node.id, { title: next });
-						return;
-					}
+			_activeEditor = {
+				nodeId: node.id,
+				inputEl: titleEl,
+				originalTitle: node.title,
+				committed: false,
+			};
+			const syncLiveTitle = () => {
+				titleEl.size = String(Math.max(8, Math.min(28, (titleEl.value || '').length + 4)));
+				let live = (titleEl.value || '').trim();
+				if (live) {
+					ZoteroMindPlan.updateNodeSync(node.id, { title: live }, { silent: true });
 				}
-				renderCanvas();
+				renderEdges();
 			};
 			titleEl.addEventListener('mousedown', (e) => e.stopPropagation());
-			titleEl.addEventListener('input', () => {
-				titleEl.size = String(Math.max(8, Math.min(28, (titleEl.value || '').length + 4)));
-				renderEdges();
-			});
+			titleEl.addEventListener('input', syncLiveTitle);
+			titleEl.addEventListener('compositionend', syncLiveTitle);
 			titleEl.addEventListener('keydown', (e) => {
 				if (e.isComposing) return;
 				if (e.key === 'Enter') {
 					e.preventDefault();
 					e.stopPropagation();
-					void commitEdit(true);
+					flushActiveEditor({ rerender: true });
 				}
 				else if (e.key === 'Escape') {
 					e.preventDefault();
 					e.stopPropagation();
-					void commitEdit(false);
+					flushActiveEditor({ cancel: true, rerender: true });
 				}
 				else if (e.key === 'Tab') {
 					e.preventDefault();
 					e.stopPropagation();
-					void commitEdit(true).then(() => fissionChild(node.id));
+					flushActiveEditor({ rerender: false });
+					void fissionChild(node.id);
 				}
 			});
-			titleEl.addEventListener('blur', () => void commitEdit(true));
+			titleEl.addEventListener('blur', () => {
+				flushActiveEditor({ rerender: true });
+			});
 		}
 		else {
 			titleEl = h('div', { className: 'zmp-node-title' }, node.title);
 			titleEl.addEventListener('dblclick', (e) => {
 				e.stopPropagation();
+				flushActiveEditor({ rerender: false });
 				closePopover();
 				_selectedId = node.id;
 				_editingId = node.id;
@@ -1065,6 +1103,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 	// ---- Compact Anchored Floating Popovers (Zero Sidebars!) ----
 
 	function openPopover(type, nodeId, clientX, clientY) {
+		flushActiveEditor({ rerender: false });
 		let node = _store?.nodes?.find(n => n.id === nodeId);
 		if (!node) return;
 		_popover = {
@@ -1141,9 +1180,13 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			void ZoteroMindPlan.updateNode(node.id, { schedule: next });
 		};
 		dateInp.addEventListener('change', commit);
+		dateInp.addEventListener('input', commit);
 		endDateInp.addEventListener('change', commit);
+		endDateInp.addEventListener('input', commit);
 		startInp.addEventListener('change', commit);
+		startInp.addEventListener('input', commit);
 		endInp.addEventListener('change', commit);
+		endInp.addEventListener('input', commit);
 
 		const makePreset = (label, fn) => {
 			let b = h('button', { type: 'button', className: 'zmp-pop-chip' }, label);
@@ -1364,12 +1407,13 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		if (e.target.closest('.zmp-popover, .zmp-canvas-hud, .zmp-kbd-hint, .zmp-empty-card')) return;
 		if (!_spaceDown && e.target.closest('.zmp-node-wrap')) return;
 
+		let wasEditing = flushActiveEditor({ rerender: true });
 		closePopover();
 		cancelCameraAnim();
 		_isPanning = true;
 		_panStartClientX = e.clientX;
 		_panStartClientY = e.clientY;
-		_panMoved = false;
+		_panMoved = wasEditing;
 		_stageEl.classList.add('is-panning');
 	}
 
@@ -1397,6 +1441,9 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		if (e.target.closest('button, input, textarea, select')) return;
 		e.stopPropagation();
 
+		if (_activeEditor && !_activeEditor.committed) {
+			flushActiveEditor({ rerender: true });
+		}
 		if (_popover && _popover.nodeId !== node.id) closePopover();
 		cancelCameraAnim();
 
@@ -1646,8 +1693,10 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 
 	function close() {
 		if (!_isOpen) return;
+		flushActiveEditor({ rerender: false });
 		_isOpen = false;
 		_editingId = null;
+		_activeEditor = null;
 		_dragState = null;
 		_isPanning = false;
 		closePopover();

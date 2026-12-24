@@ -25,6 +25,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 	let _store = null;
 	let _loadPromise = null;
 	let _saveTimer = null;
+	let _persistChain = Promise.resolve();
 	let _initialized = false;
 
 	function getPlanDir() {
@@ -178,25 +179,29 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		return s;
 	}
 
-	async function persistNow(emit = false) {
-		if (!_store) return;
+	function persistNow(emit = false) {
+		if (!_store) return Promise.resolve();
 		if (_saveTimer) {
 			clearTimeout(_saveTimer);
 			_saveTimer = null;
 		}
-		try {
-			_store.updatedAt = new Date().toISOString();
-			let dir = getPlanDir();
-			await IOUtils.makeDirectory(dir, { ignoreExisting: true, createAncestors: true });
-			let filePath = getPlanPath();
-			let tmpPath = `${filePath}.tmp`;
-			await IOUtils.writeUTF8(tmpPath, JSON.stringify(_store, null, 2));
-			await IOUtils.move(tmpPath, filePath);
-			if (emit) emitUpdated('persist');
-		}
-		catch (e) {
-			Zotero.logError(e);
-		}
+		_store.updatedAt = new Date().toISOString();
+		let snapshot = JSON.stringify(_store, null, 2);
+		_persistChain = _persistChain.then(async () => {
+			try {
+				let dir = getPlanDir();
+				await IOUtils.makeDirectory(dir, { ignoreExisting: true, createAncestors: true });
+				let filePath = getPlanPath();
+				let tmpPath = `${filePath}.tmp`;
+				await IOUtils.writeUTF8(tmpPath, snapshot);
+				await IOUtils.move(tmpPath, filePath);
+				if (emit) emitUpdated('persist');
+			}
+			catch (e) {
+				Zotero.logError(e);
+			}
+		});
+		return _persistChain;
 	}
 
 	function schedulePersist(delayMs = 240) {
@@ -506,9 +511,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		return node;
 	}
 
-	async function updateNode(id, patch = {}, { silent = false } = {}) {
-		let store = await ensureLoaded();
-		let node = store.nodes.find(n => n.id === id);
+	function updateNodeSync(id, patch = {}, { silent = false, immediatePersist = false } = {}) {
+		if (!_store) return null;
+		let node = _store.nodes.find(n => n.id === id);
 		if (!node) return null;
 
 		if (patch.title !== undefined) {
@@ -547,16 +552,22 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			let nextParent = patch.parentId ? String(patch.parentId) : null;
 			if (nextParent !== node.id) {
 				let desc = getDescendantIDs(node.id);
-				if (!nextParent || (!desc.has(nextParent) && store.nodes.some(n => n.id === nextParent))) {
+				if (!nextParent || (!desc.has(nextParent) && _store.nodes.some(n => n.id === nextParent))) {
 					node.parentId = nextParent;
 				}
 			}
 		}
 
 		node.updatedAt = new Date().toISOString();
-		schedulePersist();
+		if (immediatePersist) void persistNow(false);
+		else schedulePersist();
 		if (!silent) emitUpdated('update');
 		return node;
+	}
+
+	async function updateNode(id, patch = {}, opts = {}) {
+		if (!_store) await ensureLoaded();
+		return updateNodeSync(id, patch, opts);
 	}
 
 	async function toggleDone(id) {
@@ -840,6 +851,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		getSummary,
 		createNode,
 		updateNode,
+		updateNodeSync,
 		toggleDone,
 		moveNodeDelta,
 		attachDoc,
