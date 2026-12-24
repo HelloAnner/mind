@@ -2385,7 +2385,10 @@
 			let store = await mp.getState();
 			let parentRef = String(req.searchParams.get('parent') || '').trim();
 			let gate = String(req.searchParams.get('gate') || '').trim();
-			let includeBlocked = req.searchParams.get('includeBlocked') !== 'false' && req.searchParams.get('includeBlocked') !== '0';
+			let includeUpcoming = req.searchParams.get('includeUpcoming') === 'true'
+				|| req.searchParams.get('includeUpcoming') === '1'
+				|| req.searchParams.get('all') === 'true'
+				|| req.searchParams.get('all') === '1';
 			let parentId = null;
 			if (parentRef) {
 				let ql = parentRef.toLowerCase();
@@ -2396,7 +2399,7 @@
 				if (!p) throw new Error(`Parent plan node not found: "${parentRef}"`);
 				parentId = p.id;
 			}
-			let queue = mp.getReadingQueue({ parentId, gate, includeBlocked });
+			let queue = mp.getReadingQueue({ parentId, gate, includeUpcoming });
 			return {
 				ok: true,
 				planPath: mp.getPlanPath(),

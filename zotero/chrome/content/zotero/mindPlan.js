@@ -928,7 +928,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		};
 	}
 
-	function getReadingQueue({ parentId = null, gate = '', includeBlocked = true } = {}) {
+	function getReadingQueue({ parentId = null, gate = '', includeUpcoming = false, nowMs = Date.now() } = {}) {
 		let store = _store;
 		if (!store || !store.nodes.length) {
 			return {
@@ -947,7 +947,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		}
 		let normGate = gate ? normalizeHumanGate(gate) : '';
 		let byId = new Map(store.nodes.map(n => [n.id, n]));
-		let nowMs = Date.now();
+		let todayStr = formatLocalDate(new Date(nowMs));
 		let gatePriority = { annotate: 0, reading: 1, review: 2 };
 
 		let readyNow = [];
@@ -959,20 +959,36 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			if (!g) continue;
 			if (normGate && g !== normGate) continue;
 			let exec = evaluateNodeExecution(n, store);
+			let ev = evaluateNodeTime(n, nowMs);
+			let schedDate = n.schedule?.date || '';
+			let isTodayOrOverdue = !schedDate || schedDate <= todayStr || ev.isOverdue;
 			let parent = n.parentId ? byId.get(n.parentId) : null;
 			let rec = {
 				...n,
 				humanGate: g,
 				humanGateLabel: humanGateLabel(g),
 				parentTitle: parent ? parent.title : '',
-				time: evaluateNodeTime(n, nowMs),
+				time: ev,
 				execution: exec,
 			};
-			if (exec.isWaitingHuman) readyNow.push(rec);
-			else if (includeBlocked && exec.isBlocked) upcoming.push(rec);
+			if (exec.isWaitingHuman && isTodayOrOverdue) {
+				readyNow.push(rec);
+			}
+			else if (includeUpcoming && (exec.isBlocked || !isTodayOrOverdue)) {
+				upcoming.push(rec);
+			}
 		}
 
 		const sortFn = (a, b) => {
+			let aOver = a.time?.isOverdue || (a.schedule?.date && a.schedule.date < todayStr) ? 0 : 1;
+			let bOver = b.time?.isOverdue || (b.schedule?.date && b.schedule.date < todayStr) ? 0 : 1;
+			if (aOver !== bOver) return aOver - bOver;
+			let aDate = a.schedule?.date || '9999-99-99';
+			let bDate = b.schedule?.date || '9999-99-99';
+			if (aDate !== bDate) return aDate.localeCompare(bDate);
+			let aTime = a.schedule?.startTime || '99:99';
+			let bTime = b.schedule?.startTime || '99:99';
+			if (aTime !== bTime) return aTime.localeCompare(bTime);
 			let pa = gatePriority[a.humanGate] ?? 9;
 			let pb = gatePriority[b.humanGate] ?? 9;
 			if (pa !== pb) return pa - pb;
@@ -1027,6 +1043,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		let counts = { total: 0, done: 0, activeNow: 0, overdue: 0, inProgress: 0, todo: 0, paused: 0, deliverables: 0, criteria: 0, ready: 0, waitingHuman: 0, humanPending: 0, blocked: 0 };
 		if (!_store) return counts;
 		counts.total = _store.nodes.length;
+		let todayStr = formatLocalDate(new Date(nowMs));
 		let hasChildren = new Set();
 		for (let n of _store.nodes) if (n.parentId) hasChildren.add(n.parentId);
 		for (let n of _store.nodes) {
@@ -1042,10 +1059,12 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 
 			if (n.status !== 'done' && n.status !== 'paused') {
 				let exec = evaluateNodeExecution(n, _store);
+				let schedDate = n.schedule?.date || '';
+				let isTodayOrOverdue = !schedDate || schedDate <= todayStr || ev.isOverdue;
 				if (exec.needsHuman) counts.humanPending++;
 				let actionable = !hasChildren.has(n.id) || (n.dependsOn?.length > 0) || !!n.worktree || !!n.parallelGroup;
 				if (exec.isBlocked) counts.blocked++;
-				else if (exec.isWaitingHuman) counts.waitingHuman++;
+				else if (exec.isWaitingHuman && isTodayOrOverdue) counts.waitingHuman++;
 				else if (actionable && exec.isReady) counts.ready++;
 			}
 		}

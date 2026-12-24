@@ -624,6 +624,7 @@ function enrichNode(store, node, nowMs = Date.now()) {
 export function getPlanSummaryLocal(store = null, nowMs = Date.now()) {
 	const s = store || loadPlanFile();
 	const counts = { total: s.nodes.length, done: 0, activeNow: 0, overdue: 0, inProgress: 0, todo: 0, paused: 0, deliverables: 0, criteria: 0, ready: 0, waitingHuman: 0, humanPending: 0, blocked: 0 };
+	const todayStr = formatLocalDate(new Date(nowMs));
 	const hasChildren = new Set();
 	for (const n of s.nodes) if (n.parentId) hasChildren.add(n.parentId);
 	for (const n of s.nodes) {
@@ -639,10 +640,12 @@ export function getPlanSummaryLocal(store = null, nowMs = Date.now()) {
 
 		if (n.status !== 'done' && n.status !== 'paused') {
 			const exec = evaluateNodeExecutionLocal(s, n);
+			const schedDate = n.schedule?.date || '';
+			const isTodayOrOverdue = !schedDate || schedDate <= todayStr || ev.isOverdue;
 			if (exec.needsHuman) counts.humanPending++;
 			const actionable = !hasChildren.has(n.id) || (n.dependsOn?.length > 0) || !!n.worktree || !!n.parallelGroup;
 			if (exec.isBlocked) counts.blocked++;
-			else if (exec.isWaitingHuman) counts.waitingHuman++;
+			else if (exec.isWaitingHuman && isTodayOrOverdue) counts.waitingHuman++;
 			else if (actionable && exec.isReady) counts.ready++;
 		}
 	}
@@ -814,9 +817,8 @@ export function getExecutionPlanLocal({ parent = '', worktree = '', parallelGrou
 	};
 }
 
-export function getReadingQueueLocal({ parent = '', gate = '', includeBlocked = true } = {}) {
+export function getReadingQueueLocal({ parent = '', gate = '', includeUpcoming = false, nowMs = Date.now() } = {}) {
 	const store = loadPlanFile();
-	const nowMs = Date.now();
 	let scopeSet = null;
 	if (parent) {
 		const pNode = resolvePlanNodeRef(store, parent);
@@ -824,6 +826,7 @@ export function getReadingQueueLocal({ parent = '', gate = '', includeBlocked = 
 	}
 	const normGate = gate ? normalizeHumanGate(gate) : '';
 	const byId = new Map(store.nodes.map(n => [n.id, n]));
+	const todayStr = formatLocalDate(new Date(nowMs));
 	const gatePriority = { annotate: 0, reading: 1, review: 2 };
 
 	const readyNow = [];
@@ -835,19 +838,31 @@ export function getReadingQueueLocal({ parent = '', gate = '', includeBlocked = 
 		if (!g) continue;
 		if (normGate && g !== normGate) continue;
 		const exec = evaluateNodeExecutionLocal(store, n);
+		const ev = evaluateNodeTime(n, nowMs);
+		const schedDate = n.schedule?.date || '';
+		const isTodayOrOverdue = !schedDate || schedDate <= todayStr || ev.isOverdue;
 		const p = n.parentId ? byId.get(n.parentId) : null;
 		const rec = {
 			...n,
 			humanGate: g,
 			humanGateLabel: humanGateLabel(g),
 			parentTitle: p ? p.title : '',
-			time: evaluateNodeTime(n, nowMs),
+			time: ev,
 			execution: exec,
 		};
-		if (exec.isWaitingHuman) readyNow.push(rec);
-		else if (includeBlocked && exec.isBlocked) upcoming.push(rec);
+		if (exec.isWaitingHuman && isTodayOrOverdue) readyNow.push(rec);
+		else if (includeUpcoming && (exec.isBlocked || !isTodayOrOverdue)) upcoming.push(rec);
 	}
 	const sortFn = (a, b) => {
+		const aOver = a.time?.isOverdue || (a.schedule?.date && a.schedule.date < todayStr) ? 0 : 1;
+		const bOver = b.time?.isOverdue || (b.schedule?.date && b.schedule.date < todayStr) ? 0 : 1;
+		if (aOver !== bOver) return aOver - bOver;
+		const aDate = a.schedule?.date || '9999-99-99';
+		const bDate = b.schedule?.date || '9999-99-99';
+		if (aDate !== bDate) return aDate.localeCompare(bDate);
+		const aTime = a.schedule?.startTime || '99:99';
+		const bTime = b.schedule?.startTime || '99:99';
+		if (aTime !== bTime) return aTime.localeCompare(bTime);
 		const pa = gatePriority[a.humanGate] ?? 9;
 		const pb = gatePriority[b.humanGate] ?? 9;
 		if (pa !== pb) return pa - pb;

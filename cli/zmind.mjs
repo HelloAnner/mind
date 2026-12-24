@@ -150,9 +150,9 @@ Commands:
                                                 [--ready] [--blocked] [--human [reading|annotate|review|now|pending]]
                                                 [--worktree|--wt <name>] [--parallel|--group <name>]
                                                 [--query q] [--parent <id|title|root>] [--doc <itemKey>]
-  plan reading           Show PDFs & docs currently waiting for you to read / annotate / confirm
+  plan reading           Show PDFs & docs currently due & ready for you to read / annotate / confirm
                          (alias: pdfs, inbox, human, review)
-                         [--gate reading|annotate|review] [--parent <ref>] [--now-only] [--open]
+                         [--gate reading|annotate|review] [--parent <ref>] [--all|--upcoming] [--open]
   plan ready             Show parallel-ready tasks grouped by worktree, human gates & DAG waves (alias: parallel, waves)
                          [--parent <ref>] [--worktree|--wt <name>] [--parallel|--group <name>]
                          [--waves] [--include-containers]
@@ -227,7 +227,7 @@ function parseArgs(argv) {
 		'delete-items', 'colored', 'include-orphans', 'any',
 		'delete-files', 'clear', 'clear-time', 'clear-deliverable', 'clear-criteria',
 		'clear-after', 'clear-parallel', 'clear-worktree', 'ready', 'blocked', 'waves', 'include-containers',
-		'need-read', 'need-annotate', 'need-review', 'clear-human', 'now-only', 'open',
+		'need-read', 'need-annotate', 'need-review', 'clear-human', 'now-only', 'open', 'all', 'upcoming',
 		'keep-children', 'keep-pos', 'done', 'dry-run', 'no-subtree', 'rebuild', 'offline',
 	]);
 
@@ -1840,14 +1840,15 @@ async function main() {
 				? String(flags.gate)
 				: (action === 'annotate' ? 'annotate' : (rest[0] && ['reading', 'annotate', 'review'].includes(rest[0].toLowerCase()) ? rest[0] : ''));
 			if (gateVal) query.gate = gateVal;
-			if (flags['now-only']) query.includeBlocked = 'false';
+			const includeUpcoming = Boolean((flags.all || flags.upcoming) && !flags['now-only']);
+			if (includeUpcoming) query.includeUpcoming = 'true';
 
 			let data = await tryBridge('GET', '/mind/plan/reading', { query });
 			if (!data) {
 				data = getReadingQueueLocal({
 					parent: query.parent || '',
 					gate: query.gate || '',
-					includeBlocked: !flags['now-only'],
+					includeUpcoming,
 				});
 			}
 
@@ -1864,7 +1865,7 @@ async function main() {
 			}
 
 			outputResult(openedDoc ? { ...data, opened: openedDoc } : data, asJson, (d) => {
-				console.log(`待我阅读与批注清单 · 现在待处理 ${d.readyNowCount} 项 | 即将到来 ${d.upcomingCount} 项 | 涉及文档 ${d.pdfCount} 份`);
+				console.log(`待我阅读与批注清单 · 当前待处理 ${d.readyNowCount} 项${d.upcomingCount ? ` | 未来/等前置 ${d.upcomingCount} 项` : ''} | 涉及文档 ${d.pdfCount} 份`);
 				const nowPdfs = (d.pdfs || []).filter(p => p.canStartNow);
 				if (nowPdfs.length) {
 					console.log('\n📄 当前立即可阅读 / 批注的 PDF 与文档:');

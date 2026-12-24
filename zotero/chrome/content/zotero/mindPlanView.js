@@ -837,10 +837,8 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		}
 		if (_readingBtnEl && _readingBadgeEl) {
 			let nowCount = sum.waitingHuman || 0;
-			let totalHuman = sum.humanPending || 0;
-			let badgeVal = nowCount > 0 ? nowCount : totalHuman;
-			_readingBadgeEl.hidden = badgeVal === 0;
-			_readingBadgeEl.textContent = badgeVal > 0 ? String(badgeVal) : '';
+			_readingBadgeEl.hidden = nowCount === 0;
+			_readingBadgeEl.textContent = nowCount > 0 ? String(nowCount) : '';
 			_readingBtnEl.classList.toggle('has-pending', nowCount > 0);
 		}
 		if (_archiveBadgeEl && ZoteroMindPlan.countArchiveEligible) {
@@ -2153,7 +2151,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 
 	function buildReadingPopover() {
 		let gateParam = _readingFilterGate === 'all' ? '' : _readingFilterGate;
-		let queue = ZoteroMindPlan.getReadingQueue({ gate: gateParam, includeBlocked: true });
+		let queue = ZoteroMindPlan.getReadingQueue({ gate: gateParam, includeUpcoming: false });
 		let tabs = [
 			{ id: 'all', label: '全部' },
 			{ id: 'annotate', label: '✍️ 待批注' },
@@ -2199,6 +2197,12 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			});
 
 			let metaParts = [];
+			if (item.time?.hasSchedule) {
+				let timeTxt = item.time.rangeLabel;
+				if (item.time.isOverdue && item.time.badgeText) timeTxt += ` · ${item.time.badgeText}`;
+				else if (item.time.isActiveNow && item.time.badgeText) timeTxt += ` · ${item.time.badgeText}`;
+				metaParts.push(timeTxt);
+			}
 			if (item.parentTitle) metaParts.push(`隶属：${item.parentTitle}`);
 			if (item.execution?.unblocks?.length) {
 				metaParts.push(`完成后解锁 ${item.execution.unblocks.length} 项：${item.execution.unblocks.map(u => u.title).slice(0, 2).join('、')}`);
@@ -2241,21 +2245,16 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 
 		let bodyEls = [];
 		if (queue.readyNow.length) {
-			bodyEls.push(h('div', { className: 'zmp-reading-sec-hd is-now' }, `⚡ 现在需要我处理 (${queue.readyNow.length})`));
 			for (let item of queue.readyNow) bodyEls.push(buildQueueCard(item, true));
 		}
-		if (queue.upcoming.length) {
-			bodyEls.push(h('div', { className: 'zmp-reading-sec-hd is-upcoming' }, `⏳ 等待前置产出后需我处理 (${queue.upcoming.length})`));
-			for (let item of queue.upcoming) bodyEls.push(buildQueueCard(item, false));
-		}
-		if (!bodyEls.length) {
-			bodyEls.push(h('div', { className: 'zmp-reading-empty' }, '当前没有待你阅读或批注的文档。在任意节点点击「依赖/属性」即可标记「📖 待阅读」或「✍️ 待批注」。'));
+		else {
+			bodyEls.push(h('div', { className: 'zmp-reading-empty' }, '今天及已逾期且前置就绪的待阅读/批注项已全部处理完成。'));
 		}
 
 		return h('div', { className: 'zmp-popover is-reading' },
 			h('div', { className: 'zmp-reading-hd' },
 				h('span', { className: 'zmp-reading-title' }, '待我阅读与批注清单'),
-				h('span', { className: 'zmp-reading-sub' }, `${queue.pdfCount} 份文档`),
+				h('span', { className: 'zmp-reading-sub' }, `${queue.readyNowCount} 项 · ${queue.pdfCount} 份文档`),
 			),
 			tabRow,
 			h('div', { className: 'zmp-reading-body' }, bodyEls),
