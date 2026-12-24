@@ -308,12 +308,26 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		return out;
 	}
 
+	function normalizeDependsOn(raw, selfId = null) {
+		if (!Array.isArray(raw)) return [];
+		let seen = new Set();
+		let out = [];
+		for (let item of raw) {
+			let id = String(typeof item === 'string' ? item : (item?.id || '')).trim();
+			if (!id || id === selfId || seen.has(id)) continue;
+			seen.add(id);
+			out.push(id);
+		}
+		return out;
+	}
+
 	function normalizeNode(n, idx = 0) {
 		if (!n || typeof n !== 'object' || !n.id) return null;
 		let status = VALID_STATUSES.has(n.status) ? n.status : 'todo';
 		let nowIso = new Date().toISOString();
+		let id = String(n.id);
 		return {
-			id: String(n.id),
+			id,
 			parentId: n.parentId ? String(n.parentId) : null,
 			kind: normalizeKind(n.kind),
 			title: String(n.title ?? '').trim() || '未命名计划',
@@ -327,6 +341,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			collapsed: !!n.collapsed,
 			schedule: normalizeSchedule(n.schedule),
 			docs: normalizeDocs(n.docs),
+			dependsOn: normalizeDependsOn(n.dependsOn, id),
+			parallelGroup: String(n.parallelGroup ?? '').trim(),
+			worktree: String(n.worktree ?? '').trim(),
 			order: Number.isFinite(Number(n.order)) ? Number(n.order) : idx,
 			rev: Number.isFinite(Number(n.rev)) && Number(n.rev) >= 1 ? Math.round(Number(n.rev)) : 1,
 			updatedBy: String(n.updatedBy || 'ui'),
@@ -341,11 +358,14 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		let nodes = Array.isArray(parsed.nodes)
 			? parsed.nodes.map((n, i) => normalizeNode(n, i)).filter(Boolean)
 			: [];
-		// Clean up dangling parentId references
+		// Clean up dangling parentId and dependsOn references
 		let idSet = new Set(nodes.map(n => n.id));
 		for (let n of nodes) {
 			if (n.parentId && (!idSet.has(n.parentId) || n.parentId === n.id)) {
 				n.parentId = null;
+			}
+			if (Array.isArray(n.dependsOn) && n.dependsOn.length) {
+				n.dependsOn = n.dependsOn.filter(depId => depId !== n.id && idSet.has(depId));
 			}
 		}
 		let vp = parsed.viewport && typeof parsed.viewport === 'object' ? parsed.viewport : {};
@@ -679,10 +699,206 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		return { total: desc.size, done };
 	}
 
+	function wouldCreateDepCycle(store, nodeId, candidateDepId) {
+		if (!store || !nodeId || !candidateDepId) return false;
+		if (nodeId === candidateDepId) return true;
+		let byId = new Map(store.nodes.map(n => [n.id, n]));
+		let visited = new Set();
+		let stack = [candidateDepId];
+		while (stack.length) {
+			let cur = stack.pop();
+			if (cur === nodeId) return true;
+			if (visited.has(cur)) continue;
+			visited.add(cur);
+			let n = byId.get(cur);
+			if (n && Array.isArray(n.dependsOn)) {
+				for (let d of n.dependsOn) stack.push(d);
+			}
+		}
+		return false;
+	}
+
+	function evaluateNodeExecution(node, store = _store) {
+		let s = store || _store;
+		let byId = new Map((s?.nodes || []).map(n => [n.id, n]));
+		let depIds = Array.isArray(node?.dependsOn) ? node.dependsOn : [];
+		let deps = [];
+		let blockedBy = [];
+		for (let depId of depIds) {
+			let dNode = byId.get(depId);
+			if (!dNode) continue;
+			let info = {
+				id: dNode.id,
+				title: dNode.title || '未命名计划',
+				status: dNode.status || 'todo',
+				worktree: dNode.worktree || '',
+				parallelGroup: dNode.parallelGroup || '',
+			};
+			deps.push(info);
+			if (dNode.status !== 'done') blockedBy.push(info);
+		}
+		let unblocks = [];
+		for (let other of (s?.nodes || [])) {
+			if (other.id === node?.id) continue;
+			if (Array.isArray(other.dependsOn) && other.dependsOn.includes(node.id)) {
+				unblocks.push({
+					id: other.id,
+					title: other.title || '未命名计划',
+					status: other.status || 'todo',
+					worktree: other.worktree || '',
+					parallelGroup: other.parallelGroup || '',
+				});
+			}
+		}
+		let status = node?.status || 'todo';
+		let state = 'ready';
+		if (status === 'done') state = 'done';
+		else if (status === 'paused') state = 'paused';
+		else if (blockedBy.length > 0) state = 'blocked';
+		else state = 'ready';
+
+		return {
+			state,
+			isReady: state === 'ready',
+			isBlocked: state === 'blocked',
+			dependsOn: deps,
+			blockedBy,
+			unblocks,
+			parallelGroup: node?.parallelGroup || '',
+			worktree: node?.worktree || '',
+		};
+	}
+
+	function getExecutionPlan({ parentId = null, worktree = '', parallelGroup = '', includeContainers = false } = {}) {
+		let store = _store;
+		if (!store || !store.nodes.length) {
+			return {
+				ok: true,
+				ready: [],
+				blocked: [],
+				waves: [],
+				byWorktree: {},
+				byParallelGroup: {},
+				worktreeConflicts: [],
+			};
+		}
+		let scopeSet = null;
+		if (parentId) {
+			scopeSet = new Set([parentId, ...getDescendantIDs(parentId)]);
+		}
+		let hasChildrenSet = new Set();
+		for (let n of store.nodes) {
+			if (n.parentId) hasChildrenSet.add(n.parentId);
+		}
+		let nowMs = Date.now();
+		let candidates = store.nodes.filter((n) => {
+			if (scopeSet && !scopeSet.has(n.id)) return false;
+			if (n.status === 'done' || n.status === 'paused') return false;
+			if (worktree && (n.worktree || '').toLowerCase() !== worktree.toLowerCase()) return false;
+			if (parallelGroup && (n.parallelGroup || '').toLowerCase() !== parallelGroup.toLowerCase()) return false;
+			// By default focus on actionable leaf tasks (or explicitly tagged/dependent containers)
+			let isContainer = hasChildrenSet.has(n.id);
+			if (!includeContainers && isContainer && !(n.dependsOn?.length) && !n.worktree && !n.parallelGroup) {
+				return false;
+			}
+			return true;
+		});
+
+		let ready = [];
+		let blocked = [];
+		for (let n of candidates) {
+			let exec = evaluateNodeExecution(n, store);
+			let rec = {
+				...n,
+				time: evaluateNodeTime(n, nowMs),
+				execution: exec,
+			};
+			if (exec.isReady) ready.push(rec);
+			else if (exec.isBlocked) blocked.push(rec);
+		}
+
+		// Group ready tasks by worktree and parallelGroup
+		let byWorktree = {};
+		let byParallelGroup = {};
+		for (let r of ready) {
+			let wt = r.worktree || '(未指定 worktree)';
+			if (!byWorktree[wt]) byWorktree[wt] = [];
+			byWorktree[wt].push(r);
+			if (r.parallelGroup) {
+				if (!byParallelGroup[r.parallelGroup]) byParallelGroup[r.parallelGroup] = [];
+				byParallelGroup[r.parallelGroup].push(r);
+			}
+		}
+		let worktreeConflicts = [];
+		for (let [wt, list] of Object.entries(byWorktree)) {
+			if (wt !== '(未指定 worktree)' && list.length > 1) {
+				worktreeConflicts.push({
+					worktree: wt,
+					count: list.length,
+					nodes: list.map(x => ({ id: x.id, title: x.title })),
+				});
+			}
+		}
+
+		// Compute topological execution waves (Wave 1 = Ready now, Wave 2 = Unblocked after Wave 1, ...)
+		let doneIds = new Set(store.nodes.filter(n => n.status === 'done').map(n => n.id));
+		let remaining = new Map(candidates.map(n => [n.id, n]));
+		let waves = [];
+		let guard = 0;
+		while (remaining.size > 0 && guard++ < 32) {
+			let waveNodes = [];
+			for (let n of remaining.values()) {
+				let deps = Array.isArray(n.dependsOn) ? n.dependsOn : [];
+				let allSatisfied = deps.every(d => doneIds.has(d));
+				if (allSatisfied) waveNodes.push(n);
+			}
+			let externallyBlocked = false;
+			if (!waveNodes.length) {
+				// Remaining nodes depend on out-of-scope or paused prerequisites
+				externallyBlocked = true;
+				waveNodes = [...remaining.values()];
+			}
+			waves.push({
+				wave: waves.length + 1,
+				canStartNow: waves.length === 0 && !externallyBlocked,
+				externallyBlocked,
+				count: waveNodes.length,
+				nodes: waveNodes.map(n => ({
+					id: n.id,
+					title: n.title,
+					kind: n.kind || 'plan',
+					status: n.status,
+					worktree: n.worktree || '',
+					parallelGroup: n.parallelGroup || '',
+					dependsOn: n.dependsOn || [],
+					execution: evaluateNodeExecution(n, store),
+				})),
+			});
+			for (let n of waveNodes) {
+				remaining.delete(n.id);
+				doneIds.add(n.id);
+			}
+		}
+
+		return {
+			ok: true,
+			readyCount: ready.length,
+			blockedCount: blocked.length,
+			ready,
+			blocked,
+			byWorktree,
+			byParallelGroup,
+			worktreeConflicts,
+			waves,
+		};
+	}
+
 	function getSummary(nowMs = Date.now()) {
-		let counts = { total: 0, done: 0, activeNow: 0, overdue: 0, inProgress: 0, todo: 0, paused: 0, deliverables: 0, criteria: 0 };
+		let counts = { total: 0, done: 0, activeNow: 0, overdue: 0, inProgress: 0, todo: 0, paused: 0, deliverables: 0, criteria: 0, ready: 0, blocked: 0 };
 		if (!_store) return counts;
 		counts.total = _store.nodes.length;
+		let hasChildren = new Set();
+		for (let n of _store.nodes) if (n.parentId) hasChildren.add(n.parentId);
 		for (let n of _store.nodes) {
 			if (n.kind === 'deliverable') counts.deliverables++;
 			else if (n.kind === 'criterion') counts.criteria++;
@@ -693,6 +909,13 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			else if (ev.effectiveState === 'in_progress') counts.inProgress++;
 			else if (ev.effectiveState === 'paused') counts.paused++;
 			else counts.todo++;
+
+			if (n.status !== 'done' && n.status !== 'paused') {
+				let exec = evaluateNodeExecution(n, _store);
+				let actionable = !hasChildren.has(n.id) || (n.dependsOn?.length > 0) || !!n.worktree || !!n.parallelGroup;
+				if (exec.isBlocked) counts.blocked++;
+				else if (actionable && exec.isReady) counts.ready++;
+			}
 		}
 		return counts;
 	}
@@ -712,6 +935,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		// Estimate under-node satellite shelf rows conservatively matching Gecko flex-wrap width
 		let chips = [];
 		if (node?.schedule?.date) chips.push(148);
+		if (node?.worktree) chips.push(Math.min(180, 42 + node.worktree.length * 8));
+		if (node?.parallelGroup) chips.push(Math.min(180, 54 + node.parallelGroup.length * 8));
+		if (Array.isArray(node?.dependsOn) && node.dependsOn.length) chips.push(118);
 		if (node?.deliverable) chips.push(Math.min(280, 74 + Math.min(22, node.deliverable.length) * 10));
 		if (node?.criteria) chips.push(Math.min(280, 74 + Math.min(22, node.criteria.length) * 10));
 		for (let d of (node?.docs || [])) {
@@ -855,6 +1081,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		y = null,
 		schedule = null,
 		docs = [],
+		dependsOn = [],
+		parallelGroup = '',
+		worktree = '',
 		measuredSizes = null,
 		origin = 'ui',
 		actor = 'ui',
@@ -881,8 +1110,11 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		let nowIso = new Date().toISOString();
 		let cleanStatus = VALID_STATUSES.has(status) ? status : 'todo';
 		let cleanKind = normalizeKind(kind);
+		let newId = makeNodeID();
+		let idSet = new Set(store.nodes.map(n => n.id));
+		let cleanDeps = normalizeDependsOn(dependsOn, newId).filter(d => idSet.has(d));
 		let node = {
-			id: makeNodeID(),
+			id: newId,
 			parentId: pId,
 			kind: cleanKind,
 			title: title === '' ? '' : (String(title || '').trim() || (pId ? '新子计划' : '新计划')),
@@ -896,6 +1128,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			collapsed: false,
 			schedule: normalizeSchedule(schedule),
 			docs: normalizeDocs(docs),
+			dependsOn: cleanDeps,
+			parallelGroup: String(parallelGroup || '').trim(),
+			worktree: String(worktree || '').trim(),
 			order: nextOrder,
 			rev: 1,
 			updatedBy: String(actor || (origin === 'ui' ? 'ui' : 'cli')),
@@ -1031,6 +1266,40 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		if (Array.isArray(patch.removeDocs) && patch.removeDocs.length) {
 			let rmSet = new Set(patch.removeDocs.map(k => String(k || '').trim()).filter(Boolean));
 			if (rmSet.size) node.docs = node.docs.filter(d => !rmSet.has(d.key));
+		}
+		if (patch.parallelGroup !== undefined) {
+			node.parallelGroup = String(patch.parallelGroup || '').trim();
+		}
+		if (patch.worktree !== undefined) {
+			node.worktree = String(patch.worktree || '').trim();
+		}
+		if (patch.dependsOn !== undefined) {
+			let idSet = new Set(_store.nodes.map(n => n.id));
+			let nextDeps = normalizeDependsOn(patch.dependsOn, node.id).filter(d => idSet.has(d));
+			for (let depId of nextDeps) {
+				if (wouldCreateDepCycle(_store, node.id, depId)) {
+					throw new Error(`Dependency cycle detected between "${node.id}" and "${depId}".`);
+				}
+			}
+			node.dependsOn = nextDeps;
+		}
+		if (Array.isArray(patch.addDependsOn) && patch.addDependsOn.length) {
+			if (!Array.isArray(node.dependsOn)) node.dependsOn = [];
+			let idSet = new Set(_store.nodes.map(n => n.id));
+			for (let rawDep of patch.addDependsOn) {
+				let depId = String(rawDep || '').trim();
+				if (!depId || depId === node.id || !idSet.has(depId)) continue;
+				if (wouldCreateDepCycle(_store, node.id, depId)) {
+					throw new Error(`Dependency cycle detected between "${node.id}" and "${depId}".`);
+				}
+				if (!node.dependsOn.includes(depId)) node.dependsOn.push(depId);
+			}
+		}
+		if (Array.isArray(patch.removeDependsOn) && patch.removeDependsOn.length) {
+			let rmDepSet = new Set(patch.removeDependsOn.map(k => String(k || '').trim()).filter(Boolean));
+			if (rmDepSet.size && Array.isArray(node.dependsOn)) {
+				node.dependsOn = node.dependsOn.filter(d => !rmDepSet.has(d));
+			}
 		}
 		if (patch.parentId !== undefined) {
 			let nextParent = patch.parentId ? String(patch.parentId) : null;
@@ -1296,6 +1565,12 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			}
 		}
 		store.nodes = store.nodes.filter(n => !removeIDs.has(n.id));
+		// Remove deleted nodes from remaining nodes' dependsOn lists
+		for (let n of store.nodes) {
+			if (Array.isArray(n.dependsOn) && n.dependsOn.some(d => removeIDs.has(d))) {
+				n.dependsOn = n.dependsOn.filter(d => !removeIDs.has(d));
+			}
+		}
 		store.rev = (Number(store.rev) || 1) + 1;
 		if (!skipPersist) schedulePersist();
 		if (!silent) emitUpdated('delete');
@@ -1513,6 +1788,14 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 								endTime: step.endTime || '',
 							};
 						}
+						let depIds = [];
+						if (Array.isArray(step.dependsOn) && step.dependsOn.length) {
+							for (let rawDep of step.dependsOn) {
+								let resolvedDep = resolveRef(rawDep);
+								if (!resolvedDep) throw new Error(`Batch step ${i} (create): dependency not found "${rawDep}"`);
+								depIds.push(resolvedDep);
+							}
+						}
 						let node = createNodeUnlocked(store, {
 							parentId,
 							kind: step.kind || 'plan',
@@ -1523,6 +1806,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 							status: step.status || 'todo',
 							schedule: sched,
 							docs,
+							dependsOn: depIds,
+							parallelGroup: step.parallelGroup || '',
+							worktree: step.worktree || '',
 							x: step.x !== undefined ? step.x : null,
 							y: step.y !== undefined ? step.y : null,
 							measuredSizes,
@@ -1539,8 +1825,25 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 						let targetId = resolveRef(step.id || step.ref);
 						if (!targetId) throw new Error(`Batch step ${i} (${op}): plan node not found "${step.id || step.ref}"`);
 						let patch = { ...(step.patch || {}) };
-						for (let k of ['title', 'kind', 'note', 'appendNote', 'deliverable', 'criteria', 'status', 'schedule', 'schedulePatch', 'collapsed', 'x', 'y']) {
+						for (let k of ['title', 'kind', 'note', 'appendNote', 'deliverable', 'criteria', 'status', 'schedule', 'schedulePatch', 'parallelGroup', 'worktree', 'collapsed', 'x', 'y']) {
 							if (step[k] !== undefined) patch[k] = step[k];
+						}
+						if (Array.isArray(step.dependsOn)) {
+							patch.dependsOn = step.dependsOn.map(rawDep => {
+								let rid = resolveRef(rawDep);
+								if (!rid) throw new Error(`Batch step ${i} (${op}): dependency not found "${rawDep}"`);
+								return rid;
+							});
+						}
+						if (Array.isArray(step.addDependsOn) && step.addDependsOn.length) {
+							patch.addDependsOn = step.addDependsOn.map(rawDep => {
+								let rid = resolveRef(rawDep);
+								if (!rid) throw new Error(`Batch step ${i} (${op}): dependency not found "${rawDep}"`);
+								return rid;
+							});
+						}
+						if (Array.isArray(step.removeDependsOn) && step.removeDependsOn.length) {
+							patch.removeDependsOn = step.removeDependsOn.map(rawDep => resolveRef(rawDep) || String(rawDep));
 						}
 						if (op === 'done') patch.status = 'done';
 						else if (op === 'undone') patch.status = 'todo';
@@ -1562,6 +1865,38 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 							silent: true,
 						});
 						results.push({ index: i, op, id: updated.id, rev: updated.rev, status: updated.status });
+					}
+					else if (op === 'dep.add' || op === 'dep_add') {
+						let targetId = resolveRef(step.id || step.ref);
+						if (!targetId) throw new Error(`Batch step ${i} (dep.add): plan node not found "${step.id || step.ref}"`);
+						let rawDeps = Array.isArray(step.after) ? step.after : (Array.isArray(step.dependsOn) ? step.dependsOn : (step.dep ? [step.dep] : []));
+						let depIds = rawDeps.map(rawDep => {
+							let rid = resolveRef(rawDep);
+							if (!rid) throw new Error(`Batch step ${i} (dep.add): dependency not found "${rawDep}"`);
+							return rid;
+						});
+						let updated = updateNodeSync(targetId, { addDependsOn: depIds }, {
+							origin,
+							actor,
+							ifRev: step.ifRev,
+							skipPersist: true,
+							silent: true,
+						});
+						results.push({ index: i, op: 'dep.add', id: updated.id, rev: updated.rev, dependsOn: updated.dependsOn });
+					}
+					else if (op === 'dep.remove' || op === 'dep_remove') {
+						let targetId = resolveRef(step.id || step.ref);
+						if (!targetId) throw new Error(`Batch step ${i} (dep.remove): plan node not found "${step.id || step.ref}"`);
+						let rawDeps = Array.isArray(step.after) ? step.after : (Array.isArray(step.dependsOn) ? step.dependsOn : (step.dep ? [step.dep] : []));
+						let depIds = rawDeps.map(rawDep => resolveRef(rawDep) || String(rawDep));
+						let updated = updateNodeSync(targetId, { removeDependsOn: depIds }, {
+							origin,
+							actor,
+							ifRev: step.ifRev,
+							skipPersist: true,
+							silent: true,
+						});
+						results.push({ index: i, op: 'dep.remove', id: updated.id, rev: updated.rev, dependsOn: updated.dependsOn });
 					}
 					else if (op === 'doc.add' || op === 'doc_add') {
 						let targetId = resolveRef(step.id || step.ref);
@@ -2014,6 +2349,12 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		}
 
 		store.nodes = store.nodes.filter(n => !targetIdSet.has(n.id));
+		// Archived prerequisites are satisfied / no longer blocking active canvas nodes
+		for (let n of store.nodes) {
+			if (Array.isArray(n.dependsOn) && n.dependsOn.some(d => targetIdSet.has(d))) {
+				n.dependsOn = n.dependsOn.filter(d => !targetIdSet.has(d));
+			}
+		}
 		await persistNow(false);
 		if (emit) emitUpdated('archive');
 		return {
@@ -2332,6 +2673,8 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		getState: async () => await ensureLoaded(),
 		getCachedState: () => _store,
 		evaluateNodeTime,
+		evaluateNodeExecution,
+		getExecutionPlan,
 		getChildren,
 		getDescendantIDs,
 		getSubtreeProgress,

@@ -336,8 +336,14 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		return _store.nodes.filter(n => !isHiddenByAncestor(n));
 	}
 
-	function matchesFilterAndSearch(node, ev) {
+	function matchesFilterAndSearch(node, ev, exec = null, childCount = 0) {
+		let ex = exec || ZoteroMindPlan.evaluateNodeExecution(node, _store);
 		if (_activeFilter === 'active-now' && !ev.isActiveNow) return false;
+		if (_activeFilter === 'ready') {
+			let actionable = childCount === 0 || (node.dependsOn?.length > 0) || !!node.worktree || !!node.parallelGroup;
+			if (!ex.isReady || !actionable) return false;
+		}
+		if (_activeFilter === 'blocked' && !ex.isBlocked) return false;
 		if (_activeFilter === 'overdue' && !ev.isOverdue) return false;
 		if (_activeFilter === 'done' && ev.effectiveState !== 'done') return false;
 		if (_activeFilter === 'pending' && ev.effectiveState === 'done') return false;
@@ -348,8 +354,10 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			let inNote = (node.note || '').toLowerCase().includes(q);
 			let inDeliv = (node.deliverable || '').toLowerCase().includes(q);
 			let inCrit = (node.criteria || '').toLowerCase().includes(q);
+			let inWt = (node.worktree || '').toLowerCase().includes(q);
+			let inGrp = (node.parallelGroup || '').toLowerCase().includes(q);
 			let inDocs = (node.docs || []).some(d => (d.title || '').toLowerCase().includes(q));
-			if (!inTitle && !inNote && !inDeliv && !inCrit && !inDocs) return false;
+			if (!inTitle && !inNote && !inDeliv && !inCrit && !inWt && !inGrp && !inDocs) return false;
 		}
 		return true;
 	}
@@ -377,7 +385,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		_searchInputEl = h('input', {
 			className: 'zmp-search-input',
 			type: 'text',
-			placeholder: '搜索计划或文档…',
+			placeholder: '搜索计划、文档、worktree…',
 			spellcheck: 'false',
 		});
 		_searchInputEl.addEventListener('input', () => {
@@ -808,6 +816,8 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		const filters = [
 			{ id: 'all', label: '全部', count: sum.total },
 			{ id: 'active-now', label: '当前时段', count: sum.activeNow },
+			{ id: 'ready', label: '可并行', count: sum.ready || 0 },
+			...(sum.blocked > 0 || _activeFilter === 'blocked' ? [{ id: 'blocked', label: '待前置', count: sum.blocked || 0 }] : []),
 			{ id: 'pending', label: '待办', count: sum.total - sum.done },
 			{ id: 'overdue', label: '逾期', count: sum.overdue },
 			{ id: 'done', label: '已完成', count: sum.done },
@@ -852,14 +862,16 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 
 		for (let node of visibleNodes) {
 			let ev = ZoteroMindPlan.evaluateNodeTime(node, now);
+			let exec = ZoteroMindPlan.evaluateNodeExecution(node, _store);
 			evalMap.set(node.id, ev);
-			let matched = !hasFilter || matchesFilterAndSearch(node, ev);
 			let childCount = childrenCountMap.get(node.id) || 0;
+			let matched = !hasFilter || matchesFilterAndSearch(node, ev, exec, childCount);
 			let subProg = childCount > 0 ? ZoteroMindPlan.getSubtreeProgress(node.id) : { total: 0, done: 0 };
 			let isSelected = node.id === _selectedId;
 			let isEditing = node.id === _editingId;
 
 			let { wrapEl, cardEl } = buildNodeElement(node, ev, {
+				exec,
 				isSelected,
 				isEditing,
 				isDimmed: hasFilter && !matched,
@@ -898,11 +910,12 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		}
 	}
 
-	function buildNodeElement(node, ev, { isSelected, isEditing, isDimmed, childCount, subProg }) {
+	function buildNodeElement(node, ev, { exec, isSelected, isEditing, isDimmed, childCount, subProg }) {
 		let state = ev.effectiveState;
 		let kind = node.kind || 'plan';
 		let isRoot = !node.parentId;
 		let isDone = state === 'done';
+		let ex = exec || ZoteroMindPlan.evaluateNodeExecution(node, _store);
 
 		// 1. Minimalist Capsule Card
 		let checkBtn = h('button', {
@@ -1057,7 +1070,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		});
 
 		let cardEl = h('div', {
-			className: `zmp-node-card is-${state} is-kind-${kind}${isRoot ? ' is-root' : ''}${isSelected ? ' is-selected' : ''}${isEditing ? ' is-editing' : ''}`,
+			className: `zmp-node-card is-${state} is-kind-${kind}${isRoot ? ' is-root' : ''}${ex.isBlocked ? ' is-blocked' : ''}${isSelected ? ' is-selected' : ''}${isEditing ? ' is-editing' : ''}`,
 		},
 			ev.isActiveNow ? h('div', { className: 'zmp-live-halo', 'aria-hidden': 'true' }) : null,
 			h('div', { className: 'zmp-node-row' },
@@ -1108,6 +1121,80 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				openPopover('time', node.id, rect.left, rect.bottom + 6);
 			});
 			shelfItems.push(timeChip);
+		}
+
+		// 2a1. Parallel Worktree / Group / Dependency Readiness micro-chips
+		if (node.worktree) {
+			let wtChip = h('button', {
+				type: 'button',
+				className: 'zmp-micro zmp-micro-wt',
+				title: `Worktree：${node.worktree}（点击编辑并行与依赖属性）`,
+			},
+				h('span', { className: 'zmp-micro-wt-icon' }, '⎇'),
+				h('span', { className: 'zmp-micro-spec-text' }, node.worktree),
+			);
+			wtChip.addEventListener('mousedown', (e) => e.stopPropagation());
+			wtChip.addEventListener('click', (e) => {
+				e.stopPropagation();
+				_selectedId = node.id;
+				let rect = wtChip.getBoundingClientRect();
+				openPopover('spec', node.id, rect.left, rect.bottom + 6);
+			});
+			shelfItems.push(wtChip);
+		}
+		if (node.parallelGroup) {
+			let grpChip = h('button', {
+				type: 'button',
+				className: `zmp-micro zmp-micro-parallel${ex.isReady ? ' is-ready' : ''}`,
+				title: `并行组：${node.parallelGroup}（同组且无未完成前置的节点可并行推进）`,
+			},
+				h('span', { className: 'zmp-micro-par-icon' }, '∥'),
+				h('span', { className: 'zmp-micro-spec-text' }, node.parallelGroup),
+			);
+			grpChip.addEventListener('mousedown', (e) => e.stopPropagation());
+			grpChip.addEventListener('click', (e) => {
+				e.stopPropagation();
+				_selectedId = node.id;
+				let rect = grpChip.getBoundingClientRect();
+				openPopover('spec', node.id, rect.left, rect.bottom + 6);
+			});
+			shelfItems.push(grpChip);
+		}
+		if (ex.dependsOn.length > 0) {
+			let depText = ex.isBlocked
+				? `⏳ 等前置 ${ex.blockedBy.length}`
+				: (isDone ? `✓ 前置 ${ex.dependsOn.length}` : '⚡ 前置就绪');
+			let depTitle = ex.isBlocked
+				? `等待前置完成：${ex.blockedBy.map(d => d.title).join('、')}（点击编辑）`
+				: `前置已满足：${ex.dependsOn.map(d => d.title).join('、')}（点击编辑）`;
+			let depChip = h('button', {
+				type: 'button',
+				className: `zmp-micro zmp-micro-dep ${ex.isBlocked ? 'is-blocked' : (isDone ? 'is-done' : 'is-ready')}`,
+				title: depTitle,
+			}, h('span', null, depText));
+			depChip.addEventListener('mousedown', (e) => e.stopPropagation());
+			depChip.addEventListener('click', (e) => {
+				e.stopPropagation();
+				_selectedId = node.id;
+				let rect = depChip.getBoundingClientRect();
+				openPopover('spec', node.id, rect.left, rect.bottom + 6);
+			});
+			shelfItems.push(depChip);
+		}
+		if (ex.unblocks.length > 0 && !isDone) {
+			let unbChip = h('button', {
+				type: 'button',
+				className: 'zmp-micro zmp-micro-unblocks',
+				title: `完成后将解锁后续：${ex.unblocks.map(u => u.title).join('、')}`,
+			}, h('span', null, `→ 解锁 ${ex.unblocks.length}`));
+			unbChip.addEventListener('mousedown', (e) => e.stopPropagation());
+			unbChip.addEventListener('click', (e) => {
+				e.stopPropagation();
+				_selectedId = node.id;
+				let rect = unbChip.getBoundingClientRect();
+				openPopover('spec', node.id, rect.left, rect.bottom + 6);
+			});
+			shelfItems.push(unbChip);
 		}
 
 		// 2a2. Inline Deliverable & Completion Criteria micro-cards (always visible when set!)
@@ -1224,13 +1311,13 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		});
 		shelfItems.push(addDocChip);
 
-		if (!node.deliverable || !node.criteria) {
+		if (!node.deliverable || !node.criteria || !node.worktree || !node.parallelGroup) {
 			let addSpecChip = h('button', {
 				type: 'button',
 				className: 'zmp-micro zmp-micro-ghost',
-				title: '设置预期输出产物、完成标准或切换节点类型',
+				title: '设置并行组、Worktree、前置依赖、产物与完成标准',
 			},
-				h('span', null, '标准/产物'),
+				h('span', null, '依赖/属性'),
 			);
 			addSpecChip.addEventListener('mousedown', (e) => e.stopPropagation());
 			addSpecChip.addEventListener('click', (e) => {
@@ -1257,7 +1344,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		shelfItems.push(moreChip);
 
 		let shelfEl = h('div', {
-			className: `zmp-node-shelf${(ev.hasSchedule || node.docs?.length || node.deliverable || node.criteria) ? ' has-pinned' : ''}`,
+			className: `zmp-node-shelf${(ev.hasSchedule || node.docs?.length || node.deliverable || node.criteria || node.worktree || node.parallelGroup || ex.dependsOn.length || (ex.unblocks.length && !isDone)) ? ' has-pinned' : ''}`,
 		}, shelfItems);
 
 		let wrapCls = [
@@ -1327,6 +1414,88 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				frag.appendChild(svgNode('path', { class: 'zmp-edge-flow', d }));
 			}
 			frag.appendChild(svgNode('circle', { class: `zmp-edge-dot is-${ev.effectiveState} is-kind-${childKind}${isDetaching ? ' is-detaching' : ''}`, cx: x2, cy: y2, r: 2.8 }));
+		}
+
+		// Static arrowhead markers for DAG prerequisite edges (zero animation)
+		let defs = svgNode('defs');
+		for (let [mId, color] of [
+			['zmp-dep-arrow-blocked', '#c45746'],
+			['zmp-dep-arrow-done', '#4b8b69'],
+		]) {
+			let marker = svgNode('marker', {
+				id: mId,
+				viewBox: '0 0 10 10',
+				refX: '8.5',
+				refY: '5',
+				markerWidth: '6.5',
+				markerHeight: '6.5',
+				orient: 'auto-start-reverse',
+			});
+			marker.appendChild(svgNode('path', {
+				d: 'M 1.5 1.8 L 8.8 5 L 1.5 8.2 z',
+				fill: color,
+			}));
+			defs.appendChild(marker);
+		}
+		frag.appendChild(defs);
+
+		const buildDepPath = (src, dst) => {
+			let sCard = _nodeCardMap.get(src.id);
+			let dCard = _nodeCardMap.get(dst.id);
+			let sw = sCard?.offsetWidth || DEFAULT_CARD_W;
+			let sh = sCard?.offsetHeight || DEFAULT_CARD_H;
+			let dw = dCard?.offsetWidth || DEFAULT_CARD_W;
+			let dh = dCard?.offsetHeight || DEFAULT_CARD_H;
+
+			let scx = src.x + sw / 2;
+			let scy = src.y + sh / 2;
+			let dcx = dst.x + dw / 2;
+			let dcy = dst.y + dh / 2;
+			let dx = dcx - scx;
+			let dy = dcy - scy;
+
+			if (Math.abs(dx) >= Math.abs(dy) * 0.75) {
+				let rightToLeft = dx < 0;
+				let x1 = rightToLeft ? src.x : (src.x + sw);
+				let y1 = scy + 7;
+				let x2 = rightToLeft ? (dst.x + dw + 3) : (dst.x - 3);
+				let y2 = dcy + 7;
+				let bend = Math.max(44, Math.min(160, Math.abs(x2 - x1) * 0.45));
+				let cx1 = rightToLeft ? (x1 - bend) : (x1 + bend);
+				let cx2 = rightToLeft ? (x2 + bend) : (x2 - bend);
+				let bow = Math.abs(y2 - y1) < 18 ? 22 : 0;
+				return `M ${x1} ${y1} C ${cx1} ${y1 + bow}, ${cx2} ${y2 + bow}, ${x2} ${y2}`;
+			}
+			else {
+				let bottomToTop = dy < 0;
+				let x1 = scx;
+				let y1 = bottomToTop ? src.y : (src.y + sh);
+				let x2 = dcx;
+				let y2 = bottomToTop ? (dst.y + dh + 3) : (dst.y - 3);
+				let bend = Math.max(36, Math.min(120, Math.abs(y2 - y1) * 0.45));
+				let cy1 = bottomToTop ? (y1 - bend) : (y1 + bend);
+				let cy2 = bottomToTop ? (y2 + bend) : (y2 - bend);
+				let bowX = Math.abs(x2 - x1) < 24 ? 26 : 0;
+				return `M ${x1} ${y1} C ${x1 + bowX} ${cy1}, ${x2 + bowX} ${cy2}, ${x2} ${y2}`;
+			}
+		};
+
+		// DAG Prerequisite -> Downstream dashed arrows
+		for (let target of nodes) {
+			if (!Array.isArray(target.dependsOn) || !target.dependsOn.length) continue;
+			for (let depId of target.dependsOn) {
+				let src = nodeMap.get(depId);
+				if (!src) continue;
+				let d = buildDepPath(src, target);
+				let isSatisfied = src.status === 'done';
+				let isRelated = _selectedId && (_selectedId === target.id || _selectedId === src.id);
+				let cls = `zmp-dep-edge ${isSatisfied ? 'is-done' : 'is-blocked'}${isRelated ? ' is-highlighted' : ''}`;
+				frag.appendChild(svgNode('path', {
+					class: cls,
+					d,
+					'marker-end': `url(#${isSatisfied ? 'zmp-dep-arrow-done' : 'zmp-dep-arrow-blocked'})`,
+				}));
+			}
 		}
 
 		// Live magnetic preview connector when dragging onto a new parent node
@@ -1923,6 +2092,78 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			})
 		);
 
+		let wtInp = h('input', {
+			type: 'text',
+			className: 'zmp-pop-input',
+			placeholder: '例：wt-backend',
+			spellcheck: 'false',
+		});
+		wtInp.value = node.worktree || '';
+
+		let parInp = h('input', {
+			type: 'text',
+			className: 'zmp-pop-input',
+			placeholder: '例：wave-1',
+			spellcheck: 'false',
+		});
+		parInp.value = node.parallelGroup || '';
+
+		let exec = ZoteroMindPlan.evaluateNodeExecution(node, _store);
+		let depChipsWrap = h('div', { className: 'zmp-pop-dep-list' },
+			exec.dependsOn.length
+				? exec.dependsOn.map(dep => {
+					let rmBtn = h('button', {
+						type: 'button',
+						className: 'zmp-pop-dep-rm',
+						title: '移除前置依赖',
+					}, '×');
+					rmBtn.addEventListener('click', (e) => {
+						e.stopPropagation();
+						ZoteroMindPlan.recordUndoSnapshot?.();
+						void ZoteroMindPlan.updateNode(node.id, { removeDependsOn: [dep.id] }, { immediatePersist: true });
+					});
+					return h('span', { className: `zmp-pop-dep-chip ${dep.status === 'done' ? 'is-done' : 'is-blocked'}` },
+						h('span', { className: 'zmp-pop-dep-state' }, dep.status === 'done' ? '✓' : '⏳'),
+						h('span', { className: 'zmp-pop-dep-title' }, dep.title),
+						rmBtn,
+					);
+				})
+				: h('span', { className: 'zmp-pop-dep-empty' }, '无前置依赖（可直接并行）')
+		);
+
+		let curDepSet = new Set(node.dependsOn || []);
+		let candidateNodes = (_store?.nodes || [])
+			.filter(cand => cand.id !== node.id && !curDepSet.has(cand.id))
+			.sort((a, b) => {
+				let aSameParent = (a.parentId || '') === (node.parentId || '') ? 0 : 1;
+				let bSameParent = (b.parentId || '') === (node.parentId || '') ? 0 : 1;
+				if (aSameParent !== bSameParent) return aSameParent - bSameParent;
+				return (a.title || '').localeCompare(b.title || '', 'zh-CN');
+			});
+
+		let depSelect = h('select', { className: 'zmp-pop-select' },
+			h('option', { value: '' }, '+ 添加前置节点（需先完成）…'),
+			candidateNodes.map(cand => {
+				let prefix = cand.status === 'done' ? '✓ ' : (cand.worktree ? `[${cand.worktree}] ` : '');
+				let label = `${prefix}${cand.title || '未命名计划'}`;
+				if (label.length > 38) label = `${label.slice(0, 37)}…`;
+				return h('option', { value: cand.id }, label);
+			})
+		);
+		depSelect.addEventListener('mousedown', (e) => e.stopPropagation());
+		depSelect.addEventListener('change', async () => {
+			let depId = depSelect.value;
+			if (!depId) return;
+			depSelect.value = '';
+			try {
+				ZoteroMindPlan.recordUndoSnapshot?.();
+				await ZoteroMindPlan.updateNode(node.id, { addDependsOn: [depId] }, { immediatePersist: true });
+			}
+			catch (err) {
+				showToast(err?.message || '无法添加循环依赖');
+			}
+		});
+
 		let delivInp = h('textarea', {
 			className: 'zmp-pop-textarea',
 			rows: '2',
@@ -1944,6 +2185,8 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			clearTimeout(saveTimer);
 			const run = () => {
 				ZoteroMindPlan.updateNodeSync(node.id, {
+					worktree: wtInp.value,
+					parallelGroup: parInp.value,
 					deliverable: delivInp.value,
 					criteria: critInp.value,
 				}, { silent: false, immediatePersist: immediate });
@@ -1951,8 +2194,8 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			if (immediate) run();
 			else saveTimer = setTimeout(run, 180);
 		};
-		for (let ta of [delivInp, critInp]) {
-			ta.addEventListener('keydown', (e) => {
+		for (let ctrl of [wtInp, parInp, delivInp, critInp]) {
+			ctrl.addEventListener('keydown', (e) => {
 				let mod = Zotero.isMac ? e.metaKey : e.ctrlKey;
 				if (mod && !e.altKey && !e.shiftKey && e.code === 'KeyW') return;
 				if (e.key === 'Escape') {
@@ -1963,18 +2206,32 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				}
 				e.stopPropagation();
 			});
-			ta.addEventListener('input', () => saveFields(false));
-			ta.addEventListener('blur', () => saveFields(true));
+			ctrl.addEventListener('input', () => saveFields(false));
+			ctrl.addEventListener('blur', () => saveFields(true));
 		}
 
 		setTimeout(() => {
-			if (!delivInp.value) delivInp.focus();
+			if (!wtInp.value && !parInp.value && !delivInp.value) wtInp.focus();
+			else if (!delivInp.value) delivInp.focus();
 			else critInp.focus();
 		}, 10);
 
 		return h('div', { className: 'zmp-popover is-spec' },
 			h('div', { className: 'zmp-pop-sec-lbl' }, '节点类型'),
 			kindRow,
+			h('div', { className: 'zmp-pop-two-col' },
+				h('div', { className: 'zmp-pop-col' },
+					h('div', { className: 'zmp-pop-sec-lbl is-wt' }, '⎇ Worktree'),
+					wtInp,
+				),
+				h('div', { className: 'zmp-pop-col' },
+					h('div', { className: 'zmp-pop-sec-lbl is-parallel' }, '∥ 并行组'),
+					parInp,
+				),
+			),
+			h('div', { className: 'zmp-pop-sec-lbl is-dep' }, '⛓ 前置依赖（完成后解锁当前节点）'),
+			depChipsWrap,
+			depSelect,
 			h('div', { className: 'zmp-pop-sec-lbl is-deliverable' }, '◆ 预期输出产物'),
 			delivInp,
 			h('div', { className: 'zmp-pop-sec-lbl is-criterion' }, '◎ 完成标准 / 验收条件'),
@@ -2034,7 +2291,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				_editingSelectAll = false;
 				renderCanvas();
 			}),
-			makeItem('预期产物与完成标准', '', () => {
+			makeItem('属性、并行与前置依赖', '', () => {
 				let cardRect = _nodeCardMap.get(node.id)?.getBoundingClientRect();
 				if (cardRect) openPopover('spec', node.id, cardRect.left, cardRect.bottom + 8);
 			}),

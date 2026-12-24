@@ -32,6 +32,9 @@ function estimateNodeSizeLocal(node) {
 	const cardH = titleLines * 21 + 22;
 	const chips = [];
 	if (node?.schedule?.date) chips.push(148);
+	if (node?.worktree) chips.push(Math.min(168, 34 + node.worktree.length * 7.5));
+	if (node?.parallelGroup) chips.push(Math.min(168, 34 + node.parallelGroup.length * 8.5));
+	if (Array.isArray(node?.dependsOn) && node.dependsOn.length) chips.push(106);
 	if (node?.deliverable) chips.push(Math.min(280, 74 + Math.min(22, node.deliverable.length) * 10));
 	if (node?.criteria) chips.push(Math.min(280, 74 + Math.min(22, node.criteria.length) * 10));
 	for (const d of (node?.docs || [])) chips.push(Math.min(208, 62 + Math.min(18, String(d.title || '').length) * 9.5));
@@ -285,6 +288,19 @@ function appendOpLogLocal(entry) {
 	catch (_) {}
 }
 
+function normalizeDependsOnLocal(raw, selfId = null) {
+	if (!Array.isArray(raw)) return [];
+	const seen = new Set();
+	const out = [];
+	for (const item of raw) {
+		const id = String(typeof item === 'string' ? item : (item?.id || '')).trim();
+		if (!id || id === selfId || seen.has(id)) continue;
+		seen.add(id);
+		out.push(id);
+	}
+	return out;
+}
+
 export function loadPlanFile() {
 	const filePath = getPlanPath();
 	try {
@@ -293,6 +309,9 @@ export function loadPlanFile() {
 			const nodes = Array.isArray(parsed.nodes)
 				? parsed.nodes.filter(n => n && n.id).map(n => ({
 					...n,
+					dependsOn: normalizeDependsOnLocal(n.dependsOn, n.id),
+					parallelGroup: String(n.parallelGroup ?? '').trim(),
+					worktree: String(n.worktree ?? '').trim(),
 					rev: Number.isFinite(Number(n.rev)) && Number(n.rev) >= 1 ? Math.round(Number(n.rev)) : 1,
 					updatedBy: String(n.updatedBy || 'ui'),
 				}))
@@ -494,6 +513,73 @@ export function resolvePlanNodeRef(store, ref) {
 	throw new Error(`Plan node not found: "${q}"`);
 }
 
+function wouldCreateDepCycleLocal(store, nodeId, candidateDepId) {
+	if (!store || !nodeId || !candidateDepId) return false;
+	if (nodeId === candidateDepId) return true;
+	const byId = new Map(store.nodes.map(n => [n.id, n]));
+	const visited = new Set();
+	const stack = [candidateDepId];
+	while (stack.length) {
+		const cur = stack.pop();
+		if (cur === nodeId) return true;
+		if (visited.has(cur)) continue;
+		visited.add(cur);
+		const n = byId.get(cur);
+		if (n && Array.isArray(n.dependsOn)) {
+			for (const d of n.dependsOn) stack.push(d);
+		}
+	}
+	return false;
+}
+
+export function evaluateNodeExecutionLocal(store, node) {
+	const byId = new Map((store?.nodes || []).map(n => [n.id, n]));
+	const depIds = Array.isArray(node?.dependsOn) ? node.dependsOn : [];
+	const deps = [];
+	const blockedBy = [];
+	for (const depId of depIds) {
+		const dNode = byId.get(depId);
+		if (!dNode) continue;
+		const info = {
+			id: dNode.id,
+			title: dNode.title || '未命名计划',
+			status: dNode.status || 'todo',
+			worktree: dNode.worktree || '',
+			parallelGroup: dNode.parallelGroup || '',
+		};
+		deps.push(info);
+		if (dNode.status !== 'done') blockedBy.push(info);
+	}
+	const unblocks = [];
+	for (const other of (store?.nodes || [])) {
+		if (other.id === node?.id) continue;
+		if (Array.isArray(other.dependsOn) && other.dependsOn.includes(node.id)) {
+			unblocks.push({
+				id: other.id,
+				title: other.title || '未命名计划',
+				status: other.status || 'todo',
+				worktree: other.worktree || '',
+				parallelGroup: other.parallelGroup || '',
+			});
+		}
+	}
+	const status = node?.status || 'todo';
+	let state = 'ready';
+	if (status === 'done') state = 'done';
+	else if (status === 'paused') state = 'paused';
+	else if (blockedBy.length > 0) state = 'blocked';
+	return {
+		state,
+		isReady: state === 'ready',
+		isBlocked: state === 'blocked',
+		dependsOn: deps,
+		blockedBy,
+		unblocks,
+		parallelGroup: node?.parallelGroup || '',
+		worktree: node?.worktree || '',
+	};
+}
+
 function enrichNode(store, node, nowMs = Date.now()) {
 	const desc = getDescendantIDs(store, node.id);
 	let done = 0;
@@ -503,13 +589,16 @@ function enrichNode(store, node, nowMs = Date.now()) {
 	return {
 		...node,
 		time: evaluateNodeTime(node, nowMs),
+		execution: evaluateNodeExecutionLocal(store, node),
 		subtreeProgress: { total: desc.size, done },
 	};
 }
 
 export function getPlanSummaryLocal(store = null, nowMs = Date.now()) {
 	const s = store || loadPlanFile();
-	const counts = { total: s.nodes.length, done: 0, activeNow: 0, overdue: 0, inProgress: 0, todo: 0, paused: 0, deliverables: 0, criteria: 0 };
+	const counts = { total: s.nodes.length, done: 0, activeNow: 0, overdue: 0, inProgress: 0, todo: 0, paused: 0, deliverables: 0, criteria: 0, ready: 0, blocked: 0 };
+	const hasChildren = new Set();
+	for (const n of s.nodes) if (n.parentId) hasChildren.add(n.parentId);
 	for (const n of s.nodes) {
 		if (n.kind === 'deliverable') counts.deliverables++;
 		else if (n.kind === 'criterion') counts.criteria++;
@@ -520,11 +609,18 @@ export function getPlanSummaryLocal(store = null, nowMs = Date.now()) {
 		else if (ev.effectiveState === 'in_progress') counts.inProgress++;
 		else if (ev.effectiveState === 'paused') counts.paused++;
 		else counts.todo++;
+
+		if (n.status !== 'done' && n.status !== 'paused') {
+			const exec = evaluateNodeExecutionLocal(s, n);
+			const actionable = !hasChildren.has(n.id) || (n.dependsOn?.length > 0) || !!n.worktree || !!n.parallelGroup;
+			if (exec.isBlocked) counts.blocked++;
+			else if (actionable && exec.isReady) counts.ready++;
+		}
 	}
 	return counts;
 }
 
-export function listPlansLocal({ status = '', kind = '', query = '', parent = '', doc = '' } = {}) {
+export function listPlansLocal({ status = '', kind = '', query = '', parent = '', doc = '', worktree = '', parallelGroup = '', ready = false, blocked = false } = {}) {
 	const store = loadPlanFile();
 	const nowMs = Date.now();
 	const summary = getPlanSummaryLocal(store, nowMs);
@@ -536,23 +632,137 @@ export function listPlansLocal({ status = '', kind = '', query = '', parent = ''
 	const st = String(status || '').trim().toLowerCase();
 	const normKind = kind ? normalizeKind(kind) : '';
 	const docKey = String(doc || '').trim();
+	const wt = String(worktree || '').trim().toLowerCase();
+	const grp = String(parallelGroup || '').trim().toLowerCase();
 
 	const enriched = store.nodes.map(n => enrichNode(store, n, nowMs)).filter((n) => {
 		if (parent && (n.parentId || null) !== parentIdFilter) return false;
 		if (st && n.time.effectiveState !== st && n.status !== st) return false;
 		if (normKind && (n.kind || 'plan') !== normKind) return false;
 		if (docKey && !(n.docs || []).some(d => d.key === docKey)) return false;
+		if (wt && (n.worktree || '').toLowerCase() !== wt) return false;
+		if (grp && (n.parallelGroup || '').toLowerCase() !== grp) return false;
+		if (ready && !n.execution?.isReady) return false;
+		if (blocked && !n.execution?.isBlocked) return false;
 		if (q) {
 			const hit = (n.title || '').toLowerCase().includes(q)
 				|| (n.note || '').toLowerCase().includes(q)
 				|| (n.deliverable || '').toLowerCase().includes(q)
 				|| (n.criteria || '').toLowerCase().includes(q)
+				|| (n.worktree || '').toLowerCase().includes(q)
+				|| (n.parallelGroup || '').toLowerCase().includes(q)
 				|| (n.docs || []).some(d => (d.title || '').toLowerCase().includes(q));
 			if (!hit) return false;
 		}
 		return true;
 	});
-	return { ok: true, planPath: getPlanPath(), updatedAt: store.updatedAt, summary, nodes: enriched };
+	return { ok: true, planPath: getPlanPath(), storeRev: store.rev || 1, updatedAt: store.updatedAt, summary, nodes: enriched };
+}
+
+export function getExecutionPlanLocal({ parent = '', worktree = '', parallelGroup = '', includeContainers = false } = {}) {
+	const store = loadPlanFile();
+	const nowMs = Date.now();
+	let scopeSet = null;
+	if (parent) {
+		const pNode = resolvePlanNodeRef(store, parent);
+		scopeSet = new Set([pNode.id, ...getDescendantIDs(store, pNode.id)]);
+	}
+	const hasChildrenSet = new Set();
+	for (const n of store.nodes) if (n.parentId) hasChildrenSet.add(n.parentId);
+
+	const candidates = store.nodes.filter((n) => {
+		if (scopeSet && !scopeSet.has(n.id)) return false;
+		if (n.status === 'done' || n.status === 'paused') return false;
+		if (worktree && (n.worktree || '').toLowerCase() !== String(worktree).toLowerCase()) return false;
+		if (parallelGroup && (n.parallelGroup || '').toLowerCase() !== String(parallelGroup).toLowerCase()) return false;
+		const isContainer = hasChildrenSet.has(n.id);
+		if (!includeContainers && isContainer && !(n.dependsOn?.length) && !n.worktree && !n.parallelGroup) {
+			return false;
+		}
+		return true;
+	});
+
+	const ready = [];
+	const blocked = [];
+	for (const n of candidates) {
+		const rec = enrichNode(store, n, nowMs);
+		if (rec.execution.isReady) ready.push(rec);
+		else if (rec.execution.isBlocked) blocked.push(rec);
+	}
+
+	const byWorktree = {};
+	const byParallelGroup = {};
+	for (const r of ready) {
+		const wt = r.worktree || '(未指定 worktree)';
+		if (!byWorktree[wt]) byWorktree[wt] = [];
+		byWorktree[wt].push(r);
+		if (r.parallelGroup) {
+			if (!byParallelGroup[r.parallelGroup]) byParallelGroup[r.parallelGroup] = [];
+			byParallelGroup[r.parallelGroup].push(r);
+		}
+	}
+	const worktreeConflicts = [];
+	for (const [wt, list] of Object.entries(byWorktree)) {
+		if (wt !== '(未指定 worktree)' && list.length > 1) {
+			worktreeConflicts.push({
+				worktree: wt,
+				count: list.length,
+				nodes: list.map(x => ({ id: x.id, title: x.title })),
+			});
+		}
+	}
+
+	const doneIds = new Set(store.nodes.filter(n => n.status === 'done').map(n => n.id));
+	const remaining = new Map(candidates.map(n => [n.id, n]));
+	const waves = [];
+	let guard = 0;
+	while (remaining.size > 0 && guard++ < 32) {
+		let waveNodes = [];
+		for (const n of remaining.values()) {
+			const deps = Array.isArray(n.dependsOn) ? n.dependsOn : [];
+			if (deps.every(d => doneIds.has(d))) waveNodes.push(n);
+		}
+		let externallyBlocked = false;
+		if (!waveNodes.length) {
+			externallyBlocked = true;
+			waveNodes = [...remaining.values()];
+		}
+		waves.push({
+			wave: waves.length + 1,
+			canStartNow: waves.length === 0 && !externallyBlocked,
+			externallyBlocked,
+			count: waveNodes.length,
+			nodes: waveNodes.map(n => ({
+				id: n.id,
+				title: n.title,
+				kind: n.kind || 'plan',
+				status: n.status,
+				worktree: n.worktree || '',
+				parallelGroup: n.parallelGroup || '',
+				dependsOn: n.dependsOn || [],
+				execution: evaluateNodeExecutionLocal(store, n),
+			})),
+		});
+		for (const n of waveNodes) {
+			remaining.delete(n.id);
+			doneIds.add(n.id);
+		}
+	}
+
+	return {
+		ok: true,
+		planPath: getPlanPath(),
+		storeRev: store.rev || 1,
+		updatedAt: store.updatedAt,
+		readyCount: ready.length,
+		blockedCount: blocked.length,
+		ready,
+		blocked,
+		byWorktree,
+		byParallelGroup,
+		worktreeConflicts,
+		waves,
+	};
 }
 
 export function getPlanLocal(ref) {
@@ -617,7 +827,7 @@ function computeNextPosLocal(store, parentId) {
 	return avoidCollisionsLocal(store, Math.round(maxRight + LAYOUT_TREE_H_GAP), baseY);
 }
 
-function createNodeInStoreLocal(store, { title, kind = 'plan', parent = null, note = '', deliverable = '', criteria = '', status = 'todo', schedule = null, docs = [], x = null, y = null, actor = 'cli' }) {
+function createNodeInStoreLocal(store, { title, kind = 'plan', parent = null, note = '', deliverable = '', criteria = '', status = 'todo', schedule = null, docs = [], dependsOn = [], parallelGroup = '', worktree = '', x = null, y = null, actor = 'cli' }) {
 	const pId = parent ? resolvePlanNodeRef(store, parent).id : null;
 	if (pId) {
 		const pNode = store.nodes.find(n => n.id === pId);
@@ -630,8 +840,14 @@ function createNodeInStoreLocal(store, { title, kind = 'plan', parent = null, no
 	const pos = hasExplicit ? { x: Math.round(Number(x)), y: Math.round(Number(y)) } : computeNextPosLocal(store, pId);
 	const nowIso = new Date().toISOString();
 	const cleanStatus = VALID_STATUSES.has(status) ? status : 'todo';
+	const newId = makeNodeID();
+	const resolvedDeps = [];
+	for (const rawDep of (Array.isArray(dependsOn) ? dependsOn : [])) {
+		const dId = resolvePlanNodeRef(store, rawDep).id;
+		if (dId && dId !== newId && !resolvedDeps.includes(dId)) resolvedDeps.push(dId);
+	}
 	const node = {
-		id: makeNodeID(),
+		id: newId,
 		parentId: pId,
 		kind: normalizeKind(kind),
 		title: String(title || '').trim() || '未命名计划',
@@ -645,6 +861,9 @@ function createNodeInStoreLocal(store, { title, kind = 'plan', parent = null, no
 		collapsed: false,
 		schedule: normalizeSchedule(schedule),
 		docs: normalizeDocs(docs),
+		dependsOn: resolvedDeps,
+		parallelGroup: String(parallelGroup || '').trim(),
+		worktree: String(worktree || '').trim(),
 		order: nextOrder,
 		rev: 1,
 		updatedBy: String(actor || 'cli'),
@@ -720,6 +939,40 @@ function updateNodeInStoreLocal(store, ref, patch = {}) {
 	if (Array.isArray(patch.removeDocs) && patch.removeDocs.length) {
 		const rmSet = new Set(patch.removeDocs.map(k => String(k || '').trim()).filter(Boolean));
 		if (rmSet.size) node.docs = (node.docs || []).filter(d => !rmSet.has(d.key));
+	}
+	if (patch.parallelGroup !== undefined) node.parallelGroup = String(patch.parallelGroup || '').trim();
+	if (patch.worktree !== undefined) node.worktree = String(patch.worktree || '').trim();
+	if (Array.isArray(patch.dependsOn)) {
+		const nextDeps = [];
+		for (const rawDep of patch.dependsOn) {
+			const depId = resolvePlanNodeRef(store, rawDep).id;
+			if (!depId || depId === node.id || nextDeps.includes(depId)) continue;
+			if (wouldCreateDepCycleLocal(store, node.id, depId)) {
+				throw new Error(`Dependency cycle detected between "${node.id}" and "${depId}".`);
+			}
+			nextDeps.push(depId);
+		}
+		node.dependsOn = nextDeps;
+	}
+	if (Array.isArray(patch.addDependsOn) && patch.addDependsOn.length) {
+		if (!Array.isArray(node.dependsOn)) node.dependsOn = [];
+		for (const rawDep of patch.addDependsOn) {
+			const depId = resolvePlanNodeRef(store, rawDep).id;
+			if (!depId || depId === node.id) continue;
+			if (wouldCreateDepCycleLocal(store, node.id, depId)) {
+				throw new Error(`Dependency cycle detected between "${node.id}" and "${depId}".`);
+			}
+			if (!node.dependsOn.includes(depId)) node.dependsOn.push(depId);
+		}
+	}
+	if (Array.isArray(patch.removeDependsOn) && patch.removeDependsOn.length) {
+		const rmDepSet = new Set(patch.removeDependsOn.map((rawDep) => {
+			try { return resolvePlanNodeRef(store, rawDep).id; }
+			catch (_) { return String(rawDep || '').trim(); }
+		}).filter(Boolean));
+		if (rmDepSet.size && Array.isArray(node.dependsOn)) {
+			node.dependsOn = node.dependsOn.filter(d => !rmDepSet.has(d));
+		}
 	}
 	if (patch.collapsed !== undefined) node.collapsed = Boolean(patch.collapsed);
 	if (patch.x !== undefined && patch.x !== null && Number.isFinite(Number(patch.x))) node.x = Math.round(Number(patch.x));
@@ -821,6 +1074,11 @@ export function deletePlanLocal(ref, { keepChildren = false, ifRev = undefined, 
 			}
 		}
 		store.nodes = store.nodes.filter(n => !removeIDs.has(n.id));
+		for (const n of store.nodes) {
+			if (Array.isArray(n.dependsOn) && n.dependsOn.length) {
+				n.dependsOn = n.dependsOn.filter(d => !removeIDs.has(d));
+			}
+		}
 		store.rev = (Number(store.rev) || 1) + 1;
 		savePlanFile(store);
 		appendOpLogLocal({ actor, origin: 'offline', op: 'delete', nodeId: node.id, deletedIds: [...removeIDs] });
@@ -839,6 +1097,20 @@ export function detachPlanDocLocal(ref, docKey, opts = {}) {
 	return withPlanFileLock(() => {
 		const res = updatePlanLocal(ref, { removeDocs: [docKey], ifRev: opts.ifRev, actor: opts.actor || 'cli' });
 		return { ok: true, storeRev: res.storeRev, removedKey: docKey, node: res.node };
+	}, opts.actor || 'cli');
+}
+
+export function addPlanDepsLocal(ref, deps = [], opts = {}) {
+	return withPlanFileLock(() => {
+		const res = updatePlanLocal(ref, { addDependsOn: deps, ifRev: opts.ifRev, actor: opts.actor || 'cli' });
+		return { ok: true, storeRev: res.storeRev, addedDeps: deps, node: res.node };
+	}, opts.actor || 'cli');
+}
+
+export function removePlanDepsLocal(ref, deps = [], opts = {}) {
+	return withPlanFileLock(() => {
+		const res = updatePlanLocal(ref, { removeDependsOn: deps, ifRev: opts.ifRev, actor: opts.actor || 'cli' });
+		return { ok: true, storeRev: res.storeRev, removedDeps: deps, node: res.node };
 	}, opts.actor || 'cli');
 }
 
@@ -967,6 +1239,9 @@ export function applyPlanBatchLocal({ ops = [], actor = 'cli' } = {}) {
 					status: step.status || 'todo',
 					schedule: sched,
 					docs: (step.docs || []).map(d => (typeof d === 'string' ? { key: d, title: d, format: 'DOC' } : d)),
+					dependsOn: Array.isArray(step.dependsOn) ? step.dependsOn.map(d => resolveRef(d)).filter(Boolean) : [],
+					parallelGroup: step.parallelGroup || '',
+					worktree: step.worktree || '',
 					x: step.x !== undefined ? step.x : null,
 					y: step.y !== undefined ? step.y : null,
 					actor,
@@ -977,9 +1252,12 @@ export function applyPlanBatchLocal({ ops = [], actor = 'cli' } = {}) {
 			else if (op === 'update' || op === 'done' || op === 'undone' || op === 'toggle' || op === 'status') {
 				const targetId = resolveRef(step.id || step.ref);
 				const patch = { ...(step.patch || {}), actor, ifRev: step.ifRev };
-				for (const k of ['title', 'kind', 'note', 'appendNote', 'deliverable', 'criteria', 'status', 'schedule', 'schedulePatch', 'addDocs', 'removeDocs', 'collapsed', 'x', 'y']) {
+				for (const k of ['title', 'kind', 'note', 'appendNote', 'deliverable', 'criteria', 'status', 'schedule', 'schedulePatch', 'addDocs', 'removeDocs', 'parallelGroup', 'worktree', 'collapsed', 'x', 'y']) {
 					if (step[k] !== undefined) patch[k] = step[k];
 				}
+				if (Array.isArray(step.dependsOn)) patch.dependsOn = step.dependsOn.map(d => resolveRef(d)).filter(Boolean);
+				if (Array.isArray(step.addDependsOn)) patch.addDependsOn = step.addDependsOn.map(d => resolveRef(d)).filter(Boolean);
+				if (Array.isArray(step.removeDependsOn)) patch.removeDependsOn = step.removeDependsOn.map(d => resolveRef(d)).filter(Boolean);
 				if (op === 'done') patch.status = 'done';
 				else if (op === 'undone') patch.status = 'todo';
 				else if (op === 'toggle') {
@@ -988,6 +1266,20 @@ export function applyPlanBatchLocal({ ops = [], actor = 'cli' } = {}) {
 				}
 				const updated = updateNodeInStoreLocal(store, targetId, patch);
 				results.push({ index: i, op, id: updated.id, rev: updated.rev, status: updated.status });
+			}
+			else if (op === 'dep.add' || op === 'dep_add') {
+				const targetId = resolveRef(step.id || step.ref);
+				const rawDeps = Array.isArray(step.deps) ? step.deps : (Array.isArray(step.after) ? step.after : (step.dep ? [step.dep] : []));
+				const depIds = rawDeps.map(d => resolveRef(d)).filter(Boolean);
+				const updated = updateNodeInStoreLocal(store, targetId, { addDependsOn: depIds, ifRev: step.ifRev, actor });
+				results.push({ index: i, op: 'dep.add', id: updated.id, rev: updated.rev, dependsOn: updated.dependsOn });
+			}
+			else if (op === 'dep.remove' || op === 'dep_remove') {
+				const targetId = resolveRef(step.id || step.ref);
+				const rawDeps = Array.isArray(step.deps) ? step.deps : (Array.isArray(step.after) ? step.after : (step.dep ? [step.dep] : []));
+				const depIds = rawDeps.map(d => resolveRef(d)).filter(Boolean);
+				const updated = updateNodeInStoreLocal(store, targetId, { removeDependsOn: depIds, ifRev: step.ifRev, actor });
+				results.push({ index: i, op: 'dep.remove', id: updated.id, rev: updated.rev, dependsOn: updated.dependsOn });
 			}
 			else if (op === 'doc.add' || op === 'doc_add') {
 				const targetId = resolveRef(step.id || step.ref);
@@ -1278,6 +1570,11 @@ function archivePlansLocalUnlocked({ mode = 'expired', days = null, ref = null, 
 		}
 	}
 	store.nodes = store.nodes.filter(n => !targetIdSet.has(n.id));
+	for (const n of store.nodes) {
+		if (Array.isArray(n.dependsOn) && n.dependsOn.length) {
+			n.dependsOn = n.dependsOn.filter(d => !targetIdSet.has(d));
+		}
+	}
 	savePlanFile(store);
 	return { ok: true, count: targets.length, archivedIds: targets.map(t => t.id), dates, files, byDate };
 }
@@ -1352,6 +1649,9 @@ function restoreArchiveLocalUnlocked(dateStr, nodeId = null, actor = 'cli') {
 			collapsed: false,
 			schedule: normalizeSchedule(raw.schedule),
 			docs: normalizeDocs(raw.docs),
+			dependsOn: normalizeDependsOnLocal(raw.dependsOn, raw.id).filter(d => existingIds.has(d)),
+			parallelGroup: String(raw.parallelGroup || '').trim(),
+			worktree: String(raw.worktree || '').trim(),
 			order: store.nodes.length,
 			createdAt: raw.createdAt || new Date().toISOString(),
 			updatedAt: new Date().toISOString(),

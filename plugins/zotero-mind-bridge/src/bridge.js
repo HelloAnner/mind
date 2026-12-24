@@ -2271,6 +2271,10 @@
 			let query = String(req.searchParams.get('query') || '').trim().toLowerCase();
 			let parentRef = String(req.searchParams.get('parent') || '').trim();
 			let docKey = String(req.searchParams.get('doc') || '').trim();
+			let worktree = String(req.searchParams.get('worktree') || '').trim().toLowerCase();
+			let parallelGroup = String(req.searchParams.get('parallelGroup') || '').trim().toLowerCase();
+			let readyOnly = req.searchParams.get('ready') === 'true' || req.searchParams.get('ready') === '1';
+			let blockedOnly = req.searchParams.get('blocked') === 'true' || req.searchParams.get('blocked') === '1';
 
 			const resolveRef = (ref) => {
 				let q = String(ref || '').trim();
@@ -2298,17 +2302,24 @@
 			let nodes = store.nodes.map(n => ({
 				...n,
 				time: mp.evaluateNodeTime(n, nowMs),
+				execution: mp.evaluateNodeExecution(n, store),
 				subtreeProgress: mp.getSubtreeProgress(n.id),
 			})).filter((n) => {
 				if (parentRef && (n.parentId || null) !== parentIdFilter) return false;
 				if (status && n.time.effectiveState !== status && n.status !== status) return false;
 				if (kind && (n.kind || 'plan') !== mp.normalizeKind(kind)) return false;
 				if (docKey && !(n.docs || []).some(d => d.key === docKey)) return false;
+				if (worktree && (n.worktree || '').toLowerCase() !== worktree) return false;
+				if (parallelGroup && (n.parallelGroup || '').toLowerCase() !== parallelGroup) return false;
+				if (readyOnly && !n.execution.isReady) return false;
+				if (blockedOnly && !n.execution.isBlocked) return false;
 				if (query) {
 					let hit = (n.title || '').toLowerCase().includes(query)
 						|| (n.note || '').toLowerCase().includes(query)
 						|| (n.deliverable || '').toLowerCase().includes(query)
 						|| (n.criteria || '').toLowerCase().includes(query)
+						|| (n.worktree || '').toLowerCase().includes(query)
+						|| (n.parallelGroup || '').toLowerCase().includes(query)
 						|| (n.docs || []).some(d => (d.title || '').toLowerCase().includes(query));
 					if (!hit) return false;
 				}
@@ -2322,6 +2333,34 @@
 				updatedAt: store.updatedAt,
 				summary: mp.getSummary(nowMs),
 				nodes,
+			};
+		},
+
+		'GET /mind/plan/ready': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let store = await mp.getState();
+			let parentRef = String(req.searchParams.get('parent') || '').trim();
+			let worktree = String(req.searchParams.get('worktree') || '').trim();
+			let parallelGroup = String(req.searchParams.get('parallelGroup') || '').trim();
+			let includeContainers = req.searchParams.get('includeContainers') === 'true' || req.searchParams.get('includeContainers') === '1';
+			let parentId = null;
+			if (parentRef) {
+				let ql = parentRef.toLowerCase();
+				let p = store.nodes.find(n => n.id === parentRef)
+					|| (() => { let m = store.nodes.filter(n => n.id.toLowerCase().startsWith(ql)); return m.length === 1 ? m[0] : null; })()
+					|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase() === ql); return m.length === 1 ? m[0] : null; })()
+					|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql)); if (m.length > 1) throw new Error(`Ambiguous plan reference "${parentRef}"`); return m[0] || null; })();
+				if (!p) throw new Error(`Parent plan node not found: "${parentRef}"`);
+				parentId = p.id;
+			}
+			let plan = mp.getExecutionPlan({ parentId, worktree, parallelGroup, includeContainers });
+			return {
+				ok: true,
+				planPath: mp.getPlanPath(),
+				storeRev: store.rev || 1,
+				updatedAt: store.updatedAt,
+				...plan,
 			};
 		},
 
@@ -2366,14 +2405,15 @@
 			let children = mp.getChildren(node.id).map(c => ({
 				...c,
 				time: mp.evaluateNodeTime(c, nowMs),
+				execution: mp.evaluateNodeExecution(c, store),
 				subtreeProgress: mp.getSubtreeProgress(c.id),
 			}));
 			return {
 				ok: true,
 				planPath: mp.getPlanPath(),
 				storeRev: store.rev || 1,
-				node: { ...node, time: mp.evaluateNodeTime(node, nowMs), subtreeProgress: mp.getSubtreeProgress(node.id) },
-				parent: parent ? { ...parent, time: mp.evaluateNodeTime(parent, nowMs) } : null,
+				node: { ...node, time: mp.evaluateNodeTime(node, nowMs), execution: mp.evaluateNodeExecution(node, store), subtreeProgress: mp.getSubtreeProgress(node.id) },
+				parent: parent ? { ...parent, time: mp.evaluateNodeTime(parent, nowMs), execution: mp.evaluateNodeExecution(parent, store) } : null,
 				children,
 			};
 		},
@@ -2386,16 +2426,24 @@
 			let title = String(body.title || '').trim();
 			if (!title) throw new Error('title is required.');
 
-			let parentId = null;
-			if (body.parent) {
-				let ref = String(body.parent).trim();
-				let ql = ref.toLowerCase();
-				let p = store.nodes.find(n => n.id === ref)
+			const resolveAnyRef = (ref) => {
+				let r = String(ref || '').trim();
+				let ql = r.toLowerCase();
+				let found = store.nodes.find(n => n.id === r)
 					|| (() => { let m = store.nodes.filter(n => n.id.toLowerCase().startsWith(ql)); return m.length === 1 ? m[0] : null; })()
 					|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase() === ql); return m.length === 1 ? m[0] : null; })()
-					|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql)); if (m.length > 1) throw new Error(`Ambiguous parent "${ref}"`); return m[0] || null; })();
-				if (!p) throw new Error(`Parent plan node not found: "${ref}"`);
-				parentId = p.id;
+					|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql)); if (m.length > 1) throw new Error(`Ambiguous plan reference "${r}"`); return m[0] || null; })();
+				if (!found) throw new Error(`Plan node not found: "${r}"`);
+				return found;
+			};
+
+			let parentId = null;
+			if (body.parent) {
+				parentId = resolveAnyRef(body.parent).id;
+			}
+			let dependsOn = [];
+			if (Array.isArray(body.dependsOn) && body.dependsOn.length) {
+				dependsOn = body.dependsOn.map(d => resolveAnyRef(d).id);
 			}
 
 			let docs = await resolveZoteroDocs(body.docs || []);
@@ -2411,6 +2459,9 @@
 				status: body.status || 'todo',
 				schedule: body.schedule || null,
 				docs,
+				dependsOn,
+				parallelGroup: body.parallelGroup || '',
+				worktree: body.worktree || '',
 				x: body.x !== undefined ? body.x : null,
 				y: body.y !== undefined ? body.y : null,
 				measuredSizes,
@@ -2422,7 +2473,7 @@
 			return {
 				ok: true,
 				storeRev: store.rev || 1,
-				node: { ...node, time: mp.evaluateNodeTime(node, nowMs), subtreeProgress: mp.getSubtreeProgress(node.id) },
+				node: { ...node, time: mp.evaluateNodeTime(node, nowMs), execution: mp.evaluateNodeExecution(node, store), subtreeProgress: mp.getSubtreeProgress(node.id) },
 			};
 		},
 
@@ -2440,6 +2491,17 @@
 				|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql)); if (m.length > 1) throw new Error(`Ambiguous plan reference "${ref}"`); return m[0] || null; })();
 			if (!target) throw new Error(`Plan node not found: "${ref}"`);
 
+			const resolveAnyRef = (r) => {
+				let s = String(r || '').trim();
+				let q = s.toLowerCase();
+				let found = store.nodes.find(n => n.id === s)
+					|| (() => { let m = store.nodes.filter(n => n.id.toLowerCase().startsWith(q)); return m.length === 1 ? m[0] : null; })()
+					|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase() === q); return m.length === 1 ? m[0] : null; })()
+					|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase().includes(q)); if (m.length > 1) throw new Error(`Ambiguous plan reference "${s}"`); return m[0] || null; })();
+				if (!found) throw new Error(`Plan node not found: "${s}"`);
+				return found;
+			};
+
 			let patch = {};
 			if (body.title !== undefined) patch.title = body.title;
 			if (body.kind !== undefined) patch.kind = body.kind;
@@ -2456,6 +2518,20 @@
 			if (Array.isArray(body.removeDocs) && body.removeDocs.length) {
 				patch.removeDocs = body.removeDocs;
 			}
+			if (body.parallelGroup !== undefined) patch.parallelGroup = body.parallelGroup;
+			if (body.worktree !== undefined) patch.worktree = body.worktree;
+			if (Array.isArray(body.dependsOn)) {
+				patch.dependsOn = body.dependsOn.map(d => resolveAnyRef(d).id);
+			}
+			if (Array.isArray(body.addDependsOn) && body.addDependsOn.length) {
+				patch.addDependsOn = body.addDependsOn.map(d => resolveAnyRef(d).id);
+			}
+			if (Array.isArray(body.removeDependsOn) && body.removeDependsOn.length) {
+				patch.removeDependsOn = body.removeDependsOn.map((d) => {
+					try { return resolveAnyRef(d).id; }
+					catch (_) { return String(d || '').trim(); }
+				});
+			}
 			if (body.collapsed !== undefined) patch.collapsed = body.collapsed;
 			if (body.x !== undefined) patch.x = body.x;
 			if (body.y !== undefined) patch.y = body.y;
@@ -2469,7 +2545,78 @@
 			return {
 				ok: true,
 				storeRev: store.rev || 1,
-				node: { ...updated, time: mp.evaluateNodeTime(updated, nowMs), subtreeProgress: mp.getSubtreeProgress(updated.id) },
+				node: { ...updated, time: mp.evaluateNodeTime(updated, nowMs), execution: mp.evaluateNodeExecution(updated, store), subtreeProgress: mp.getSubtreeProgress(updated.id) },
+			};
+		},
+
+		'POST /mind/plan/dep/add': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let store = await mp.getState();
+			let body = req.data || {};
+			let resolve = (r) => {
+				let s = String(r || '').trim();
+				if (!s) throw new Error('Plan node ID or title is required.');
+				let q = s.toLowerCase();
+				let found = store.nodes.find(n => n.id === s)
+					|| (() => { let m = store.nodes.filter(n => n.id.toLowerCase().startsWith(q)); return m.length === 1 ? m[0] : null; })()
+					|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase() === q); return m.length === 1 ? m[0] : null; })()
+					|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase().includes(q)); if (m.length > 1) throw new Error(`Ambiguous plan reference "${s}"`); return m[0] || null; })();
+				if (!found) throw new Error(`Plan node not found: "${s}"`);
+				return found;
+			};
+			let target = resolve(body.id || body.ref);
+			let rawDeps = Array.isArray(body.deps) ? body.deps : (Array.isArray(body.after) ? body.after : (body.dep ? [body.dep] : []));
+			if (!rawDeps.length) throw new Error('At least one prerequisite node is required.');
+			let depIds = rawDeps.map(d => resolve(d).id);
+			let updated = await mp.updateNode(target.id, { addDependsOn: depIds }, {
+				origin: 'api',
+				actor: String(body.actor || 'cli'),
+				ifRev: body.ifRev,
+			});
+			let nowMs = Date.now();
+			return {
+				ok: true,
+				storeRev: store.rev || 1,
+				addedDeps: depIds,
+				node: { ...updated, time: mp.evaluateNodeTime(updated, nowMs), execution: mp.evaluateNodeExecution(updated, store), subtreeProgress: mp.getSubtreeProgress(updated.id) },
+			};
+		},
+
+		'POST /mind/plan/dep/remove': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let store = await mp.getState();
+			let body = req.data || {};
+			let resolve = (r) => {
+				let s = String(r || '').trim();
+				if (!s) throw new Error('Plan node ID or title is required.');
+				let q = s.toLowerCase();
+				let found = store.nodes.find(n => n.id === s)
+					|| (() => { let m = store.nodes.filter(n => n.id.toLowerCase().startsWith(q)); return m.length === 1 ? m[0] : null; })()
+					|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase() === q); return m.length === 1 ? m[0] : null; })()
+					|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase().includes(q)); if (m.length > 1) throw new Error(`Ambiguous plan reference "${s}"`); return m[0] || null; })();
+				if (!found) throw new Error(`Plan node not found: "${s}"`);
+				return found;
+			};
+			let target = resolve(body.id || body.ref);
+			let rawDeps = Array.isArray(body.deps) ? body.deps : (Array.isArray(body.after) ? body.after : (body.dep ? [body.dep] : []));
+			if (!rawDeps.length) throw new Error('At least one prerequisite node to remove is required.');
+			let depIds = rawDeps.map((d) => {
+				try { return resolve(d).id; }
+				catch (_) { return String(d || '').trim(); }
+			});
+			let updated = await mp.updateNode(target.id, { removeDependsOn: depIds }, {
+				origin: 'api',
+				actor: String(body.actor || 'cli'),
+				ifRev: body.ifRev,
+			});
+			let nowMs = Date.now();
+			return {
+				ok: true,
+				storeRev: store.rev || 1,
+				removedDeps: depIds,
+				node: { ...updated, time: mp.evaluateNodeTime(updated, nowMs), execution: mp.evaluateNodeExecution(updated, store), subtreeProgress: mp.getSubtreeProgress(updated.id) },
 			};
 		},
 
@@ -2495,7 +2642,7 @@
 			return {
 				ok: true,
 				storeRev: store.rev || 1,
-				node: { ...updated, time: mp.evaluateNodeTime(updated, nowMs), subtreeProgress: mp.getSubtreeProgress(updated.id) },
+				node: { ...updated, time: mp.evaluateNodeTime(updated, nowMs), execution: mp.evaluateNodeExecution(updated, store), subtreeProgress: mp.getSubtreeProgress(updated.id) },
 			};
 		},
 
@@ -2528,7 +2675,7 @@
 			return {
 				ok: true,
 				storeRev: store.rev || 1,
-				node: { ...moved, time: mp.evaluateNodeTime(moved, nowMs), subtreeProgress: mp.getSubtreeProgress(moved.id) },
+				node: { ...moved, time: mp.evaluateNodeTime(moved, nowMs), execution: mp.evaluateNodeExecution(moved, store), subtreeProgress: mp.getSubtreeProgress(moved.id) },
 			};
 		},
 
@@ -2580,7 +2727,7 @@
 				ok: true,
 				storeRev: store.rev || 1,
 				added,
-				node: { ...updated, time: mp.evaluateNodeTime(updated, nowMs), subtreeProgress: mp.getSubtreeProgress(updated.id) },
+				node: { ...updated, time: mp.evaluateNodeTime(updated, nowMs), execution: mp.evaluateNodeExecution(updated, store), subtreeProgress: mp.getSubtreeProgress(updated.id) },
 			};
 		},
 
@@ -2608,7 +2755,7 @@
 				ok: true,
 				storeRev: store.rev || 1,
 				removedKey: key,
-				node: { ...updated, time: mp.evaluateNodeTime(updated, nowMs), subtreeProgress: mp.getSubtreeProgress(updated.id) },
+				node: { ...updated, time: mp.evaluateNodeTime(updated, nowMs), execution: mp.evaluateNodeExecution(updated, store), subtreeProgress: mp.getSubtreeProgress(updated.id) },
 			};
 		},
 
