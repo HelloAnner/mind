@@ -13,6 +13,7 @@ const LAYOUT_H_GAP = 88;
 const LAYOUT_V_GAP = 28;
 const LAYOUT_BRANCH_GAP = 44;
 const LAYOUT_TREE_GAP = 80;
+const LAYOUT_TREE_H_GAP = 180;
 
 export function normalizeKind(raw) {
 	const k = String(raw || 'plan').trim().toLowerCase();
@@ -611,9 +612,9 @@ function computeNextPosLocal(store, parentId) {
 	}
 	const roots = getChildren(store, null);
 	if (!roots.length) return { x: -240, y: -60 };
-	const maxY = Math.max(...store.nodes.map(n => n.y + DEFAULT_NODE_H));
-	const minRootX = Math.min(...roots.map(r => r.x));
-	return avoidCollisionsLocal(store, minRootX, maxY + LAYOUT_TREE_GAP);
+	const maxRight = Math.max(...store.nodes.map(n => n.x + estimateNodeSizeLocal(n).w));
+	const baseY = roots.length ? Math.round(roots[0].y) : -40;
+	return avoidCollisionsLocal(store, Math.round(maxRight + LAYOUT_TREE_H_GAP), baseY);
 }
 
 function createNodeInStoreLocal(store, { title, kind = 'plan', parent = null, note = '', deliverable = '', criteria = '', status = 'todo', schedule = null, docs = [], x = null, y = null, actor = 'cli' }) {
@@ -867,6 +868,20 @@ function autoLayoutStoreLocal(store) {
 		subtreeH.set(node.id, h);
 		return h;
 	};
+	const subtreeW = new Map();
+	const measureW = (node) => {
+		const sz = sizeMap.get(node.id);
+		const kids = node.collapsed ? [] : (childrenMap.get(node.id) || []);
+		if (!kids.length) { subtreeW.set(node.id, sz.w); return sz.w; }
+		let maxKW = 0;
+		for (const kid of kids) {
+			const kw = measureW(kid);
+			if (kw > maxKW) maxKW = kw;
+		}
+		const w = sz.w + LAYOUT_H_GAP + maxKW;
+		subtreeW.set(node.id, w);
+		return w;
+	};
 	const place = (node, x, topY) => {
 		const sz = sizeMap.get(node.id);
 		const totalH = subtreeH.get(node.id) || sz.h;
@@ -897,13 +912,18 @@ function autoLayoutStoreLocal(store) {
 		node.y = Math.max(Math.round(topY), Math.min(Math.round(topY + totalH - sz.h), idealY));
 	};
 	const roots = childrenMap.get(null) || [];
-	let allH = 0;
-	for (let i = 0; i < roots.length; i++) allH += (i > 0 ? LAYOUT_TREE_GAP : 0) + measure(roots[i]);
-	let curY = -allH / 2;
+	let allW = 0;
+	for (let i = 0; i < roots.length; i++) {
+		if (i > 0) allW += LAYOUT_TREE_H_GAP;
+		measure(roots[i]);
+		allW += measureW(roots[i]);
+	}
+	let curX = Math.round(-allW / 2);
 	for (const r of roots) {
 		const rh = subtreeH.get(r.id) || DEFAULT_NODE_H;
-		place(r, -280, curY);
-		curY += rh + LAYOUT_TREE_GAP;
+		const rw = subtreeW.get(r.id) || DEFAULT_NODE_W;
+		place(r, curX, Math.round(-rh / 2));
+		curX += rw + LAYOUT_TREE_H_GAP;
 	}
 	store.rev = (Number(store.rev) || 1) + 1;
 }

@@ -23,6 +23,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 	const LAYOUT_V_GAP = 28;
 	const LAYOUT_BRANCH_GAP = 44;
 	const LAYOUT_TREE_GAP = 80;
+	const LAYOUT_TREE_H_GAP = 180;
 
 	function normalizeKind(raw) {
 		let k = String(raw || 'plan').trim().toLowerCase();
@@ -806,13 +807,13 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		if (!roots.length) {
 			return { x: -240, y: -60 };
 		}
-		let maxBottom = -Infinity;
+		let maxRight = -Infinity;
 		for (let n of _store.nodes) {
 			let nb = getMeasuredBox(n, measuredSizes);
-			if (n.y + nb.h > maxBottom) maxBottom = n.y + nb.h;
+			if (n.x + nb.w > maxRight) maxRight = n.x + nb.w;
 		}
-		let minRootX = Math.min(...roots.map(r => r.x));
-		return avoidCollisions(minRootX, maxBottom + LAYOUT_TREE_GAP, 220, 82, measuredSizes);
+		let baseY = roots.length ? Math.round(roots[0].y) : -40;
+		return avoidCollisions(Math.round(maxRight + LAYOUT_TREE_H_GAP), baseY, 220, 82, measuredSizes);
 	}
 
 	// ---- Mutations (Serialized via withWriteLock) ----
@@ -1359,6 +1360,24 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			return h;
 		};
 
+		let subtreeWidth = new Map();
+		const measureWidth = (node) => {
+			let sz = getSize(node);
+			let kids = node.collapsed ? [] : (childrenMap.get(node.id) || []);
+			if (!kids.length) {
+				subtreeWidth.set(node.id, sz.w);
+				return sz.w;
+			}
+			let maxKidW = 0;
+			for (let kid of kids) {
+				let kw = measureWidth(kid);
+				if (kw > maxKidW) maxKidW = kw;
+			}
+			let w = sz.w + LAYOUT_H_GAP + maxKidW;
+			subtreeWidth.set(node.id, w);
+			return w;
+		};
+
 		const placeSubtree = (node, x, topY) => {
 			let sz = getSize(node);
 			let totalH = subtreeHeight.get(node.id) || sz.h;
@@ -1396,18 +1415,21 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			node.y = Math.max(minY, Math.min(maxY, idealY));
 		};
 
+		// Arrange top-level root plan trees horizontally side-by-side (left -> right)
 		let roots = childrenMap.get(null) || [];
-		let totalAllH = 0;
+		let totalAllW = 0;
 		for (let i = 0; i < roots.length; i++) {
-			if (i > 0) totalAllH += LAYOUT_TREE_GAP;
-			totalAllH += measureHeight(roots[i]);
+			if (i > 0) totalAllW += LAYOUT_TREE_H_GAP;
+			measureHeight(roots[i]);
+			totalAllW += measureWidth(roots[i]);
 		}
-		let cursorY = -totalAllH / 2;
+		let cursorX = Math.round(-totalAllW / 2);
 		for (let i = 0; i < roots.length; i++) {
 			let r = roots[i];
 			let rh = subtreeHeight.get(r.id) || DEFAULT_NODE_H;
-			placeSubtree(r, -280, cursorY);
-			cursorY += rh + LAYOUT_TREE_GAP;
+			let rw = subtreeWidth.get(r.id) || DEFAULT_NODE_W;
+			placeSubtree(r, cursorX, Math.round(-rh / 2));
+			cursorX += rw + LAYOUT_TREE_H_GAP;
 		}
 
 		store.rev = (Number(store.rev) || 1) + 1;
