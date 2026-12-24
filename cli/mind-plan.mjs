@@ -1,0 +1,615 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+export const DEFAULT_PLAN_ROOT = process.env.ZMIND_PLAN_DIR
+	|| path.join(os.homedir(), 'Zotero', 'mind-plan');
+
+const VALID_STATUSES = new Set(['todo', 'in_progress', 'done', 'paused']);
+const DEFAULT_NODE_W = 268;
+const DEFAULT_NODE_H = 104;
+const LAYOUT_H_GAP = 86;
+const LAYOUT_V_GAP = 26;
+const LAYOUT_TREE_GAP = 72;
+
+export function getPlanPath() {
+	return path.join(DEFAULT_PLAN_ROOT, 'plans.json');
+}
+
+function makeNodeID() {
+	return `plan_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function pad2(n) {
+	return n < 10 ? `0${n}` : String(n);
+}
+
+export function formatLocalDate(d) {
+	return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+export function formatLocalTime(d) {
+	return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+export function normalizeSchedule(raw) {
+	if (!raw || typeof raw !== 'object') {
+		return { date: '', startTime: '', endTime: '', endDate: '' };
+	}
+	const date = typeof raw.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.date.trim()) ? raw.date.trim() : '';
+	let endDate = typeof raw.endDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.endDate.trim()) ? raw.endDate.trim() : '';
+	const startTime = typeof raw.startTime === 'string' && /^\d{2}:\d{2}$/.test(raw.startTime.trim()) ? raw.startTime.trim() : '';
+	const endTime = typeof raw.endTime === 'string' && /^\d{2}:\d{2}$/.test(raw.endTime.trim()) ? raw.endTime.trim() : '';
+	if (endDate && date && endDate < date) endDate = date;
+	return { date, startTime, endTime, endDate };
+}
+
+export function buildPresetSchedule(preset) {
+	const p = String(preset || '').trim().toLowerCase();
+	const now = new Date();
+	if (p === 'now1h' || p === 'now') {
+		const end = new Date(now.getTime() + 60 * 60 * 1000);
+		const d1 = formatLocalDate(now);
+		const d2 = formatLocalDate(end);
+		return { date: d1, endDate: d2 !== d1 ? d2 : '', startTime: formatLocalTime(now), endTime: formatLocalTime(end) };
+	}
+	if (p === 'today') {
+		return { date: formatLocalDate(now), endDate: '', startTime: '', endTime: '' };
+	}
+	if (p === 'tomorrow') {
+		const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+		return { date: formatLocalDate(d), endDate: '', startTime: '09:00', endTime: '18:00' };
+	}
+	if (p === 'weekend') {
+		const day = now.getDay();
+		const daysToSat = (6 - day + 7) % 7;
+		const sat = new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysToSat);
+		const sun = new Date(sat.getFullYear(), sat.getMonth(), sat.getDate() + 1);
+		return { date: formatLocalDate(sat), endDate: formatLocalDate(sun), startTime: '09:00', endTime: '21:00' };
+	}
+	throw new Error(`Unknown schedule preset "${preset}". Valid: now1h, today, tomorrow, weekend`);
+}
+
+function normalizeDocs(raw) {
+	if (!Array.isArray(raw)) return [];
+	const seen = new Set();
+	const out = [];
+	for (const d of raw) {
+		if (!d || typeof d !== 'object') continue;
+		const key = String(d.key || '').trim();
+		if (!key || seen.has(key)) continue;
+		seen.add(key);
+		out.push({
+			key,
+			title: String(d.title || key),
+			format: String(d.format || 'DOC'),
+			path: String(d.path || ''),
+		});
+	}
+	return out;
+}
+
+export function loadPlanFile() {
+	const filePath = getPlanPath();
+	try {
+		if (fs.existsSync(filePath)) {
+			const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+			const nodes = Array.isArray(parsed.nodes) ? parsed.nodes.filter(n => n && n.id) : [];
+			return {
+				version: 1,
+				updatedAt: parsed.updatedAt || new Date().toISOString(),
+				viewport: parsed.viewport || { x: 0, y: 0, zoom: 1 },
+				nodes,
+			};
+		}
+	}
+	catch (_) {}
+	return {
+		version: 1,
+		updatedAt: new Date().toISOString(),
+		viewport: { x: 0, y: 0, zoom: 1 },
+		nodes: [],
+	};
+}
+
+export function savePlanFile(store) {
+	fs.mkdirSync(DEFAULT_PLAN_ROOT, { recursive: true });
+	const filePath = getPlanPath();
+	store.updatedAt = new Date().toISOString();
+	const tmpPath = `${filePath}.tmp`;
+	fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), 'utf8');
+	fs.renameSync(tmpPath, filePath);
+	return store;
+}
+
+// ---- Time Evaluation (mirrors mindPlan.js) ----
+
+function parseLocalDateTime(dateStr, timeStr, endOfMinute = false) {
+	if (!dateStr) return null;
+	const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+	if (!dm) return null;
+	const y = parseInt(dm[1], 10);
+	const mo = parseInt(dm[2], 10) - 1;
+	const day = parseInt(dm[3], 10);
+	let hh = 0;
+	let mm = 0;
+	if (timeStr) {
+		const tm = /^(\d{2}):(\d{2})$/.exec(timeStr);
+		if (tm) {
+			hh = parseInt(tm[1], 10);
+			mm = parseInt(tm[2], 10);
+		}
+	}
+	return new Date(y, mo, day, hh, mm, endOfMinute ? 59 : 0, endOfMinute ? 999 : 0).getTime();
+}
+
+function formatDurationCompact(ms) {
+	const absMin = Math.max(1, Math.round(Math.abs(ms) / 60000));
+	if (absMin < 60) return `${absMin}m`;
+	const hours = Math.floor(absMin / 60);
+	const mins = absMin % 60;
+	if (hours < 24) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+	const days = Math.floor(hours / 24);
+	const remH = hours % 24;
+	return remH > 0 ? `${days}天${remH}h` : `${days}天`;
+}
+
+function formatShortDateLabel(dateStr, nowDate) {
+	if (!dateStr) return '';
+	const todayStr = formatLocalDate(nowDate);
+	const tom = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() + 1);
+	const yes = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() - 1);
+	if (dateStr === todayStr) return '今天';
+	if (dateStr === formatLocalDate(tom)) return '明天';
+	if (dateStr === formatLocalDate(yes)) return '昨天';
+	const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+	if (!dm) return dateStr;
+	const y = parseInt(dm[1], 10);
+	const m = parseInt(dm[2], 10);
+	const d = parseInt(dm[3], 10);
+	return y !== nowDate.getFullYear() ? `${y}/${m}/${d}` : `${pad2(m)}-${pad2(d)}`;
+}
+
+export function evaluateNodeTime(node, nowMs = Date.now()) {
+	const sched = node?.schedule || {};
+	const date = sched.date || '';
+	const endDate = sched.endDate && sched.endDate >= date ? sched.endDate : '';
+	const startTime = sched.startTime || '';
+	const endTime = sched.endTime || '';
+	const nowDate = new Date(nowMs);
+	const hasSchedule = !!date;
+	let startMs = null;
+	let endMs = null;
+	let rangeLabel = '';
+
+	if (hasSchedule) {
+		const effEndDate = endDate || date;
+		const startDayLbl = formatShortDateLabel(date, nowDate);
+		const endDayLbl = endDate && endDate !== date ? formatShortDateLabel(endDate, nowDate) : '';
+		if (startTime && endTime) {
+			startMs = parseLocalDateTime(date, startTime, false);
+			endMs = parseLocalDateTime(effEndDate, endTime, true);
+			if (endMs !== null && startMs !== null && endMs < startMs && !endDate) endMs += 24 * 3600 * 1000;
+			rangeLabel = endDayLbl ? `${startDayLbl} ${startTime} → ${endDayLbl} ${endTime}` : `${startDayLbl} ${startTime}–${endTime}`;
+		}
+		else if (endTime) {
+			startMs = parseLocalDateTime(date, '00:00', false);
+			endMs = parseLocalDateTime(effEndDate, endTime, true);
+			rangeLabel = endDayLbl ? `${startDayLbl} → ${endDayLbl} ${endTime} 截止` : `${startDayLbl} ${endTime} 截止`;
+		}
+		else if (startTime) {
+			startMs = parseLocalDateTime(date, startTime, false);
+			endMs = parseLocalDateTime(effEndDate, '23:59', true);
+			rangeLabel = endDayLbl ? `${startDayLbl} ${startTime} → ${endDayLbl}` : `${startDayLbl} ${startTime} 开始`;
+		}
+		else {
+			startMs = parseLocalDateTime(date, '00:00', false);
+			endMs = parseLocalDateTime(effEndDate, '23:59', true);
+			rangeLabel = endDayLbl ? `${startDayLbl} → ${endDayLbl}` : `${startDayLbl} 全天`;
+		}
+	}
+
+	const status = node?.status || 'todo';
+	const isDone = status === 'done';
+	const isPaused = status === 'paused';
+	const isOverdue = !isDone && !isPaused && endMs !== null && nowMs > endMs;
+	const isActiveNow = !isDone && !isPaused && !isOverdue && startMs !== null && endMs !== null && nowMs >= startMs && nowMs <= endMs;
+
+	let effectiveState = status;
+	if (isDone) effectiveState = 'done';
+	else if (isOverdue) effectiveState = 'overdue';
+	else if (isActiveNow) effectiveState = 'active-now';
+	else if (isPaused) effectiveState = 'paused';
+	else if (status === 'in_progress') effectiveState = 'in_progress';
+	else effectiveState = 'todo';
+
+	let progress = null;
+	let badgeText = '';
+	if (isDone) badgeText = '已完成';
+	else if (isOverdue) badgeText = `已逾期 · 超 ${formatDurationCompact(nowMs - endMs)}`;
+	else if (isActiveNow) {
+		progress = Math.max(0, Math.min(1, (nowMs - startMs) / Math.max(1, endMs - startMs)));
+		badgeText = `进行中 · 剩 ${formatDurationCompact(Math.max(0, endMs - nowMs))}`;
+	}
+	else if (hasSchedule && startMs !== null && startMs > nowMs) {
+		const rem = startMs - nowMs;
+		badgeText = rem <= 24 * 3600 * 1000 ? `${formatDurationCompact(rem)}后` : `${Math.ceil(rem / (24 * 3600 * 1000))}天后`;
+	}
+
+	return { effectiveState, isActiveNow, isOverdue, hasSchedule, startMs, endMs, progress, rangeLabel, badgeText };
+}
+
+function getChildren(store, parentId) {
+	return store.nodes
+		.filter(n => (n.parentId || null) === (parentId || null))
+		.sort((a, b) => (a.order - b.order) || (a.y - b.y));
+}
+
+function getDescendantIDs(store, rootId) {
+	const byParent = new Map();
+	for (const n of store.nodes) {
+		const p = n.parentId || null;
+		if (!byParent.has(p)) byParent.set(p, []);
+		byParent.get(p).push(n.id);
+	}
+	const visited = new Set();
+	const stack = [...(byParent.get(rootId) || [])];
+	while (stack.length) {
+		const cur = stack.pop();
+		if (visited.has(cur)) continue;
+		visited.add(cur);
+		const kids = byParent.get(cur);
+		if (kids) stack.push(...kids);
+	}
+	return visited;
+}
+
+export function resolvePlanNodeRef(store, ref) {
+	const q = String(ref || '').trim();
+	if (!q) throw new Error('Plan node ID or title is required.');
+	let exact = store.nodes.find(n => n.id === q);
+	if (exact) return exact;
+	const ql = q.toLowerCase();
+	const byPrefix = store.nodes.filter(n => n.id.toLowerCase().startsWith(ql));
+	if (byPrefix.length === 1) return byPrefix[0];
+	const byExactTitle = store.nodes.filter(n => (n.title || '').toLowerCase() === ql);
+	if (byExactTitle.length === 1) return byExactTitle[0];
+	const bySubTitle = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql));
+	if (bySubTitle.length === 1) return bySubTitle[0];
+	if (bySubTitle.length > 1) {
+		throw new Error(`Ambiguous plan reference "${q}" matched ${bySubTitle.length} nodes: ${bySubTitle.map(n => `[${n.id}] ${n.title}`).join(', ')}`);
+	}
+	throw new Error(`Plan node not found: "${q}"`);
+}
+
+function enrichNode(store, node, nowMs = Date.now()) {
+	const desc = getDescendantIDs(store, node.id);
+	let done = 0;
+	for (const n of store.nodes) {
+		if (desc.has(n.id) && n.status === 'done') done++;
+	}
+	return {
+		...node,
+		time: evaluateNodeTime(node, nowMs),
+		subtreeProgress: { total: desc.size, done },
+	};
+}
+
+export function getPlanSummaryLocal(store = null, nowMs = Date.now()) {
+	const s = store || loadPlanFile();
+	const counts = { total: s.nodes.length, done: 0, activeNow: 0, overdue: 0, inProgress: 0, todo: 0, paused: 0 };
+	for (const n of s.nodes) {
+		const ev = evaluateNodeTime(n, nowMs);
+		if (ev.effectiveState === 'done') counts.done++;
+		else if (ev.effectiveState === 'overdue') counts.overdue++;
+		else if (ev.effectiveState === 'active-now') counts.activeNow++;
+		else if (ev.effectiveState === 'in_progress') counts.inProgress++;
+		else if (ev.effectiveState === 'paused') counts.paused++;
+		else counts.todo++;
+	}
+	return counts;
+}
+
+export function listPlansLocal({ status = '', query = '', parent = '', doc = '' } = {}) {
+	const store = loadPlanFile();
+	const nowMs = Date.now();
+	const summary = getPlanSummaryLocal(store, nowMs);
+	let parentIdFilter = null;
+	if (parent) {
+		parentIdFilter = parent === 'root' ? null : resolvePlanNodeRef(store, parent).id;
+	}
+	const q = String(query || '').trim().toLowerCase();
+	const st = String(status || '').trim().toLowerCase();
+	const docKey = String(doc || '').trim();
+
+	const enriched = store.nodes.map(n => enrichNode(store, n, nowMs)).filter((n) => {
+		if (parent && (n.parentId || null) !== parentIdFilter) return false;
+		if (st && n.time.effectiveState !== st && n.status !== st) return false;
+		if (docKey && !(n.docs || []).some(d => d.key === docKey)) return false;
+		if (q) {
+			const hit = (n.title || '').toLowerCase().includes(q)
+				|| (n.note || '').toLowerCase().includes(q)
+				|| (n.docs || []).some(d => (d.title || '').toLowerCase().includes(q));
+			if (!hit) return false;
+		}
+		return true;
+	});
+	return { ok: true, planPath: getPlanPath(), updatedAt: store.updatedAt, summary, nodes: enriched };
+}
+
+export function getPlanLocal(ref) {
+	const store = loadPlanFile();
+	const nowMs = Date.now();
+	const node = resolvePlanNodeRef(store, ref);
+	const parent = node.parentId ? store.nodes.find(n => n.id === node.parentId) : null;
+	const children = getChildren(store, node.id).map(c => enrichNode(store, c, nowMs));
+	return {
+		ok: true,
+		planPath: getPlanPath(),
+		node: enrichNode(store, node, nowMs),
+		parent: parent ? enrichNode(store, parent, nowMs) : null,
+		children,
+	};
+}
+
+function avoidCollisionsLocal(store, x, y, candW = 220, candH = 82, ignoreIds = null) {
+	let curY = Math.round(y);
+	for (let iter = 0; iter < 30; iter++) {
+		let hitBottom = null;
+		for (const n of store.nodes) {
+			if (ignoreIds && ignoreIds.has(n.id)) continue;
+			const overlapX = x < (n.x + DEFAULT_NODE_W + 24) && (x + candW + 24) > n.x;
+			const overlapY = curY < (n.y + DEFAULT_NODE_H + 22) && (curY + candH + 22) > n.y;
+			if (overlapX && overlapY) {
+				const nextBottom = n.y + DEFAULT_NODE_H + LAYOUT_V_GAP;
+				if (hitBottom === null || nextBottom > hitBottom) hitBottom = nextBottom;
+			}
+		}
+		if (hitBottom === null) break;
+		curY = Math.round(hitBottom);
+	}
+	return { x: Math.round(x), y: curY };
+}
+
+function computeNextPosLocal(store, parentId) {
+	if (parentId) {
+		const parent = store.nodes.find(n => n.id === parentId);
+		if (parent) {
+			const siblings = getChildren(store, parentId);
+			const x = Math.round(parent.x + DEFAULT_NODE_W + LAYOUT_H_GAP);
+			let y = parent.y;
+			if (siblings.length) {
+				let maxBottom = -Infinity;
+				for (const s of siblings) {
+					const subIds = [s.id, ...getDescendantIDs(store, s.id)];
+					for (const sid of subIds) {
+						const sn = store.nodes.find(item => item.id === sid);
+						if (sn && sn.y + DEFAULT_NODE_H > maxBottom) maxBottom = sn.y + DEFAULT_NODE_H;
+					}
+				}
+				y = Math.round(maxBottom + LAYOUT_V_GAP);
+			}
+			return avoidCollisionsLocal(store, x, y);
+		}
+	}
+	const roots = getChildren(store, null);
+	if (!roots.length) return { x: -240, y: -60 };
+	const maxY = Math.max(...store.nodes.map(n => n.y + DEFAULT_NODE_H));
+	const minRootX = Math.min(...roots.map(r => r.x));
+	return avoidCollisionsLocal(store, minRootX, maxY + LAYOUT_TREE_GAP);
+}
+
+export function createPlanLocal({ title, parent = null, note = '', status = 'todo', schedule = null, docs = [], x = null, y = null }) {
+	const store = loadPlanFile();
+	const pId = parent ? resolvePlanNodeRef(store, parent).id : null;
+	if (pId) {
+		const pNode = store.nodes.find(n => n.id === pId);
+		if (pNode && pNode.collapsed) pNode.collapsed = false;
+	}
+	const siblings = getChildren(store, pId);
+	const nextOrder = siblings.length ? Math.max(...siblings.map(s => s.order || 0)) + 1 : 0;
+	const hasExplicit = x !== null && x !== undefined && y !== null && y !== undefined
+		&& Number.isFinite(Number(x)) && Number.isFinite(Number(y));
+	const pos = hasExplicit ? { x: Math.round(Number(x)), y: Math.round(Number(y)) } : computeNextPosLocal(store, pId);
+	const nowIso = new Date().toISOString();
+	const cleanStatus = VALID_STATUSES.has(status) ? status : 'todo';
+	const node = {
+		id: makeNodeID(),
+		parentId: pId,
+		title: String(title || '').trim() || '未命名计划',
+		note: String(note || ''),
+		status: cleanStatus,
+		prevStatus: cleanStatus === 'done' ? 'todo' : cleanStatus,
+		x: pos.x,
+		y: pos.y,
+		collapsed: false,
+		schedule: normalizeSchedule(schedule),
+		docs: normalizeDocs(docs),
+		order: nextOrder,
+		createdAt: nowIso,
+		updatedAt: nowIso,
+		completedAt: cleanStatus === 'done' ? nowIso : null,
+	};
+	store.nodes.push(node);
+	savePlanFile(store);
+	return { ok: true, node: enrichNode(store, node) };
+}
+
+export function updatePlanLocal(ref, patch = {}) {
+	const store = loadPlanFile();
+	const node = resolvePlanNodeRef(store, ref);
+	if (patch.title !== undefined) node.title = String(patch.title).trim() || '未命名计划';
+	if (patch.note !== undefined) node.note = String(patch.note);
+	if (patch.status !== undefined) {
+		if (!VALID_STATUSES.has(patch.status)) {
+			throw new Error(`Invalid status "${patch.status}". Valid: todo, in_progress, done, paused`);
+		}
+		if (patch.status === 'done' && node.status !== 'done') {
+			node.prevStatus = node.status;
+			node.completedAt = new Date().toISOString();
+		}
+		else if (patch.status !== 'done') {
+			node.prevStatus = patch.status;
+			node.completedAt = null;
+		}
+		node.status = patch.status;
+	}
+	if (patch.schedule !== undefined) node.schedule = normalizeSchedule(patch.schedule);
+	if (patch.collapsed !== undefined) node.collapsed = Boolean(patch.collapsed);
+	if (patch.x !== undefined && patch.x !== null && Number.isFinite(Number(patch.x))) node.x = Math.round(Number(patch.x));
+	if (patch.y !== undefined && patch.y !== null && Number.isFinite(Number(patch.y))) node.y = Math.round(Number(patch.y));
+	node.updatedAt = new Date().toISOString();
+	savePlanFile(store);
+	return { ok: true, node: enrichNode(store, node) };
+}
+
+export function togglePlanDoneLocal(ref) {
+	const store = loadPlanFile();
+	const node = resolvePlanNodeRef(store, ref);
+	const nextStatus = node.status === 'done'
+		? (VALID_STATUSES.has(node.prevStatus) && node.prevStatus !== 'done' ? node.prevStatus : 'todo')
+		: 'done';
+	return updatePlanLocal(node.id, { status: nextStatus });
+}
+
+export function movePlanLocal(ref, { parent = null, root = false, autoPosition = true } = {}) {
+	const store = loadPlanFile();
+	const node = resolvePlanNodeRef(store, ref);
+	const nextParentId = root ? null : (parent ? resolvePlanNodeRef(store, parent).id : null);
+	if (nextParentId === node.id) throw new Error('Cannot set a plan node as its own parent.');
+	const desc = getDescendantIDs(store, node.id);
+	if (nextParentId && desc.has(nextParentId)) throw new Error('Cannot move a plan node under its own descendant.');
+
+	const existingSiblings = getChildren(store, nextParentId).filter(s => s.id !== node.id);
+	node.parentId = nextParentId;
+	node.order = existingSiblings.length ? Math.max(...existingSiblings.map(s => s.order || 0)) + 1 : 0;
+	if (nextParentId) {
+		const p = store.nodes.find(n => n.id === nextParentId);
+		if (p && p.collapsed) p.collapsed = false;
+	}
+	if (autoPosition && nextParentId) {
+		const pos = computeNextPosLocal(store, nextParentId);
+		const dx = pos.x - node.x;
+		const dy = pos.y - node.y;
+		node.x = pos.x;
+		node.y = pos.y;
+		for (const n of store.nodes) {
+			if (desc.has(n.id)) {
+				n.x += dx;
+				n.y += dy;
+			}
+		}
+	}
+	node.updatedAt = new Date().toISOString();
+	savePlanFile(store);
+	return { ok: true, node: enrichNode(store, node) };
+}
+
+export function deletePlanLocal(ref, { keepChildren = false } = {}) {
+	const store = loadPlanFile();
+	const node = resolvePlanNodeRef(store, ref);
+	const removeIDs = new Set([node.id]);
+	if (!keepChildren) {
+		for (const cid of getDescendantIDs(store, node.id)) removeIDs.add(cid);
+	}
+	else {
+		for (const n of store.nodes) {
+			if (n.parentId === node.id) n.parentId = node.parentId || null;
+		}
+	}
+	store.nodes = store.nodes.filter(n => !removeIDs.has(n.id));
+	savePlanFile(store);
+	return { ok: true, deletedIds: [...removeIDs], count: removeIDs.size };
+}
+
+export function attachPlanDocsLocal(ref, docs = []) {
+	const store = loadPlanFile();
+	const node = resolvePlanNodeRef(store, ref);
+	if (!Array.isArray(node.docs)) node.docs = [];
+	const added = [];
+	for (const d of docs) {
+		const key = String(d?.key || d || '').trim();
+		if (!key) continue;
+		if (!node.docs.some(x => x.key === key)) {
+			const rec = {
+				key,
+				title: String(d?.title || key),
+				format: String(d?.format || 'DOC'),
+				path: String(d?.path || ''),
+			};
+			node.docs.push(rec);
+			added.push(rec);
+		}
+	}
+	node.updatedAt = new Date().toISOString();
+	savePlanFile(store);
+	return { ok: true, added, node: enrichNode(store, node) };
+}
+
+export function detachPlanDocLocal(ref, docKey) {
+	const store = loadPlanFile();
+	const node = resolvePlanNodeRef(store, ref);
+	const prev = (node.docs || []).length;
+	node.docs = (node.docs || []).filter(d => d.key !== docKey);
+	node.updatedAt = new Date().toISOString();
+	savePlanFile(store);
+	return { ok: true, removed: prev !== node.docs.length, node: enrichNode(store, node) };
+}
+
+export function autoLayoutLocal() {
+	const store = loadPlanFile();
+	if (!store.nodes.length) return { ok: true, count: 0 };
+	const childrenMap = new Map();
+	for (const n of store.nodes) {
+		const p = n.parentId || null;
+		if (!childrenMap.has(p)) childrenMap.set(p, []);
+		childrenMap.get(p).push(n);
+	}
+	for (const list of childrenMap.values()) list.sort((a, b) => (a.order - b.order) || (a.y - b.y));
+	const subtreeH = new Map();
+	const measure = (node) => {
+		const kids = node.collapsed ? [] : (childrenMap.get(node.id) || []);
+		if (!kids.length) { subtreeH.set(node.id, DEFAULT_NODE_H); return DEFAULT_NODE_H; }
+		let sum = 0;
+		for (let i = 0; i < kids.length; i++) sum += (i > 0 ? LAYOUT_V_GAP : 0) + measure(kids[i]);
+		const h = Math.max(DEFAULT_NODE_H, sum);
+		subtreeH.set(node.id, h);
+		return h;
+	};
+	const place = (node, x, topY) => {
+		const totalH = subtreeH.get(node.id) || DEFAULT_NODE_H;
+		const kids = node.collapsed ? [] : (childrenMap.get(node.id) || []);
+		if (!kids.length) {
+			node.x = Math.round(x);
+			node.y = Math.round(topY + (totalH - DEFAULT_NODE_H) / 2);
+			return;
+		}
+		let kidsH = 0;
+		for (let i = 0; i < kids.length; i++) kidsH += (i > 0 ? LAYOUT_V_GAP : 0) + (subtreeH.get(kids[i]) || DEFAULT_NODE_H);
+		let curY = topY + (totalH - kidsH) / 2;
+		const childX = x + DEFAULT_NODE_W + LAYOUT_H_GAP;
+		let firstMid = null;
+		let lastMid = null;
+		for (const kid of kids) {
+			const kh = subtreeH.get(kid.id) || DEFAULT_NODE_H;
+			place(kid, childX, curY);
+			const mid = kid.y + DEFAULT_NODE_H / 2;
+			if (firstMid === null) firstMid = mid;
+			lastMid = mid;
+			curY += kh + LAYOUT_V_GAP;
+		}
+		node.x = Math.round(x);
+		node.y = Math.round(((firstMid + lastMid) / 2) - DEFAULT_NODE_H / 2);
+	};
+	const roots = childrenMap.get(null) || [];
+	let allH = 0;
+	for (let i = 0; i < roots.length; i++) allH += (i > 0 ? LAYOUT_TREE_GAP : 0) + measure(roots[i]);
+	let curY = -allH / 2;
+	for (const r of roots) {
+		const rh = subtreeH.get(r.id) || DEFAULT_NODE_H;
+		place(r, -280, curY);
+		curY += rh + LAYOUT_TREE_GAP;
+	}
+	savePlanFile(store);
+	return { ok: true, count: store.nodes.length };
+}

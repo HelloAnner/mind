@@ -17,6 +17,19 @@ import {
 	loadGraphFile,
 	updateGraphRelationLocal,
 } from './mind-graph.mjs';
+import {
+	attachPlanDocsLocal,
+	autoLayoutLocal,
+	buildPresetSchedule,
+	createPlanLocal,
+	deletePlanLocal,
+	detachPlanDocLocal,
+	getPlanLocal,
+	listPlansLocal,
+	movePlanLocal,
+	togglePlanDoneLocal,
+	updatePlanLocal,
+} from './mind-plan.mjs';
 
 const DEFAULT_PORT = parseInt(process.env.ZMIND_PORT || '23119', 10);
 const TOKEN_PATH = process.env.ZMIND_TOKEN_FILE || path.join(os.homedir(), '.config', 'zmind', 'token');
@@ -123,6 +136,34 @@ Commands:
   graph categories       List relation categories
   graph stats            Show knowledge graph summary & path (~/Zotero/mind-graph/graph.json)
 
+  plan list              List all plans as tree [--flat] [--status todo|in_progress|active-now|overdue|done|paused]
+                                                [--query q] [--parent <id|title|root>] [--doc <itemKey>]
+  plan get <ref>         Show plan details, parent, children, time & linked docs (by ID or title)
+  plan stats             Show plan summary, active time-range & overdue items (~/Zotero/mind-plan/plans.json)
+  plan create <title>    Create root or child plan [--parent <ref>] [--status S] [--note "..."]
+                                                   [--date YYYY-MM-DD] [--end-date YYYY-MM-DD]
+                                                   [--start HH:mm] [--end HH:mm] [--preset now1h|today|tomorrow|weekend]
+                                                   [--doc k1,k2] [--x N] [--y N]
+  plan update <ref>      Update plan [--title "..."] [--note "..."] [--status S]
+                                     [--date YYYY-MM-DD] [--end-date YYYY-MM-DD] [--start HH:mm] [--end HH:mm]
+                                     [--preset now1h|today|tomorrow|weekend] [--clear-time] [--collapsed true|false]
+                                     [--x N] [--y N]
+  plan done <ref>        Mark plan completed
+  plan undone <ref>      Reopen completed plan (alias: reopen)
+  plan toggle <ref>      Toggle plan done/undone
+  plan status <ref> <S>  Set plan status (todo | in_progress | done | paused)
+  plan schedule <ref>    Set/clear schedule [--date YYYY-MM-DD] [--end-date YYYY-MM-DD] [--start HH:mm] [--end HH:mm]
+                                            [--preset now1h|today|tomorrow|weekend] [--clear] (alias: time)
+  plan move <ref>        Reparent plan [--parent <newParentRef> | --root] [--keep-pos] (alias: reparent)
+  plan delete <ref>      Delete plan and subtree [--keep-children] (alias: rm)
+  plan doc add <ref> <k1,k2>
+                         Link Zotero document(s)/note(s) to a plan node (alias: link)
+  plan doc remove <ref> <key>
+                         Unlink a document from a plan node (alias: rm, unlink)
+  plan doc list <ref>    List linked documents on a plan node
+  plan layout            Auto-arrange all plans cleanly on the infinite canvas
+  plan open | close      Open or close the 「我的计划」 board in Zotero UI
+
 PDF Source Provenance & Revision Workflow (for AI):
   All generated PDF native sources (.tex + figures/*.svg) are stored under ~/Zotero/mind-sources/
   with index ~/Zotero/mind-sources/index.json (never overwrites historical PDFs or sources).
@@ -141,10 +182,10 @@ function parseArgs(argv) {
 	const repeatableFlags = new Set(['field', 'cond']);
 	const booleanFlags = new Set([
 		'json', 'help', 'fulltext', 'include-attachments', 'reindex',
-		'permanent', 'standalone', 'html', 'stdin', 'tree',
+		'permanent', 'standalone', 'html', 'stdin', 'tree', 'flat',
 		'parents', 'if-not-exists', 'allow-duplicate', 'root',
 		'delete-items', 'colored', 'include-orphans', 'any',
-		'delete-files',
+		'delete-files', 'clear', 'clear-time', 'keep-children', 'keep-pos',
 	]);
 
 	function setFlag(k, v) {
@@ -1550,6 +1591,359 @@ async function main() {
 			return;
 		}
 		throw new Error(`Unknown graph subcommand: ${action}`);
+	}
+
+	if (cmd === 'plan' || cmd === 'plans') {
+		const action = sub || 'list';
+		const tryBridge = async (method, routePath, opts = {}) => {
+			try {
+				return await apiRequest(method, routePath, { port, ...opts });
+			}
+			catch (err) {
+				const msg = String(err?.message || '');
+				if (/ECONNREFUSED|ECONNRESET|fetch failed|Cannot reach|connect/i.test(msg)) {
+					return null;
+				}
+				throw err;
+			}
+		};
+
+		const statusIcon = (st) => {
+			if (st === 'done') return '✓';
+			if (st === 'active-now') return '●';
+			if (st === 'overdue') return '!';
+			if (st === 'in_progress') return '◐';
+			if (st === 'paused') return '⏸';
+			return '○';
+		};
+
+		const formatPlanLine = (n) => {
+			const st = n.time?.effectiveState || n.status || 'todo';
+			const prog = n.subtreeProgress?.total > 0 ? ` (${n.subtreeProgress.done}/${n.subtreeProgress.total})` : '';
+			const timePart = n.time?.hasSchedule
+				? `  [${n.time.rangeLabel}${n.time.badgeText && (n.time.isActiveNow || n.time.isOverdue) ? ` · ${n.time.badgeText}` : ''}]`
+				: '';
+			const docsPart = n.docs?.length
+				? `  ${n.docs.map(d => `<${d.format || 'DOC'}:${d.key} ${d.title}>`).join(' ')}`
+				: '';
+			return `${statusIcon(st)} ${n.title}${prog}  [${n.id}]${timePart}${docsPart}`;
+		};
+
+		const buildScheduleFromFlags = (base = null) => {
+			if (flags.clear || flags['clear-time']) {
+				return { date: '', endDate: '', startTime: '', endTime: '' };
+			}
+			if (flags.preset && flags.preset !== true) {
+				return buildPresetSchedule(flags.preset);
+			}
+			const hasAny = flags.date !== undefined || flags['end-date'] !== undefined
+				|| flags.start !== undefined || flags.end !== undefined;
+			if (!hasAny) return undefined;
+			const cur = base || { date: '', endDate: '', startTime: '', endTime: '' };
+			const next = {
+				date: flags.date !== undefined && flags.date !== true ? String(flags.date) : cur.date,
+				endDate: flags['end-date'] !== undefined && flags['end-date'] !== true ? String(flags['end-date']) : cur.endDate,
+				startTime: flags.start !== undefined && flags.start !== true ? String(flags.start) : cur.startTime,
+				endTime: flags.end !== undefined && flags.end !== true ? String(flags.end) : cur.endTime,
+			};
+			if (!next.date && (next.startTime || next.endTime)) {
+				const d = new Date();
+				const p = x => (x < 10 ? `0${x}` : String(x));
+				next.date = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+			}
+			return next;
+		};
+
+		if (action === 'open') {
+			const data = await apiRequest('POST', '/mind/plan/open', { port, body: {} });
+			outputResult(data, asJson, () => console.log('Opened 「我的计划」 board in Zotero.'));
+			return;
+		}
+		if (action === 'close') {
+			const data = await apiRequest('POST', '/mind/plan/close', { port, body: {} });
+			outputResult(data, asJson, () => console.log('Closed 「我的计划」 board in Zotero.'));
+			return;
+		}
+
+		if (action === 'stats') {
+			let data = await tryBridge('GET', '/mind/plan/stats');
+			if (!data) {
+				const listed = listPlansLocal();
+				data = {
+					ok: true,
+					planPath: listed.planPath,
+					updatedAt: listed.updatedAt,
+					summary: listed.summary,
+					activeNodes: listed.nodes.filter(n => n.time?.isActiveNow).map(n => ({ id: n.id, title: n.title, rangeLabel: n.time.rangeLabel, badgeText: n.time.badgeText })),
+					overdueNodes: listed.nodes.filter(n => n.time?.isOverdue).map(n => ({ id: n.id, title: n.title, rangeLabel: n.time.rangeLabel, badgeText: n.time.badgeText })),
+				};
+			}
+			outputResult(data, asJson, (d) => {
+				const s = d.summary;
+				console.log(`Plan file: ${d.planPath}`);
+				console.log(`Total: ${s.total} | Done: ${s.done} | Active now: ${s.activeNow} | Overdue: ${s.overdue} | In progress: ${s.inProgress} | Todo: ${s.todo} | Paused: ${s.paused}`);
+				if (d.activeNodes?.length) {
+					console.log('\nActive now:');
+					for (const n of d.activeNodes) console.log(`  ● ${n.title} [${n.id}]  (${n.rangeLabel} · ${n.badgeText})`);
+				}
+				if (d.overdueNodes?.length) {
+					console.log('\nOverdue:');
+					for (const n of d.overdueNodes) console.log(`  ! ${n.title} [${n.id}]  (${n.rangeLabel} · ${n.badgeText})`);
+				}
+			});
+			return;
+		}
+
+		if (action === 'list' || action === 'ls') {
+			const query = {};
+			if (flags.status && flags.status !== true) query.status = String(flags.status);
+			if (flags.query && flags.query !== true) query.query = String(flags.query);
+			if (flags.parent && flags.parent !== true) query.parent = String(flags.parent);
+			if (flags.doc && flags.doc !== true) query.doc = String(flags.doc);
+			let data = await tryBridge('GET', '/mind/plan/list', { query });
+			if (!data) data = listPlansLocal(query);
+
+			outputResult(data, asJson, (d) => {
+				const s = d.summary;
+				console.log(`我的计划 (${s.done}/${s.total} 已完成${s.activeNow ? ` · 当前时段 ${s.activeNow}` : ''}${s.overdue ? ` · 已逾期 ${s.overdue}` : ''})`);
+				if (!d.nodes.length) {
+					console.log('(no plan nodes)');
+					return;
+				}
+				const isFiltered = Boolean(query.status || query.query || query.parent || query.doc || flags.flat);
+				if (isFiltered) {
+					for (const n of d.nodes) console.log(`  ${formatPlanLine(n)}`);
+					return;
+				}
+				const byParent = new Map();
+				const idSet = new Set(d.nodes.map(n => n.id));
+				for (const n of d.nodes) {
+					const p = n.parentId && idSet.has(n.parentId) ? n.parentId : null;
+					if (!byParent.has(p)) byParent.set(p, []);
+					byParent.get(p).push(n);
+				}
+				for (const list of byParent.values()) list.sort((a, b) => (a.order - b.order) || (a.y - b.y));
+				const printBranch = (parentId, prefix = '') => {
+					const kids = byParent.get(parentId) || [];
+					kids.forEach((n, idx) => {
+						const isLast = idx === kids.length - 1;
+						const branch = parentId === null ? '' : (isLast ? '└─ ' : '├─ ');
+						console.log(`${prefix}${branch}${formatPlanLine(n)}`);
+						const nextPrefix = parentId === null ? '  ' : `${prefix}${isLast ? '   ' : '│  '}`;
+						printBranch(n.id, nextPrefix);
+					});
+				};
+				printBranch(null, '');
+			});
+			return;
+		}
+
+		if (action === 'get') {
+			const ref = rest[0];
+			if (!ref) throw new Error('Usage: zmind plan get <planId|title>');
+			let data = await tryBridge('GET', '/mind/plan/get', { query: { ref } });
+			if (!data) data = getPlanLocal(ref);
+			outputResult(data, asJson, (d) => {
+				const n = d.node;
+				console.log(formatPlanLine(n));
+				if (d.parent) console.log(`Parent:   ${d.parent.title} [${d.parent.id}]`);
+				console.log(`Status:   ${n.status} (effective: ${n.time?.effectiveState || n.status}) | Pos: (${n.x}, ${n.y})`);
+				if (n.note) console.log(`Note:     ${n.note}`);
+				if (n.time?.hasSchedule) {
+					console.log(`Schedule: ${n.time.rangeLabel}${n.time.badgeText ? ` (${n.time.badgeText})` : ''}`);
+				}
+				if (n.docs?.length) {
+					console.log(`Docs (${n.docs.length}):`);
+					for (const doc of n.docs) console.log(`  - [${doc.key}] (${doc.format || 'DOC'}) ${doc.title}`);
+				}
+				if (d.children?.length) {
+					console.log(`Children (${d.children.length}):`);
+					for (const c of d.children) console.log(`  - ${formatPlanLine(c)}`);
+				}
+			});
+			return;
+		}
+
+		if (action === 'create' || action === 'add') {
+			const title = rest.join(' ').trim() || (flags.title && flags.title !== true ? String(flags.title).trim() : '');
+			if (!title) throw new Error('Usage: zmind plan create <title> [--parent <ref>] [--date YYYY-MM-DD] [--start HH:mm] [--end HH:mm] [--doc k1,k2]');
+			const docs = flags.doc && flags.doc !== true
+				? String(flags.doc).split(',').map(s => s.trim()).filter(Boolean)
+				: [];
+			const body = {
+				title,
+				parent: flags.parent && flags.parent !== true ? String(flags.parent) : null,
+				note: flags.note && flags.note !== true ? String(flags.note) : '',
+				status: flags.status && flags.status !== true ? String(flags.status) : 'todo',
+				schedule: buildScheduleFromFlags() || null,
+				docs,
+			};
+			if (flags.x !== undefined && flags.x !== true) body.x = Number(flags.x);
+			if (flags.y !== undefined && flags.y !== true) body.y = Number(flags.y);
+			let data = await tryBridge('POST', '/mind/plan/create', { body });
+			if (!data) {
+				data = createPlanLocal({ ...body, docs: docs.map(k => ({ key: k, title: k, format: 'DOC' })) });
+			}
+			outputResult(data, asJson, (d) => {
+				console.log(`Created plan: ${formatPlanLine(d.node)}`);
+			});
+			return;
+		}
+
+		if (action === 'update') {
+			const ref = rest[0];
+			if (!ref) throw new Error('Usage: zmind plan update <ref> [--title "..."] [--status S] [--note "..."] [--date ...] [--start ...] [--end ...] [--clear-time]');
+			const body = { ref };
+			if (flags.title !== undefined && flags.title !== true) body.title = String(flags.title);
+			if (flags.note !== undefined && flags.note !== true) body.note = String(flags.note);
+			if (flags.status !== undefined && flags.status !== true) body.status = String(flags.status);
+			if (flags.collapsed !== undefined) body.collapsed = String(flags.collapsed) !== 'false';
+			if (flags.x !== undefined && flags.x !== true) body.x = Number(flags.x);
+			if (flags.y !== undefined && flags.y !== true) body.y = Number(flags.y);
+
+			// Preserve existing schedule fields when updating partial time flags
+			let existingSchedule = null;
+			if (!flags.clear && !flags['clear-time'] && !flags.preset
+				&& (flags.date !== undefined || flags['end-date'] !== undefined || flags.start !== undefined || flags.end !== undefined)) {
+				const cur = (await tryBridge('GET', '/mind/plan/get', { query: { ref } })) || getPlanLocal(ref);
+				existingSchedule = cur?.node?.schedule || null;
+			}
+			const sched = buildScheduleFromFlags(existingSchedule);
+			if (sched !== undefined) body.schedule = sched;
+
+			let data = await tryBridge('POST', '/mind/plan/update', { body });
+			if (!data) data = updatePlanLocal(ref, body);
+			outputResult(data, asJson, (d) => {
+				console.log(`Updated plan: ${formatPlanLine(d.node)}`);
+			});
+			return;
+		}
+
+		if (action === 'done') {
+			const ref = rest[0];
+			if (!ref) throw new Error('Usage: zmind plan done <ref>');
+			let data = await tryBridge('POST', '/mind/plan/update', { body: { ref, status: 'done' } });
+			if (!data) data = updatePlanLocal(ref, { status: 'done' });
+			outputResult(data, asJson, (d) => console.log(`Completed: ${formatPlanLine(d.node)}`));
+			return;
+		}
+
+		if (action === 'undone' || action === 'reopen' || action === 'todo') {
+			const ref = rest[0];
+			if (!ref) throw new Error(`Usage: zmind plan ${action} <ref>`);
+			let data = await tryBridge('POST', '/mind/plan/update', { body: { ref, status: 'todo' } });
+			if (!data) data = updatePlanLocal(ref, { status: 'todo' });
+			outputResult(data, asJson, (d) => console.log(`Reopened: ${formatPlanLine(d.node)}`));
+			return;
+		}
+
+		if (action === 'toggle') {
+			const ref = rest[0];
+			if (!ref) throw new Error('Usage: zmind plan toggle <ref>');
+			let data = await tryBridge('POST', '/mind/plan/toggle', { body: { ref } });
+			if (!data) data = togglePlanDoneLocal(ref);
+			outputResult(data, asJson, (d) => console.log(`Toggled: ${formatPlanLine(d.node)}`));
+			return;
+		}
+
+		if (action === 'status') {
+			const [ref, nextStatus] = rest;
+			if (!ref || !nextStatus) throw new Error('Usage: zmind plan status <ref> <todo|in_progress|done|paused>');
+			let data = await tryBridge('POST', '/mind/plan/update', { body: { ref, status: nextStatus } });
+			if (!data) data = updatePlanLocal(ref, { status: nextStatus });
+			outputResult(data, asJson, (d) => console.log(`Updated status: ${formatPlanLine(d.node)}`));
+			return;
+		}
+
+		if (action === 'schedule' || action === 'time') {
+			const ref = rest[0];
+			if (!ref) throw new Error('Usage: zmind plan schedule <ref> [--date YYYY-MM-DD] [--end-date YYYY-MM-DD] [--start HH:mm] [--end HH:mm] [--preset now1h|today|tomorrow|weekend] [--clear]');
+			let existingSchedule = null;
+			if (!flags.clear && !flags['clear-time'] && !flags.preset) {
+				const cur = (await tryBridge('GET', '/mind/plan/get', { query: { ref } })) || getPlanLocal(ref);
+				existingSchedule = cur?.node?.schedule || null;
+			}
+			const schedule = buildScheduleFromFlags(existingSchedule);
+			if (schedule === undefined) {
+				throw new Error('Provide at least one of --date, --end-date, --start, --end, --preset, or --clear.');
+			}
+			let data = await tryBridge('POST', '/mind/plan/update', { body: { ref, schedule } });
+			if (!data) data = updatePlanLocal(ref, { schedule });
+			outputResult(data, asJson, (d) => console.log(`Scheduled: ${formatPlanLine(d.node)}`));
+			return;
+		}
+
+		if (action === 'move' || action === 'reparent') {
+			const ref = rest[0];
+			if (!ref || (!flags.parent && !flags.root)) {
+				throw new Error('Usage: zmind plan move <ref> (--parent <newParentRef> | --root) [--keep-pos]');
+			}
+			const body = {
+				ref,
+				parent: flags.parent && flags.parent !== true ? String(flags.parent) : null,
+				root: Boolean(flags.root),
+				keepPos: Boolean(flags['keep-pos']),
+			};
+			let data = await tryBridge('POST', '/mind/plan/move', { body });
+			if (!data) data = movePlanLocal(ref, { parent: body.parent, root: body.root, autoPosition: !body.keepPos });
+			outputResult(data, asJson, (d) => console.log(`Moved plan: ${formatPlanLine(d.node)}`));
+			return;
+		}
+
+		if (action === 'delete' || action === 'rm') {
+			const ref = rest[0];
+			if (!ref) throw new Error('Usage: zmind plan delete <ref> [--keep-children]');
+			const body = { ref, keepChildren: Boolean(flags['keep-children']) };
+			let data = await tryBridge('POST', '/mind/plan/delete', { body });
+			if (!data) data = deletePlanLocal(ref, { keepChildren: body.keepChildren });
+			outputResult(data, asJson, (d) => console.log(`Deleted ${d.count} plan node(s): ${d.deletedIds.join(', ')}`));
+			return;
+		}
+
+		if (action === 'doc' || action === 'docs' || action === 'link' || action === 'unlink') {
+			const docAction = (action === 'link') ? 'add' : ((action === 'unlink') ? 'remove' : (rest[0] || 'list'));
+			const docArgs = (action === 'link' || action === 'unlink') ? rest : rest.slice(1);
+
+			if (docAction === 'list' || docAction === 'ls') {
+				const ref = docArgs[0];
+				if (!ref) throw new Error('Usage: zmind plan doc list <planRef>');
+				let data = await tryBridge('GET', '/mind/plan/get', { query: { ref } });
+				if (!data) data = getPlanLocal(ref);
+				const out = { ok: true, id: data.node.id, title: data.node.title, docs: data.node.docs || [] };
+				outputResult(out, asJson, (d) => {
+					if (!d.docs.length) { console.log('(no linked documents)'); return; }
+					for (const doc of d.docs) console.log(`[${doc.key}] (${doc.format || 'DOC'}) ${doc.title}`);
+				});
+				return;
+			}
+			if (docAction === 'add' || docAction === 'link') {
+				const [ref, rawKeys] = docArgs;
+				if (!ref || !rawKeys) throw new Error('Usage: zmind plan doc add <planRef> <itemKey[,key2,...]>');
+				const keys = String(rawKeys).split(',').map(s => s.trim()).filter(Boolean);
+				let data = await tryBridge('POST', '/mind/plan/doc/add', { body: { ref, keys } });
+				if (!data) data = attachPlanDocsLocal(ref, keys.map(k => ({ key: k, title: k, format: 'DOC' })));
+				outputResult(data, asJson, (d) => console.log(`Linked docs on plan: ${formatPlanLine(d.node)}`));
+				return;
+			}
+			if (docAction === 'remove' || docAction === 'rm' || docAction === 'unlink') {
+				const [ref, key] = docArgs;
+				if (!ref || !key) throw new Error('Usage: zmind plan doc remove <planRef> <itemKey>');
+				let data = await tryBridge('POST', '/mind/plan/doc/remove', { body: { ref, key } });
+				if (!data) data = detachPlanDocLocal(ref, key);
+				outputResult(data, asJson, (d) => console.log(`Unlinked [${key}] from plan: ${formatPlanLine(d.node)}`));
+				return;
+			}
+			throw new Error(`Unknown plan doc subcommand: ${docAction}`);
+		}
+
+		if (action === 'layout') {
+			let data = await tryBridge('POST', '/mind/plan/layout', { body: {} });
+			if (!data) data = autoLayoutLocal();
+			outputResult(data, asJson, (d) => console.log(`Auto-laid out ${d.count} plan node(s).`));
+			return;
+		}
+
+		throw new Error(`Unknown plan subcommand: ${action}`);
 	}
 
 	throw new Error(`Unknown command: ${cmd}. Run "zmind --help" for usage.`);

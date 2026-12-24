@@ -2222,6 +2222,382 @@
 			let removed = await mg.deleteRelation(id);
 			return { ok: true, deleted: removed };
 		},
+
+		// ---- My Plan Board (~/Zotero/mind-plan/plans.json) ----
+		'GET /mind/plan/list': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let store = await mp.getState();
+			let nowMs = Date.now();
+			let status = String(req.searchParams.get('status') || '').trim().toLowerCase();
+			let query = String(req.searchParams.get('query') || '').trim().toLowerCase();
+			let parentRef = String(req.searchParams.get('parent') || '').trim();
+			let docKey = String(req.searchParams.get('doc') || '').trim();
+
+			const resolveRef = (ref) => {
+				let q = String(ref || '').trim();
+				if (!q) throw new Error('Plan node ID or title is required.');
+				let exact = store.nodes.find(n => n.id === q);
+				if (exact) return exact;
+				let ql = q.toLowerCase();
+				let byPrefix = store.nodes.filter(n => n.id.toLowerCase().startsWith(ql));
+				if (byPrefix.length === 1) return byPrefix[0];
+				let byExactTitle = store.nodes.filter(n => (n.title || '').toLowerCase() === ql);
+				if (byExactTitle.length === 1) return byExactTitle[0];
+				let bySub = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql));
+				if (bySub.length === 1) return bySub[0];
+				if (bySub.length > 1) {
+					throw new Error(`Ambiguous plan reference "${q}" matched ${bySub.length} nodes: ${bySub.map(n => `[${n.id}] ${n.title}`).join(', ')}`);
+				}
+				throw new Error(`Plan node not found: "${q}"`);
+			};
+
+			let parentIdFilter = null;
+			if (parentRef) {
+				parentIdFilter = parentRef === 'root' ? null : resolveRef(parentRef).id;
+			}
+
+			let nodes = store.nodes.map(n => ({
+				...n,
+				time: mp.evaluateNodeTime(n, nowMs),
+				subtreeProgress: mp.getSubtreeProgress(n.id),
+			})).filter((n) => {
+				if (parentRef && (n.parentId || null) !== parentIdFilter) return false;
+				if (status && n.time.effectiveState !== status && n.status !== status) return false;
+				if (docKey && !(n.docs || []).some(d => d.key === docKey)) return false;
+				if (query) {
+					let hit = (n.title || '').toLowerCase().includes(query)
+						|| (n.note || '').toLowerCase().includes(query)
+						|| (n.docs || []).some(d => (d.title || '').toLowerCase().includes(query));
+					if (!hit) return false;
+				}
+				return true;
+			});
+
+			return {
+				ok: true,
+				planPath: mp.getPlanPath(),
+				updatedAt: store.updatedAt,
+				summary: mp.getSummary(nowMs),
+				nodes,
+			};
+		},
+
+		'GET /mind/plan/stats': async () => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let store = await mp.getState();
+			let nowMs = Date.now();
+			let summary = mp.getSummary(nowMs);
+			let activeNodes = [];
+			let overdueNodes = [];
+			for (let n of store.nodes) {
+				let ev = mp.evaluateNodeTime(n, nowMs);
+				if (ev.isActiveNow) activeNodes.push({ id: n.id, title: n.title, rangeLabel: ev.rangeLabel, badgeText: ev.badgeText });
+				if (ev.isOverdue) overdueNodes.push({ id: n.id, title: n.title, rangeLabel: ev.rangeLabel, badgeText: ev.badgeText });
+			}
+			return {
+				ok: true,
+				planPath: mp.getPlanPath(),
+				updatedAt: store.updatedAt,
+				summary,
+				activeNodes,
+				overdueNodes,
+			};
+		},
+
+		'GET /mind/plan/get': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let store = await mp.getState();
+			let ref = String(req.searchParams.get('id') || req.searchParams.get('ref') || '').trim();
+			if (!ref) throw new Error('id/ref is required.');
+			let nowMs = Date.now();
+			let ql = ref.toLowerCase();
+			let node = store.nodes.find(n => n.id === ref)
+				|| (() => { let m = store.nodes.filter(n => n.id.toLowerCase().startsWith(ql)); return m.length === 1 ? m[0] : null; })()
+				|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase() === ql); return m.length === 1 ? m[0] : null; })()
+				|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql)); if (m.length > 1) throw new Error(`Ambiguous plan reference "${ref}"`); return m[0] || null; })();
+			if (!node) throw new Error(`Plan node not found: "${ref}"`);
+			let parent = node.parentId ? store.nodes.find(n => n.id === node.parentId) : null;
+			let children = mp.getChildren(node.id).map(c => ({
+				...c,
+				time: mp.evaluateNodeTime(c, nowMs),
+				subtreeProgress: mp.getSubtreeProgress(c.id),
+			}));
+			return {
+				ok: true,
+				planPath: mp.getPlanPath(),
+				node: { ...node, time: mp.evaluateNodeTime(node, nowMs), subtreeProgress: mp.getSubtreeProgress(node.id) },
+				parent: parent ? { ...parent, time: mp.evaluateNodeTime(parent, nowMs) } : null,
+				children,
+			};
+		},
+
+		'POST /mind/plan/create': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let store = await mp.getState();
+			let body = req.data || {};
+			let title = String(body.title || '').trim();
+			if (!title) throw new Error('title is required.');
+
+			let parentId = null;
+			if (body.parent) {
+				let ref = String(body.parent).trim();
+				let ql = ref.toLowerCase();
+				let p = store.nodes.find(n => n.id === ref)
+					|| (() => { let m = store.nodes.filter(n => n.id.toLowerCase().startsWith(ql)); return m.length === 1 ? m[0] : null; })()
+					|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase() === ql); return m.length === 1 ? m[0] : null; })()
+					|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql)); if (m.length > 1) throw new Error(`Ambiguous parent "${ref}"`); return m[0] || null; })();
+				if (!p) throw new Error(`Parent plan node not found: "${ref}"`);
+				parentId = p.id;
+			}
+
+			// Resolve Zotero doc keys to rich doc metadata
+			let docs = [];
+			if (Array.isArray(body.docs)) {
+				for (let raw of body.docs) {
+					let k = String(typeof raw === 'string' ? raw : (raw?.key || '')).trim();
+					if (!k) continue;
+					let item = Zotero.Items.getByLibraryAndKey(Zotero.Libraries.userLibraryID, k);
+					if (item && !item.deleted) {
+						let owner = (item.parentItem && !item.parentItem.deleted) ? item.parentItem : item;
+						let format = owner.isNote?.() ? 'NOTE' : 'DOC';
+						if (!owner.isNote?.()) {
+							let att = owner.isAttachment?.() ? owner : (await owner.getBestAttachment?.());
+							if (att?.isPDFAttachment?.()) format = 'PDF';
+							else if (att?.isEPUBAttachment?.()) format = 'EPUB';
+						}
+						let docTitle = owner.isNote?.() ? (owner.getNoteTitle?.() || owner.key) : (owner.getField?.('title') || owner.key);
+						docs.push({ key: owner.key, title: docTitle, format, path: '' });
+					}
+					else {
+						docs.push({ key: k, title: typeof raw === 'object' && raw?.title ? raw.title : k, format: 'DOC', path: '' });
+					}
+				}
+			}
+
+			let node = await mp.createNode({
+				parentId,
+				title,
+				note: body.note || '',
+				status: body.status || 'todo',
+				schedule: body.schedule || null,
+				docs,
+				x: body.x !== undefined ? body.x : null,
+				y: body.y !== undefined ? body.y : null,
+			});
+			await mp.persistNow(false);
+			let nowMs = Date.now();
+			return {
+				ok: true,
+				node: { ...node, time: mp.evaluateNodeTime(node, nowMs), subtreeProgress: mp.getSubtreeProgress(node.id) },
+			};
+		},
+
+		'POST /mind/plan/update': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let store = await mp.getState();
+			let body = req.data || {};
+			let ref = String(body.id || body.ref || '').trim();
+			if (!ref) throw new Error('id/ref is required.');
+			let ql = ref.toLowerCase();
+			let target = store.nodes.find(n => n.id === ref)
+				|| (() => { let m = store.nodes.filter(n => n.id.toLowerCase().startsWith(ql)); return m.length === 1 ? m[0] : null; })()
+				|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase() === ql); return m.length === 1 ? m[0] : null; })()
+				|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql)); if (m.length > 1) throw new Error(`Ambiguous plan reference "${ref}"`); return m[0] || null; })();
+			if (!target) throw new Error(`Plan node not found: "${ref}"`);
+
+			mp.recordUndoSnapshot?.();
+			let patch = {};
+			if (body.title !== undefined) patch.title = body.title;
+			if (body.note !== undefined) patch.note = body.note;
+			if (body.status !== undefined) patch.status = body.status;
+			if (body.schedule !== undefined) patch.schedule = body.schedule;
+			if (body.collapsed !== undefined) patch.collapsed = body.collapsed;
+			if (body.x !== undefined) patch.x = body.x;
+			if (body.y !== undefined) patch.y = body.y;
+
+			let updated = await mp.updateNode(target.id, patch, { immediatePersist: true });
+			await mp.persistNow(false);
+			let nowMs = Date.now();
+			return {
+				ok: true,
+				node: { ...updated, time: mp.evaluateNodeTime(updated, nowMs), subtreeProgress: mp.getSubtreeProgress(updated.id) },
+			};
+		},
+
+		'POST /mind/plan/toggle': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let store = await mp.getState();
+			let ref = String(req.data?.id || req.data?.ref || '').trim();
+			if (!ref) throw new Error('id/ref is required.');
+			let ql = ref.toLowerCase();
+			let target = store.nodes.find(n => n.id === ref)
+				|| (() => { let m = store.nodes.filter(n => n.id.toLowerCase().startsWith(ql)); return m.length === 1 ? m[0] : null; })()
+				|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase() === ql); return m.length === 1 ? m[0] : null; })()
+				|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql)); if (m.length > 1) throw new Error(`Ambiguous plan reference "${ref}"`); return m[0] || null; })();
+			if (!target) throw new Error(`Plan node not found: "${ref}"`);
+			mp.recordUndoSnapshot?.();
+			let updated = await mp.toggleDone(target.id);
+			await mp.persistNow(false);
+			let nowMs = Date.now();
+			return {
+				ok: true,
+				node: { ...updated, time: mp.evaluateNodeTime(updated, nowMs), subtreeProgress: mp.getSubtreeProgress(updated.id) },
+			};
+		},
+
+		'POST /mind/plan/move': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let store = await mp.getState();
+			let body = req.data || {};
+			let resolve = (ref) => {
+				let q = String(ref || '').trim();
+				let ql = q.toLowerCase();
+				let found = store.nodes.find(n => n.id === q)
+					|| (() => { let m = store.nodes.filter(n => n.id.toLowerCase().startsWith(ql)); return m.length === 1 ? m[0] : null; })()
+					|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase() === ql); return m.length === 1 ? m[0] : null; })()
+					|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql)); if (m.length > 1) throw new Error(`Ambiguous plan reference "${q}"`); return m[0] || null; })();
+				if (!found) throw new Error(`Plan node not found: "${q}"`);
+				return found;
+			};
+			let target = resolve(body.id || body.ref);
+			let nextParentId = body.root ? null : (body.parent ? resolve(body.parent).id : null);
+			let moved = await mp.reparentNode(target.id, nextParentId, {
+				autoPosition: body.keepPos ? false : true,
+				shiftSubtree: true,
+			});
+			if (!moved) throw new Error('Cannot reparent node (cycle or invalid target).');
+			await mp.persistNow(false);
+			let nowMs = Date.now();
+			return {
+				ok: true,
+				node: { ...moved, time: mp.evaluateNodeTime(moved, nowMs), subtreeProgress: mp.getSubtreeProgress(moved.id) },
+			};
+		},
+
+		'POST /mind/plan/delete': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let store = await mp.getState();
+			let body = req.data || {};
+			let ref = String(body.id || body.ref || '').trim();
+			if (!ref) throw new Error('id/ref is required.');
+			let ql = ref.toLowerCase();
+			let target = store.nodes.find(n => n.id === ref)
+				|| (() => { let m = store.nodes.filter(n => n.id.toLowerCase().startsWith(ql)); return m.length === 1 ? m[0] : null; })()
+				|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase() === ql); return m.length === 1 ? m[0] : null; })()
+				|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql)); if (m.length > 1) throw new Error(`Ambiguous plan reference "${ref}"`); return m[0] || null; })();
+			if (!target) throw new Error(`Plan node not found: "${ref}"`);
+			let deletedIds = await mp.deleteNode(target.id, !body.keepChildren);
+			await mp.persistNow(false);
+			return { ok: true, deletedIds, count: deletedIds.length };
+		},
+
+		'POST /mind/plan/doc/add': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let store = await mp.getState();
+			let body = req.data || {};
+			let ref = String(body.id || body.ref || '').trim();
+			if (!ref) throw new Error('plan id/ref is required.');
+			let ql = ref.toLowerCase();
+			let target = store.nodes.find(n => n.id === ref)
+				|| (() => { let m = store.nodes.filter(n => n.id.toLowerCase().startsWith(ql)); return m.length === 1 ? m[0] : null; })()
+				|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase() === ql); return m.length === 1 ? m[0] : null; })()
+				|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql)); if (m.length > 1) throw new Error(`Ambiguous plan reference "${ref}"`); return m[0] || null; })();
+			if (!target) throw new Error(`Plan node not found: "${ref}"`);
+
+			let keys = Array.isArray(body.keys) ? body.keys : (body.key ? [body.key] : []);
+			if (!keys.length) throw new Error('At least one document key is required.');
+			mp.recordUndoSnapshot?.();
+			let added = [];
+			for (let rawKey of keys) {
+				let k = String(rawKey || '').trim();
+				if (!k) continue;
+				let docInfo = { key: k, title: k, format: 'DOC', path: '' };
+				let item = Zotero.Items.getByLibraryAndKey(Zotero.Libraries.userLibraryID, k);
+				if (item && !item.deleted) {
+					let owner = (item.parentItem && !item.parentItem.deleted) ? item.parentItem : item;
+					let format = owner.isNote?.() ? 'NOTE' : 'DOC';
+					if (!owner.isNote?.()) {
+						let att = owner.isAttachment?.() ? owner : (await owner.getBestAttachment?.());
+						if (att?.isPDFAttachment?.()) format = 'PDF';
+						else if (att?.isEPUBAttachment?.()) format = 'EPUB';
+					}
+					docInfo = {
+						key: owner.key,
+						title: owner.isNote?.() ? (owner.getNoteTitle?.() || owner.key) : (owner.getField?.('title') || owner.key),
+						format,
+						path: '',
+					};
+				}
+				await mp.attachDoc(target.id, docInfo);
+				added.push(docInfo);
+			}
+			await mp.persistNow(false);
+			let updated = store.nodes.find(n => n.id === target.id) || target;
+			let nowMs = Date.now();
+			return {
+				ok: true,
+				added,
+				node: { ...updated, time: mp.evaluateNodeTime(updated, nowMs), subtreeProgress: mp.getSubtreeProgress(updated.id) },
+			};
+		},
+
+		'POST /mind/plan/doc/remove': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let store = await mp.getState();
+			let body = req.data || {};
+			let ref = String(body.id || body.ref || '').trim();
+			let key = String(body.key || '').trim();
+			if (!ref || !key) throw new Error('plan id/ref and document key are required.');
+			let ql = ref.toLowerCase();
+			let target = store.nodes.find(n => n.id === ref)
+				|| (() => { let m = store.nodes.filter(n => n.id.toLowerCase().startsWith(ql)); return m.length === 1 ? m[0] : null; })()
+				|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase() === ql); return m.length === 1 ? m[0] : null; })()
+				|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql)); if (m.length > 1) throw new Error(`Ambiguous plan reference "${ref}"`); return m[0] || null; })();
+			if (!target) throw new Error(`Plan node not found: "${ref}"`);
+			mp.recordUndoSnapshot?.();
+			await mp.detachDoc(target.id, key);
+			await mp.persistNow(false);
+			let updated = store.nodes.find(n => n.id === target.id) || target;
+			let nowMs = Date.now();
+			return {
+				ok: true,
+				removedKey: key,
+				node: { ...updated, time: mp.evaluateNodeTime(updated, nowMs), subtreeProgress: mp.getSubtreeProgress(updated.id) },
+			};
+		},
+
+		'POST /mind/plan/layout': async () => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			await mp.autoLayout();
+			await mp.persistNow(false);
+			let store = await mp.getState();
+			return { ok: true, count: store.nodes.length };
+		},
+
+		'POST /mind/plan/open': async () => {
+			let mv = Zotero.getMainWindow()?.ZoteroMindPlanView;
+			if (!mv) throw new Error('ZoteroMindPlanView is not available.');
+			await mv.open();
+			return { ok: true, open: true };
+		},
+
+		'POST /mind/plan/close': async () => {
+			let mv = Zotero.getMainWindow()?.ZoteroMindPlanView;
+			if (!mv) throw new Error('ZoteroMindPlanView is not available.');
+			mv.close();
+			return { ok: true, open: false };
+		},
 	};
 
 	function registerEndpoints() {
