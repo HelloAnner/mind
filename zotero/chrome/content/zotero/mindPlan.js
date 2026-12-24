@@ -525,7 +525,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		let pId = parentId && store.nodes.some(n => n.id === parentId) ? parentId : null;
 		let siblings = getChildren(pId);
 		let nextOrder = siblings.length ? Math.max(...siblings.map(s => s.order)) + 1 : 0;
-		let pos = (Number.isFinite(Number(x)) && Number.isFinite(Number(y)))
+		let hasExplicitPos = x !== null && x !== undefined && y !== null && y !== undefined
+			&& Number.isFinite(Number(x)) && Number.isFinite(Number(y));
+		let pos = hasExplicitPos
 			? { x: Math.round(Number(x)), y: Math.round(Number(y)) }
 			: computeNextPosition(pId, measuredSizes);
 
@@ -582,10 +584,10 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			}
 			node.status = patch.status;
 		}
-		if (patch.x !== undefined && Number.isFinite(Number(patch.x))) {
+		if (patch.x !== undefined && patch.x !== null && Number.isFinite(Number(patch.x))) {
 			node.x = Math.round(Number(patch.x));
 		}
-		if (patch.y !== undefined && Number.isFinite(Number(patch.y))) {
+		if (patch.y !== undefined && patch.y !== null && Number.isFinite(Number(patch.y))) {
 			node.y = Math.round(Number(patch.y));
 		}
 		if (patch.collapsed !== undefined) {
