@@ -2917,6 +2917,33 @@
 			mv.close();
 			return { ok: true, open: false };
 		},
+
+		'GET /mind/debug/status': async () => {
+			let win = Zotero.getMainWindow();
+			let doc = win?.document;
+			let sidebar = doc?.getElementById('zotero-workspace-sidebar');
+			let nav = sidebar?.querySelector('.zws-nav');
+			let scroll = sidebar?.querySelector('.zws-scroll');
+			let footer = sidebar?.querySelector('.zws-footer');
+			let errors = [];
+			try {
+				errors = (Zotero.getErrors(true) || []).slice(-30);
+			}
+			catch (_) {}
+			return {
+				ok: true,
+				sidebar: sidebar ? {
+					mounted: sidebar.dataset?.mounted || null,
+					hidden: sidebar.hasAttribute('hidden'),
+					rect: sidebar.getBoundingClientRect?.(),
+					navChildren: nav ? nav.childElementCount : -1,
+					navRect: nav ? nav.getBoundingClientRect?.() : null,
+					scrollChildren: scroll ? scroll.childElementCount : -1,
+					footerExists: !!footer,
+				} : null,
+				errors,
+			};
+		},
 	};
 
 	function registerEndpoints() {

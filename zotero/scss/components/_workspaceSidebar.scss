@@ -395,6 +395,25 @@
 	}
 }
 
+.zws-plan-human-badge {
+	display: inline-flex;
+	align-items: center;
+	height: 17px;
+	padding: 0 5.5px;
+	border-radius: 99px;
+	background: rgba(157, 59, 104, 0.13);
+	color: #9d3b68;
+	font-size: 10px;
+	font-weight: 640;
+	line-height: 1;
+	flex-shrink: 0;
+
+	@media (prefers-color-scheme: dark) {
+		background: rgba(244, 143, 177, 0.18);
+		color: #f48fb1;
+	}
+}
+
 // Single-Focus Content Area ("点什么展示什么")
 .zws-scroll {
 	flex: 1;

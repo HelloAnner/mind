@@ -678,17 +678,19 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			}
 			let reader = Zotero.Reader?.getByTabID?.(tab.id) || null;
 			let itemID = reader?.itemID || tab.data?.itemID || null;
-			let att = itemID ? Zotero.Items.get(itemID) : null;
-			let parent = att?.parentItem && !att.parentItem.deleted ? att.parentItem : null;
+			let att = null;
+			try { att = itemID ? Zotero.Items.get(itemID) : null; } catch (_) {}
+			let parent = null;
+			try { parent = att?.parentItem && !att.parentItem.deleted ? att.parentItem : null; } catch (_) {}
 
 			let existingRec = itemID ? _readingQueue.get(itemID) : null;
 
-			let title = parent?.getField('title')
-				|| att?.getField('title')
-				|| reader?._title
-				|| tab.title
-				|| existingRec?.title
-				|| '(未命名文档)';
+			let title = '';
+			try {
+				title = parent?.getField?.('title') || att?.getField?.('title') || '';
+			}
+			catch (_) {}
+			title = title || reader?._title || tab.title || existingRec?.title || '(未命名文档)';
 
 			let format = existingRec?.format || 'PDF';
 			let rType = reader?.type || att?.attachmentReaderType || '';
@@ -703,7 +705,11 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			let pagesCount = typeof stats?.pagesCount === 'number'
 				? stats.pagesCount
 				: (existingRec?.pagesCount ?? null);
-			let annotationCount = att ? att.getAnnotations().length : 0;
+			let annotationCount = 0;
+			try {
+				annotationCount = att?.isAttachment?.() && !att.deleted ? att.getAnnotations().length : 0;
+			}
+			catch (_) {}
 
 			let outline = Array.isArray(state?.outline) ? state.outline : null;
 			let outlinePath = Array.isArray(stats?.outlinePath) ? stats.outlinePath : null;
@@ -795,10 +801,17 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				queueDirty = true;
 				continue;
 			}
-			let parent = att?.parentItem && !att.parentItem.deleted ? att.parentItem : null;
-			let title = parent?.getField('title') || att?.getField('title') || rec.title || '(未命名文档)';
+			let parent = null;
+			try { parent = att?.parentItem && !att.parentItem.deleted ? att.parentItem : null; } catch (_) {}
+			let title = '';
+			try { title = parent?.getField?.('title') || att?.getField?.('title') || ''; } catch (_) {}
+			title = title || rec.title || '(未命名文档)';
 			let format = rec.format || (att?.attachmentContentType === 'application/epub+zip' ? 'EPUB' : 'PDF');
-			let annotationCount = att ? att.getAnnotations().length : 0;
+			let annotationCount = 0;
+			try {
+				annotationCount = att?.isAttachment?.() && !att.deleted ? att.getAnnotations().length : 0;
+			}
+			catch (_) {}
 			if (title !== rec.title || format !== rec.format) {
 				rec.title = title;
 				rec.format = format;
@@ -1268,12 +1281,15 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			? `${prevPanelKey}/${nextPanelKey} 切换入口`
 			: (prevPanelKey || nextPanelKey ? `${prevPanelKey || nextPanelKey} 切换入口` : '');
 		let readingHints = [panelSwitchHint, closeActiveKey ? `${closeActiveKey} 关闭当前文档` : ''].filter(Boolean).join('，');
-		let planSummary = window.ZoteroMindPlan?.getSummary?.() || null;
-		let planDot = planSummary?.activeNow > 0
-			? h('span', { className: 'zws-plan-dot is-live', title: `当前时段进行中：${planSummary.activeNow}` })
-			: (planSummary?.overdue > 0
-				? h('span', { className: 'zws-plan-dot is-overdue', title: `已逾期计划：${planSummary.overdue}` })
-				: null);
+		let planSummary = null;
+		try { planSummary = window.ZoteroMindPlan?.getSummary?.() || null; } catch (_) {}
+		let planDot = planSummary?.waitingHuman > 0
+			? h('span', { className: 'zws-plan-human-badge', title: `待我阅读 / 批注：${planSummary.waitingHuman} 项` }, `📖 ${planSummary.waitingHuman}`)
+			: (planSummary?.activeNow > 0
+				? h('span', { className: 'zws-plan-dot is-live', title: `当前时段进行中：${planSummary.activeNow}` })
+				: (planSummary?.overdue > 0
+					? h('span', { className: 'zws-plan-dot is-overdue', title: `已逾期计划：${planSummary.overdue}` })
+					: null));
 
 		_navEl.replaceChildren(
 			h('button', {
@@ -1770,13 +1786,22 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		let preserveScroll = _lastRenderedPanel === _activePanel;
 		let prevScrollTop = preserveScroll ? _panelBodyEl.scrollTop : 0;
 		_lastRenderedPanel = _activePanel;
-		let entries = getReaderTabEntries();
+
+		let entries = [];
+		try {
+			entries = getReaderTabEntries();
+		}
+		catch (e) {
+			Zotero.logError(e);
+		}
+
 		let active = entries.find(e => e.active);
 		if (active?.itemID) {
 			if (active.itemID !== _lastActiveDocItemID) {
 				_lastActiveDocItemID = active.itemID;
 				if (_browseColID !== null) {
-					let att = Zotero.Items.get(active.itemID);
+					let att = null;
+					try { att = Zotero.Items.get(active.itemID); } catch (_) {}
 					let owner = (att?.parentItem && !att.parentItem.deleted) ? att.parentItem : att;
 					let ownerCols = [];
 					try { ownerCols = owner?.getCollections?.() || []; } catch (_) {}
@@ -1795,19 +1820,42 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			}
 		}
 
-		let siblingCtx = getSiblingContext(entries);
-		let addedDocs = getRecentlyAddedList(entries);
-
-		renderNav(entries, siblingCtx, addedDocs);
-
-		if (_activePanel === 'siblings') {
-			renderSiblingsPanel(siblingCtx);
+		let siblingCtx = null;
+		try {
+			siblingCtx = getSiblingContext(entries);
 		}
-		else if (_activePanel === 'added') {
-			renderAddedPanel(addedDocs);
+		catch (e) {
+			Zotero.logError(e);
 		}
-		else {
-			renderReadingPanel(entries);
+
+		let addedDocs = [];
+		try {
+			addedDocs = getRecentlyAddedList(entries);
+		}
+		catch (e) {
+			Zotero.logError(e);
+		}
+
+		try {
+			renderNav(entries, siblingCtx, addedDocs);
+		}
+		catch (e) {
+			Zotero.logError(e);
+		}
+
+		try {
+			if (_activePanel === 'siblings') {
+				renderSiblingsPanel(siblingCtx);
+			}
+			else if (_activePanel === 'added') {
+				renderAddedPanel(addedDocs);
+			}
+			else {
+				renderReadingPanel(entries);
+			}
+		}
+		catch (e) {
+			Zotero.logError(e);
 		}
 
 		if (preserveScroll && _panelBodyEl.scrollTop !== prevScrollTop) {
@@ -2778,7 +2826,9 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		const boot = () => {
 			if (!mountDOM()) return;
 			applySidebarState();
-			scheduleRender(120);
+			scheduleRender(0);
+			scheduleRender(250);
+			Zotero.initializationPromise?.then(() => scheduleRender(0)).catch(() => {});
 			void loadLibraryDocs();
 			void hydrateReadingFromFile();
 
