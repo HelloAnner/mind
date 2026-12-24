@@ -1704,3 +1704,377 @@
 	pointer-events: none;
 	z-index: 12;
 }
+
+// ---- Archive Toolbar Badge, Popover & Toast ----
+
+.zmp-archive-btn {
+	position: relative;
+}
+
+.zmp-archive-badge {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 15px;
+	height: 15px;
+	padding: 0 4px;
+	border-radius: 999px;
+	background: var(--zmp-live);
+	color: #fff;
+	font-size: 9.8px;
+	font-weight: 650;
+	font-variant-numeric: tabular-nums;
+	line-height: 1;
+
+	&[hidden] { display: none !important; }
+}
+
+.zmp-popover.is-archive {
+	width: 364px;
+	max-height: min(74vh, 540px);
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 12px;
+}
+
+.zmp-archive-auto-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	padding: 8px 10px;
+	border-radius: 9px;
+	background: rgba(20, 20, 19, 0.03);
+	border: 1px solid var(--zmp-border);
+}
+
+.zmp-archive-auto-copy {
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.zmp-archive-auto-title {
+	font-size: 12px;
+	font-weight: 560;
+	color: var(--zmp-text);
+}
+
+.zmp-archive-auto-sub {
+	font-size: 10.6px;
+	color: var(--zmp-text-muted);
+}
+
+.zmp-switch {
+	-moz-appearance: none;
+	appearance: none;
+	position: relative;
+	width: 32px;
+	height: 18px;
+	padding: 0;
+	border: none;
+	border-radius: 999px;
+	background: rgba(20, 20, 19, 0.16);
+	cursor: pointer;
+	flex-shrink: 0;
+	transition: background 0.16s ease;
+
+	&.is-on {
+		background: var(--zmp-text);
+
+		.zmp-switch-thumb {
+			transform: translateX(14px);
+		}
+	}
+}
+
+.zmp-switch-thumb {
+	position: absolute;
+	top: 2px;
+	left: 2px;
+	width: 14px;
+	height: 14px;
+	border-radius: 50%;
+	background: var(--zmp-surface);
+	box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+	transition: transform 0.16s ease;
+}
+
+.zmp-archive-actions {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 6px;
+}
+
+.zmp-pop-archive-act {
+	-moz-appearance: none;
+	appearance: none;
+	height: 28px;
+	padding: 0 8px;
+	border-radius: 7.5px;
+	border: 1px solid var(--zmp-border);
+	background: var(--zmp-surface);
+	color: var(--zmp-text-sec);
+	font-size: 11.4px;
+	font-weight: 540;
+	cursor: pointer;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+
+	&:hover:not(:disabled) {
+		background: var(--zmp-hover);
+		border-color: var(--zmp-border-strong);
+		color: var(--zmp-text);
+	}
+
+	&.is-highlight {
+		background: var(--zmp-live-bg);
+		border-color: rgba(217, 119, 87, 0.36);
+		color: var(--zmp-live-deep);
+	}
+
+	&:disabled {
+		opacity: 0.42;
+		cursor: default;
+	}
+}
+
+.zmp-archive-years {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+}
+
+.zmp-archive-year-pill {
+	-moz-appearance: none;
+	appearance: none;
+	height: 22px;
+	padding: 0 8px;
+	border-radius: 6px;
+	border: 1px solid transparent;
+	background: rgba(20, 20, 19, 0.04);
+	color: var(--zmp-text-sec);
+	font-size: 11px;
+	font-weight: 520;
+	cursor: pointer;
+
+	&.is-active {
+		background: var(--zmp-text);
+		color: var(--zmp-surface);
+	}
+}
+
+.zmp-archive-list {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding-right: 2px;
+}
+
+.zmp-archive-month-hdr {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 6px 4px 2px;
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--zmp-text-sec);
+}
+
+.zmp-archive-month-meta {
+	font-size: 10.2px;
+	font-weight: 500;
+	color: var(--zmp-text-muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.zmp-archive-day-row {
+	-moz-appearance: none;
+	appearance: none;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	width: 100%;
+	padding: 6px 8px;
+	border-radius: 7.5px;
+	border: 1px solid var(--zmp-border);
+	background: var(--zmp-surface);
+	color: var(--zmp-text);
+	font-size: 11.8px;
+	cursor: pointer;
+	text-align: left;
+	transition: background 0.14s ease, border-color 0.14s ease;
+
+	&:hover {
+		background: var(--zmp-hover);
+		border-color: var(--zmp-border-strong);
+	}
+
+	&.is-expanded {
+		border-color: var(--zmp-border-strong);
+		background: rgba(20, 20, 19, 0.03);
+	}
+}
+
+.zmp-archive-day-caret {
+	width: 11px;
+	font-size: 10px;
+	color: var(--zmp-text-muted);
+	flex-shrink: 0;
+}
+
+.zmp-archive-day-date {
+	font-weight: 580;
+	font-variant-numeric: tabular-nums;
+	flex: 1;
+}
+
+.zmp-archive-day-counts {
+	font-size: 10.6px;
+	color: var(--zmp-text-muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.zmp-archive-day-items {
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
+	padding: 4px 2px 6px 12px;
+	border-left: 1.5px solid var(--zmp-border);
+	margin-left: 8px;
+}
+
+.zmp-archive-item {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	padding: 6px 8px;
+	border-radius: 7px;
+	background: rgba(20, 20, 19, 0.025);
+	border: 1px solid var(--zmp-border);
+
+	&.is-done .zmp-archive-item-title {
+		text-decoration: line-through;
+		color: var(--zmp-text-muted);
+	}
+}
+
+.zmp-archive-item-top {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	min-width: 0;
+}
+
+.zmp-archive-dot {
+	width: 6.5px;
+	height: 6.5px;
+	border-radius: 50%;
+	flex-shrink: 0;
+	background: var(--zmp-text-muted);
+
+	&.is-done { background: var(--zmp-done); }
+	&.is-in_progress { background: var(--zmp-progress); }
+	&.is-paused { background: var(--zmp-paused); }
+}
+
+.zmp-archive-item-title {
+	flex: 1;
+	min-width: 0;
+	font-size: 11.8px;
+	font-weight: 520;
+	color: var(--zmp-text);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.zmp-archive-restore-btn {
+	-moz-appearance: none;
+	appearance: none;
+	height: 20px;
+	padding: 0 7px;
+	border-radius: 5px;
+	border: 1px solid var(--zmp-border);
+	background: var(--zmp-surface);
+	color: var(--zmp-text-sec);
+	font-size: 10.4px;
+	font-weight: 520;
+	cursor: pointer;
+	flex-shrink: 0;
+
+	&:hover {
+		background: var(--zmp-text);
+		border-color: var(--zmp-text);
+		color: var(--zmp-surface);
+	}
+}
+
+.zmp-archive-item-sub {
+	font-size: 10.3px;
+	color: var(--zmp-text-muted);
+	padding-left: 11px;
+}
+
+.zmp-archive-item-spec {
+	font-size: 10.4px;
+	color: var(--zmp-text-sec);
+	padding-left: 11px;
+	line-height: 1.4;
+}
+
+.zmp-archive-item-docs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	padding-left: 11px;
+	padding-top: 2px;
+}
+
+.zmp-archive-doc-chip {
+	-moz-appearance: none;
+	appearance: none;
+	max-width: 190px;
+	height: 19px;
+	padding: 0 6px;
+	border-radius: 5px;
+	border: 1px solid var(--zmp-border);
+	background: var(--zmp-surface);
+	color: var(--zmp-text-sec);
+	font-size: 10px;
+	cursor: pointer;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+
+	&:hover {
+		border-color: var(--zmp-border-strong);
+		color: var(--zmp-text);
+	}
+}
+
+.zmp-toast {
+	position: absolute;
+	left: 50%;
+	bottom: 18px;
+	transform: translateX(-50%);
+	padding: 7px 14px;
+	border-radius: 999px;
+	background: rgba(20, 20, 19, 0.88);
+	color: #faf9f5;
+	font-size: 11.8px;
+	font-weight: 500;
+	box-shadow: 0 6px 22px rgba(0, 0, 0, 0.18);
+	pointer-events: none;
+	z-index: 30;
+	white-space: nowrap;
+
+	&[hidden] { display: none !important; }
+}

@@ -59,6 +59,33 @@ export function getPlanPath() {
 	return path.join(DEFAULT_PLAN_ROOT, 'plans.json');
 }
 
+export function getArchiveDir() {
+	return path.join(DEFAULT_PLAN_ROOT, 'archive');
+}
+
+export function getArchiveIndexPath() {
+	return path.join(getArchiveDir(), 'index.json');
+}
+
+export function getArchiveDayPath(dateStr) {
+	const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || '').trim());
+	if (!m) {
+		const fb = formatLocalDate(new Date());
+		const fm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(fb);
+		return path.join(getArchiveDir(), fm[1], fm[2], `${fb}.json`);
+	}
+	return path.join(getArchiveDir(), m[1], m[2], `${m[1]}-${m[2]}-${m[3]}.json`);
+}
+
+function normalizeSettingsLocal(raw) {
+	const s = raw && typeof raw === 'object' ? raw : {};
+	const days = Number(s.autoArchiveDays);
+	return {
+		autoArchiveEnabled: s.autoArchiveEnabled !== false,
+		autoArchiveDays: Number.isFinite(days) && days >= 1 && days <= 365 ? Math.round(days) : 3,
+	};
+}
+
 function makeNodeID() {
 	return `plan_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -142,6 +169,7 @@ export function loadPlanFile() {
 				version: 1,
 				updatedAt: parsed.updatedAt || new Date().toISOString(),
 				viewport: parsed.viewport || { x: 0, y: 0, zoom: 1 },
+				settings: normalizeSettingsLocal(parsed.settings),
 				nodes,
 			};
 		}
@@ -151,6 +179,7 @@ export function loadPlanFile() {
 		version: 1,
 		updatedAt: new Date().toISOString(),
 		viewport: { x: 0, y: 0, zoom: 1 },
+		settings: normalizeSettingsLocal(null),
 		nodes: [],
 	};
 }
@@ -678,4 +707,373 @@ export function autoLayoutLocal() {
 	}
 	savePlanFile(store);
 	return { ok: true, count: store.nodes.length };
+}
+
+// ---- Local Daily Archive Operations (archive/YYYY/MM/YYYY-MM-DD.json) ----
+
+function writeJsonAtomicLocal(filePath, payload) {
+	fs.mkdirSync(path.dirname(filePath), { recursive: true });
+	const tmp = `${filePath}.tmp`;
+	fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
+	fs.renameSync(tmp, filePath);
+}
+
+function readJsonSafeLocal(filePath) {
+	try {
+		if (fs.existsSync(filePath)) return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+	}
+	catch (_) {}
+	return null;
+}
+
+function isValidDateStr(s) {
+	return typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s.trim());
+}
+
+function resolveNodeArchiveDateLocal(node, nodeById, nowMs = Date.now()) {
+	if (isValidDateStr(node?.schedule?.endDate)) return node.schedule.endDate.trim();
+	if (isValidDateStr(node?.schedule?.date)) return node.schedule.date.trim();
+	let cur = node?.parentId ? nodeById.get(node.parentId) : null;
+	const seen = new Set([node?.id]);
+	while (cur && !seen.has(cur.id)) {
+		seen.add(cur.id);
+		if (isValidDateStr(cur.schedule?.endDate)) return cur.schedule.endDate.trim();
+		if (isValidDateStr(cur.schedule?.date)) return cur.schedule.date.trim();
+		cur = cur.parentId ? nodeById.get(cur.parentId) : null;
+	}
+	for (const iso of [node?.completedAt, node?.updatedAt, node?.createdAt]) {
+		if (typeof iso === 'string' && isValidDateStr(iso.slice(0, 10))) return iso.slice(0, 10);
+	}
+	return formatLocalDate(new Date(nowMs));
+}
+
+function buildAncestorsLocal(node, nodeById) {
+	const chain = [];
+	const seen = new Set([node.id]);
+	let cur = node.parentId ? nodeById.get(node.parentId) : null;
+	while (cur && !seen.has(cur.id)) {
+		seen.add(cur.id);
+		chain.unshift({ id: cur.id, title: cur.title || '未命名计划' });
+		cur = cur.parentId ? nodeById.get(cur.parentId) : null;
+	}
+	return chain;
+}
+
+function isExpiredBeyondDaysLocal(node, days = 3, nowMs = Date.now()) {
+	const ev = evaluateNodeTime(node, nowMs);
+	if (!ev.hasSchedule || ev.endMs === null) return false;
+	return (nowMs - ev.endMs) > Math.max(1, Number(days) || 3) * 24 * 3600 * 1000;
+}
+
+function collectExpiredIDsLocal(store, days = 3, nowMs = Date.now()) {
+	if (!store.nodes.length) return new Set();
+	const nodeById = new Map(store.nodes.map(n => [n.id, n]));
+	const childrenMap = new Map();
+	for (const n of store.nodes) {
+		const p = n.parentId && nodeById.has(n.parentId) ? n.parentId : null;
+		if (!childrenMap.has(p)) childrenMap.set(p, []);
+		childrenMap.get(p).push(n);
+	}
+	const expiredDirect = new Set();
+	const activeDirect = new Set();
+	for (const n of store.nodes) {
+		if (n.schedule?.date) {
+			if (isExpiredBeyondDaysLocal(n, days, nowMs)) expiredDirect.add(n.id);
+			else activeDirect.add(n.id);
+		}
+	}
+	if (!expiredDirect.size) return new Set();
+	const cache = new Map();
+	const hasActiveDesc = (id, stack = new Set()) => {
+		if (cache.has(id)) return cache.get(id);
+		if (stack.has(id)) return false;
+		stack.add(id);
+		let res = false;
+		for (const k of (childrenMap.get(id) || [])) {
+			if (activeDirect.has(k.id) || hasActiveDesc(k.id, stack)) { res = true; break; }
+		}
+		cache.set(id, res);
+		return res;
+	};
+	const ids = new Set(expiredDirect);
+	let changed = true;
+	while (changed) {
+		changed = false;
+		for (const n of store.nodes) {
+			if (ids.has(n.id) || activeDirect.has(n.id)) continue;
+			if (n.parentId && ids.has(n.parentId) && !hasActiveDesc(n.id)) {
+				ids.add(n.id);
+				changed = true;
+			}
+		}
+	}
+	return ids;
+}
+
+function scanArchiveDiskLocal() {
+	const root = getArchiveDir();
+	const days = [];
+	if (!fs.existsSync(root)) return { version: 1, updatedAt: new Date().toISOString(), totalNodes: 0, days: [] };
+	for (const yName of fs.readdirSync(root)) {
+		if (!/^\d{4}$/.test(yName)) continue;
+		const yp = path.join(root, yName);
+		if (!fs.statSync(yp).isDirectory()) continue;
+		for (const mName of fs.readdirSync(yp)) {
+			if (!/^\d{2}$/.test(mName)) continue;
+			const mp = path.join(yp, mName);
+			if (!fs.statSync(mp).isDirectory()) continue;
+			for (const fName of fs.readdirSync(mp)) {
+				const dm = /^(\d{4}-\d{2}-\d{2})\.json$/.exec(fName);
+				if (!dm) continue;
+				const parsed = readJsonSafeLocal(path.join(mp, fName));
+				const list = Array.isArray(parsed?.nodes) ? parsed.nodes : [];
+				if (!list.length) continue;
+				days.push({
+					date: dm[1],
+					year: yName,
+					month: mName,
+					count: list.length,
+					doneCount: list.filter(n => n.status === 'done').length,
+					overdueCount: list.filter(n => n.status !== 'done').length,
+					updatedAt: parsed.updatedAt || new Date().toISOString(),
+					relPath: `${yName}/${mName}/${fName}`,
+				});
+			}
+		}
+	}
+	days.sort((a, b) => b.date.localeCompare(a.date));
+	return { version: 1, updatedAt: new Date().toISOString(), totalNodes: days.reduce((a, d) => a + d.count, 0), days };
+}
+
+function updateArchiveIndexLocal(dayUpdates, removedDates = []) {
+	const idxPath = getArchiveIndexPath();
+	const cached = readJsonSafeLocal(idxPath);
+	const base = (cached && Array.isArray(cached.days)) ? cached : scanArchiveDiskLocal();
+	const map = new Map(base.days.map(d => [d.date, d]));
+	for (const dt of removedDates) map.delete(dt);
+	for (const e of dayUpdates) {
+		if (e.count > 0) map.set(e.date, e);
+		else map.delete(e.date);
+	}
+	const days = [...map.values()].sort((a, b) => b.date.localeCompare(a.date));
+	const next = { version: 1, updatedAt: new Date().toISOString(), totalNodes: days.reduce((a, d) => a + d.count, 0), days };
+	writeJsonAtomicLocal(idxPath, next);
+	return next;
+}
+
+export function archivePlansLocal({ mode = 'expired', days = null, ref = null, subtree = true, dryRun = false } = {}) {
+	const store = loadPlanFile();
+	const nowMs = Date.now();
+	let targetIdSet;
+	let reason = 'manual-expired';
+	if (mode === 'done') {
+		targetIdSet = new Set(store.nodes.filter(n => n.status === 'done').map(n => n.id));
+		reason = 'manual-done';
+	}
+	else if (mode === 'node') {
+		const target = resolvePlanNodeRef(store, ref);
+		targetIdSet = new Set([target.id]);
+		if (subtree) for (const cid of getDescendantIDs(store, target.id)) targetIdSet.add(cid);
+		reason = 'manual-node';
+	}
+	else {
+		const d = days ?? (store.settings?.autoArchiveDays || 3);
+		targetIdSet = collectExpiredIDsLocal(store, d, nowMs);
+		reason = 'manual-expired';
+	}
+
+	if (!targetIdSet.size) return { ok: true, count: 0, archivedIds: [], dates: [], files: [], byDate: {} };
+	const nodeById = new Map(store.nodes.map(n => [n.id, n]));
+	const targets = store.nodes.filter(n => targetIdSet.has(n.id));
+	const nowIso = new Date(nowMs).toISOString();
+	const byDateMap = new Map();
+	for (const n of targets) {
+		const archiveDate = resolveNodeArchiveDateLocal(n, nodeById, nowMs);
+		const ancestors = buildAncestorsLocal(n, nodeById);
+		const rec = {
+			...JSON.parse(JSON.stringify(n)),
+			archiveDate,
+			archivedAt: nowIso,
+			archiveReason: reason,
+			parentTitle: ancestors.length ? ancestors[ancestors.length - 1].title : '',
+			rootTitle: ancestors.length ? ancestors[0].title : (n.title || ''),
+			ancestors,
+		};
+		if (!byDateMap.has(archiveDate)) byDateMap.set(archiveDate, []);
+		byDateMap.get(archiveDate).push(rec);
+	}
+	const dates = [...byDateMap.keys()].sort((a, b) => b.localeCompare(a));
+	const byDate = {};
+	for (const dt of dates) {
+		byDate[dt] = byDateMap.get(dt).map(r => ({ id: r.id, title: r.title, status: r.status, kind: r.kind || 'plan' }));
+	}
+	if (dryRun) {
+		return {
+			ok: true,
+			dryRun: true,
+			count: targets.length,
+			archivedIds: targets.map(t => t.id),
+			dates,
+			files: dates.map(dt => `${dt.slice(0, 4)}/${dt.slice(5, 7)}/${dt}.json`),
+			byDate,
+		};
+	}
+
+	const dayUpdates = [];
+	const files = [];
+	for (const dt of dates) {
+		const fp = getArchiveDayPath(dt);
+		const [year, month] = dt.split('-');
+		const existing = readJsonSafeLocal(fp);
+		const merged = new Map();
+		for (const old of (Array.isArray(existing?.nodes) ? existing.nodes : [])) if (old?.id) merged.set(old.id, old);
+		for (const rec of byDateMap.get(dt)) merged.set(rec.id, rec);
+		const nodes = [...merged.values()].sort((a, b) => {
+			const ta = a.schedule?.startTime || '99:99';
+			const tb = b.schedule?.startTime || '99:99';
+			return ta !== tb ? ta.localeCompare(tb) : String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+		});
+		writeJsonAtomicLocal(fp, { version: 1, date: dt, year, month, updatedAt: nowIso, count: nodes.length, nodes });
+		const relPath = `${year}/${month}/${dt}.json`;
+		files.push(relPath);
+		dayUpdates.push({
+			date: dt,
+			year,
+			month,
+			count: nodes.length,
+			doneCount: nodes.filter(n => n.status === 'done').length,
+			overdueCount: nodes.filter(n => n.status !== 'done').length,
+			updatedAt: nowIso,
+			relPath,
+		});
+	}
+	updateArchiveIndexLocal(dayUpdates);
+
+	for (const n of store.nodes) {
+		if (targetIdSet.has(n.id)) continue;
+		if (n.parentId && targetIdSet.has(n.parentId)) {
+			let cur = nodeById.get(n.parentId);
+			const seen = new Set([n.id]);
+			while (cur && targetIdSet.has(cur.id) && !seen.has(cur.id)) {
+				seen.add(cur.id);
+				cur = cur.parentId ? nodeById.get(cur.parentId) : null;
+			}
+			n.parentId = cur && !targetIdSet.has(cur.id) ? cur.id : null;
+		}
+	}
+	store.nodes = store.nodes.filter(n => !targetIdSet.has(n.id));
+	savePlanFile(store);
+	return { ok: true, count: targets.length, archivedIds: targets.map(t => t.id), dates, files, byDate };
+}
+
+export function listArchiveLocal({ year = '', month = '', date = '', rebuild = false } = {}) {
+	if (date) {
+		const fp = getArchiveDayPath(date);
+		const parsed = readJsonSafeLocal(fp);
+		const nodes = Array.isArray(parsed?.nodes) ? parsed.nodes : [];
+		const [y, m] = String(date).split('-');
+		return {
+			ok: true,
+			archiveDir: getArchiveDir(),
+			date,
+			year: y || '',
+			month: m || '',
+			filePath: fp,
+			relPath: `${y}/${m}/${date}.json`,
+			updatedAt: parsed?.updatedAt || null,
+			count: nodes.length,
+			nodes,
+		};
+	}
+	const idxPath = getArchiveIndexPath();
+	let idx = !rebuild ? readJsonSafeLocal(idxPath) : null;
+	if (!idx || !Array.isArray(idx.days)) {
+		idx = scanArchiveDiskLocal();
+		if (idx.days.length || fs.existsSync(getArchiveDir())) writeJsonAtomicLocal(idxPath, idx);
+	}
+	let days = idx.days || [];
+	if (year) days = days.filter(d => d.year === String(year));
+	if (month) {
+		const mStr = String(month);
+		days = days.filter(d => (mStr.includes('-') ? `${d.year}-${d.month}` === mStr : d.month === mStr.padStart(2, '0')));
+	}
+	return { ok: true, archiveDir: getArchiveDir(), totalNodes: days.reduce((a, d) => a + d.count, 0), days };
+}
+
+export function restoreArchiveLocal(dateStr, nodeId = null) {
+	if (!isValidDateStr(dateStr)) throw new Error(`Invalid archive date: "${dateStr}"`);
+	const fp = getArchiveDayPath(dateStr);
+	const parsed = readJsonSafeLocal(fp);
+	const list = Array.isArray(parsed?.nodes) ? parsed.nodes : [];
+	if (!list.length) return { ok: true, restored: [], count: 0, date: dateStr };
+	const toRestore = nodeId ? list.filter(n => n.id === nodeId) : [...list];
+	if (!toRestore.length) return { ok: true, restored: [], count: 0, date: dateStr };
+
+	const store = loadPlanFile();
+	const existingIds = new Set(store.nodes.map(n => n.id));
+	const restored = [];
+	const sorted = [...toRestore].sort((a, b) => (a.ancestors?.length || 0) - (b.ancestors?.length || 0));
+	for (const raw of sorted) {
+		if (existingIds.has(raw.id)) continue;
+		const validParent = raw.parentId && existingIds.has(raw.parentId) ? raw.parentId : null;
+		const pos = computeNextPosLocal(store, validParent);
+		const clean = {
+			id: raw.id,
+			parentId: validParent,
+			kind: normalizeKind(raw.kind),
+			title: raw.title || '未命名计划',
+			note: raw.note || '',
+			deliverable: raw.deliverable || '',
+			criteria: raw.criteria || '',
+			status: VALID_STATUSES.has(raw.status) ? raw.status : 'todo',
+			prevStatus: VALID_STATUSES.has(raw.prevStatus) && raw.prevStatus !== 'done' ? raw.prevStatus : 'todo',
+			x: pos.x,
+			y: pos.y,
+			collapsed: false,
+			schedule: normalizeSchedule(raw.schedule),
+			docs: normalizeDocs(raw.docs),
+			order: store.nodes.length,
+			createdAt: raw.createdAt || new Date().toISOString(),
+			updatedAt: new Date().toISOString(),
+			completedAt: raw.status === 'done' ? (raw.completedAt || new Date().toISOString()) : null,
+		};
+		store.nodes.push(clean);
+		existingIds.add(clean.id);
+		restored.push(clean);
+	}
+	savePlanFile(store);
+
+	const restoreSet = new Set(toRestore.map(n => n.id));
+	const remaining = list.filter(n => !restoreSet.has(n.id));
+	const nowIso = new Date().toISOString();
+	const [year, month] = dateStr.split('-');
+	if (remaining.length) {
+		writeJsonAtomicLocal(fp, { version: 1, date: dateStr, year, month, updatedAt: nowIso, count: remaining.length, nodes: remaining });
+		updateArchiveIndexLocal([{
+			date: dateStr,
+			year,
+			month,
+			count: remaining.length,
+			doneCount: remaining.filter(n => n.status === 'done').length,
+			overdueCount: remaining.filter(n => n.status !== 'done').length,
+			updatedAt: nowIso,
+			relPath: `${year}/${month}/${dateStr}.json`,
+		}]);
+	}
+	else {
+		try { fs.unlinkSync(fp); } catch (_) {}
+		updateArchiveIndexLocal([], [dateStr]);
+	}
+	return { ok: true, restored, count: restored.length, date: dateStr };
+}
+
+export function updatePlanSettingsLocal(patch = {}) {
+	const store = loadPlanFile();
+	store.settings = normalizeSettingsLocal({ ...(store.settings || {}), ...patch });
+	savePlanFile(store);
+	let autoResult = null;
+	if (store.settings.autoArchiveEnabled) {
+		autoResult = archivePlansLocal({ mode: 'expired', days: store.settings.autoArchiveDays });
+	}
+	return { ok: true, settings: store.settings, autoResult };
 }

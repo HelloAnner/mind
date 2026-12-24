@@ -18,6 +18,7 @@ import {
 	updateGraphRelationLocal,
 } from './mind-graph.mjs';
 import {
+	archivePlansLocal,
 	attachPlanDocsLocal,
 	autoLayoutLocal,
 	buildPresetSchedule,
@@ -25,10 +26,13 @@ import {
 	deletePlanLocal,
 	detachPlanDocLocal,
 	getPlanLocal,
+	listArchiveLocal,
 	listPlansLocal,
 	movePlanLocal,
+	restoreArchiveLocal,
 	togglePlanDoneLocal,
 	updatePlanLocal,
+	updatePlanSettingsLocal,
 } from './mind-plan.mjs';
 
 const DEFAULT_PORT = parseInt(process.env.ZMIND_PORT || '23119', 10);
@@ -166,6 +170,12 @@ Commands:
                          Unlink a document from a plan node (alias: rm, unlink)
   plan doc list <ref>    List linked documents on a plan node
   plan layout            Auto-arrange all plans cleanly on the infinite canvas
+  plan archive           Archive expired plans (>3 days by default) into archive/YYYY/MM/YYYY-MM-DD.json
+                         [--days N] [--done] [--node <ref>] [--no-subtree] [--dry-run]
+  plan archive list      Browse archived plans [--year YYYY] [--month MM|YYYY-MM] [--date YYYY-MM-DD] [--rebuild]
+  plan archive restore <YYYY-MM-DD> [nodeId]
+                         Restore archived plan(s) from a day back onto the active canvas
+  plan archive config    Configure auto-archive [--auto on|off] [--days N]
   plan open | close      Open or close the 「我的计划」 board in Zotero UI
 
 PDF Source Provenance & Revision Workflow (for AI):
@@ -190,7 +200,7 @@ function parseArgs(argv) {
 		'parents', 'if-not-exists', 'allow-duplicate', 'root',
 		'delete-items', 'colored', 'include-orphans', 'any',
 		'delete-files', 'clear', 'clear-time', 'clear-deliverable', 'clear-criteria',
-		'keep-children', 'keep-pos',
+		'keep-children', 'keep-pos', 'done', 'dry-run', 'no-subtree', 'rebuild',
 	]);
 
 	function setFlag(k, v) {
@@ -1967,6 +1977,110 @@ async function main() {
 			let data = await tryBridge('POST', '/mind/plan/layout', { body: {} });
 			if (!data) data = autoLayoutLocal();
 			outputResult(data, asJson, (d) => console.log(`Auto-laid out ${d.count} plan node(s).`));
+			return;
+		}
+
+		if (action === 'archive') {
+			const sub = (rest[0] || '').toLowerCase();
+			if (sub === 'list' || sub === 'ls') {
+				const query = {};
+				if (flags.year && flags.year !== true) query.year = String(flags.year);
+				if (flags.month && flags.month !== true) query.month = String(flags.month);
+				if (flags.date && flags.date !== true) query.date = String(flags.date);
+				else if (rest[1] && /^\d{4}-\d{2}-\d{2}$/.test(rest[1])) query.date = rest[1];
+				if (flags.rebuild) query.rebuild = 'true';
+
+				let data = await tryBridge('GET', '/mind/plan/archive/list', { query });
+				if (!data) data = listArchiveLocal({ ...query, rebuild: Boolean(flags.rebuild) });
+				outputResult(data, asJson, (d) => {
+					if (d.date) {
+						console.log(`Archive ${d.date} (${d.count} plan node(s)) — ${d.filePath || d.relPath}`);
+						if (!d.nodes?.length) { console.log('(empty)'); return; }
+						for (const n of d.nodes) {
+							const st = n.status === 'done' ? '[✓]' : '[ ]';
+							const kind = n.kind === 'deliverable' ? '◆ ' : (n.kind === 'criterion' ? '◎ ' : '');
+							const parent = n.parentTitle ? `  (隶属: ${n.parentTitle})` : '';
+							console.log(`  ${st} ${kind}${n.title} [${n.id}]${parent}`);
+							if (n.deliverable) console.log(`      ◆ 产物: ${n.deliverable}`);
+							if (n.criteria) console.log(`      ◎ 标准: ${n.criteria}`);
+							if (n.docs?.length) console.log(`      📄 ${n.docs.map(doc => `[${doc.key}] ${doc.title}`).join(', ')}`);
+						}
+						return;
+					}
+					console.log(`Archive dir: ${d.archiveDir} (total ${d.totalNodes || 0} archived node(s))`);
+					if (!d.days?.length) { console.log('(no archived plans yet)'); return; }
+					let lastYm = '';
+					for (const day of d.days) {
+						const ym = `${day.year}/${day.month}`;
+						if (ym !== lastYm) {
+							console.log(`\n${day.year} 年 ${parseInt(day.month, 10)} 月 (${ym}/)`);
+							lastYm = ym;
+						}
+						console.log(`  ${day.date}.json  — ${day.count} 条 (完成 ${day.doneCount || 0})`);
+					}
+				});
+				return;
+			}
+
+			if (sub === 'restore') {
+				const dateStr = rest[1] || (flags.date && flags.date !== true ? String(flags.date) : '');
+				const nodeId = rest[2] || (flags.id && flags.id !== true ? String(flags.id) : null);
+				if (!dateStr) throw new Error('Usage: zmind plan archive restore <YYYY-MM-DD> [nodeId]');
+				let data = await tryBridge('POST', '/mind/plan/archive/restore', { body: { date: dateStr, id: nodeId } });
+				if (!data) data = restoreArchiveLocal(dateStr, nodeId);
+				outputResult(data, asJson, (d) => {
+					console.log(`Restored ${d.count} plan node(s) from ${d.date} back onto active canvas.`);
+				});
+				return;
+			}
+
+			if (sub === 'config' || sub === 'settings') {
+				const body = {};
+				if (flags.auto !== undefined && flags.auto !== true) {
+					const v = String(flags.auto).toLowerCase();
+					body.autoArchiveEnabled = !(v === 'off' || v === 'false' || v === '0');
+				}
+				if (flags.days !== undefined && flags.days !== true) {
+					body.autoArchiveDays = Number(flags.days);
+				}
+				let data = await tryBridge('POST', '/mind/plan/settings', { body });
+				if (!data) data = updatePlanSettingsLocal(body);
+				outputResult(data, asJson, (d) => {
+					const s = d.settings || {};
+					console.log(`Auto-archive: ${s.autoArchiveEnabled ? 'ON' : 'OFF'} (threshold: > ${s.autoArchiveDays || 3} days)`);
+					if (d.autoResult?.count > 0) {
+						console.log(`Auto-archived ${d.autoResult.count} expired plan node(s) into: ${d.autoResult.files.join(', ')}`);
+					}
+				});
+				return;
+			}
+
+			// Default: run archive (expired / done / specific node)
+			const nodeRef = (flags.node && flags.node !== true)
+				? String(flags.node)
+				: (rest[0] && !['expired', 'run'].includes(sub) ? rest[0] : null);
+			const mode = flags.done ? 'done' : (nodeRef ? 'node' : 'expired');
+			const body = {
+				mode,
+				days: flags.days !== undefined && flags.days !== true ? Number(flags.days) : undefined,
+				ref: nodeRef || undefined,
+				subtree: !flags['no-subtree'],
+				dryRun: Boolean(flags['dry-run']),
+			};
+			let data = await tryBridge('POST', '/mind/plan/archive', { body });
+			if (!data) data = archivePlansLocal(body);
+			outputResult(data, asJson, (d) => {
+				if (!d.count) {
+					console.log('No plan nodes matched for archiving.');
+					return;
+				}
+				console.log(`${d.dryRun ? '[DRY-RUN] Would archive' : 'Archived'} ${d.count} plan node(s) into ${d.files.length} daily file(s):`);
+				for (const dt of (d.dates || [])) {
+					const list = d.byDate?.[dt] || [];
+					console.log(`  archive/${dt.slice(0, 4)}/${dt.slice(5, 7)}/${dt}.json (${list.length})`);
+					for (const item of list) console.log(`    - ${item.title} [${item.id}]`);
+				}
+			});
 			return;
 		}
 

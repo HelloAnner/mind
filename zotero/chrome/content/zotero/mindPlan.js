@@ -38,7 +38,10 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 	let _initialized = false;
 	let _undoStack = [];
 	let _redoStack = [];
+	let _lastAutoArchive = null;
+	let _archiveCheckTimer = null;
 	const MAX_HISTORY = 50;
+	const DEFAULT_AUTO_ARCHIVE_DAYS = 3;
 
 	function cloneNodes(nodes) {
 		return JSON.parse(JSON.stringify(nodes || []));
@@ -81,6 +84,32 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		return PathUtils.join(getPlanDir(), 'plans.json');
 	}
 
+	function getArchiveDir() {
+		return PathUtils.join(getPlanDir(), 'archive');
+	}
+
+	function getArchiveIndexPath() {
+		return PathUtils.join(getArchiveDir(), 'index.json');
+	}
+
+	function getArchiveDayPath(dateStr) {
+		let m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || '').trim());
+		if (!m) {
+			let fallback = formatLocalDate(new Date());
+			m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(fallback);
+		}
+		return PathUtils.join(getArchiveDir(), m[1], m[2], `${m[1]}-${m[2]}-${m[3]}.json`);
+	}
+
+	function normalizeSettings(raw) {
+		let s = raw && typeof raw === 'object' ? raw : {};
+		let days = Number(s.autoArchiveDays);
+		return {
+			autoArchiveEnabled: s.autoArchiveEnabled !== false,
+			autoArchiveDays: Number.isFinite(days) && days >= 1 && days <= 365 ? Math.round(days) : DEFAULT_AUTO_ARCHIVE_DAYS,
+		};
+	}
+
 	function makeNodeID() {
 		let rand = Math.random().toString(36).slice(2, 8);
 		return `plan_${Date.now().toString(36)}_${rand}`;
@@ -91,6 +120,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			version: SCHEMA_VERSION,
 			updatedAt: new Date().toISOString(),
 			viewport: { x: 0, y: 0, zoom: 1 },
+			settings: normalizeSettings(null),
 			nodes: [],
 		};
 	}
@@ -174,6 +204,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 				y: Number.isFinite(Number(vp.y)) ? Number(vp.y) : 0,
 				zoom: Number.isFinite(zoom) && zoom >= 0.2 && zoom <= 3 ? zoom : 1,
 			},
+			settings: normalizeSettings(parsed.settings),
 			nodes,
 		};
 	}
@@ -206,6 +237,21 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 				else {
 					_store = emptyStore();
 					await IOUtils.writeUTF8(filePath, JSON.stringify(_store, null, 2));
+				}
+				if (_store.settings?.autoArchiveEnabled !== false) {
+					try {
+						let res = await archiveExpiredInternal(_store, {
+							days: _store.settings?.autoArchiveDays || DEFAULT_AUTO_ARCHIVE_DAYS,
+							reason: 'auto-expired',
+							emit: false,
+						});
+						if (res?.count > 0) {
+							_lastAutoArchive = res;
+						}
+					}
+					catch (ae) {
+						Zotero.logError(ae);
+					}
 				}
 			}
 			catch (e) {
@@ -993,6 +1039,489 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		schedulePersist(500);
 	}
 
+	// ---- Daily Archive Storage (archive/YYYY/MM/YYYY-MM-DD.json) ----
+
+	async function writeJsonAtomic(filePath, payload) {
+		let dir = PathUtils.parent(filePath);
+		await IOUtils.makeDirectory(dir, { ignoreExisting: true, createAncestors: true });
+		let tmpPath = `${filePath}.tmp`;
+		await IOUtils.writeUTF8(tmpPath, JSON.stringify(payload, null, 2));
+		await IOUtils.move(tmpPath, filePath);
+	}
+
+	async function readJsonSafe(filePath) {
+		try {
+			if (await IOUtils.exists(filePath)) {
+				return JSON.parse(await IOUtils.readUTF8(filePath));
+			}
+		}
+		catch (e) {
+			Zotero.logError(e);
+		}
+		return null;
+	}
+
+	function isValidDateStr(s) {
+		return typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s.trim());
+	}
+
+	function resolveNodeArchiveDate(node, nodeById, nowMs = Date.now()) {
+		if (isValidDateStr(node?.schedule?.endDate)) return node.schedule.endDate.trim();
+		if (isValidDateStr(node?.schedule?.date)) return node.schedule.date.trim();
+		// Inherit nearest scheduled ancestor's date so unscheduled subtasks stay with their plan day
+		let cur = node?.parentId ? nodeById.get(node.parentId) : null;
+		let seen = new Set([node?.id]);
+		while (cur && !seen.has(cur.id)) {
+			seen.add(cur.id);
+			if (isValidDateStr(cur.schedule?.endDate)) return cur.schedule.endDate.trim();
+			if (isValidDateStr(cur.schedule?.date)) return cur.schedule.date.trim();
+			cur = cur.parentId ? nodeById.get(cur.parentId) : null;
+		}
+		for (let iso of [node?.completedAt, node?.updatedAt, node?.createdAt]) {
+			if (typeof iso === 'string' && isValidDateStr(iso.slice(0, 10))) {
+				return iso.slice(0, 10);
+			}
+		}
+		return formatLocalDate(new Date(nowMs));
+	}
+
+	function buildAncestorsChain(node, nodeById) {
+		let chain = [];
+		let seen = new Set([node.id]);
+		let cur = node.parentId ? nodeById.get(node.parentId) : null;
+		while (cur && !seen.has(cur.id)) {
+			seen.add(cur.id);
+			chain.unshift({ id: cur.id, title: cur.title || '未命名计划' });
+			cur = cur.parentId ? nodeById.get(cur.parentId) : null;
+		}
+		return chain;
+	}
+
+	function isExpiredBeyondDays(node, days = DEFAULT_AUTO_ARCHIVE_DAYS, nowMs = Date.now()) {
+		let ev = evaluateNodeTime(node, nowMs);
+		if (!ev.hasSchedule || ev.endMs === null) return false;
+		let thresholdMs = Math.max(1, Number(days) || DEFAULT_AUTO_ARCHIVE_DAYS) * 24 * 3600 * 1000;
+		return (nowMs - ev.endMs) > thresholdMs;
+	}
+
+	function collectExpiredArchiveIDs(store, days = DEFAULT_AUTO_ARCHIVE_DAYS, nowMs = Date.now()) {
+		if (!store?.nodes?.length) return new Set();
+		let nodeById = new Map(store.nodes.map(n => [n.id, n]));
+		let childrenMap = new Map();
+		for (let n of store.nodes) {
+			let p = n.parentId && nodeById.has(n.parentId) ? n.parentId : null;
+			if (!childrenMap.has(p)) childrenMap.set(p, []);
+			childrenMap.get(p).push(n);
+		}
+		let expiredDirect = new Set();
+		let activeDirect = new Set();
+		for (let n of store.nodes) {
+			if (n.schedule?.date) {
+				if (isExpiredBeyondDays(n, days, nowMs)) expiredDirect.add(n.id);
+				else activeDirect.add(n.id);
+			}
+		}
+		if (!expiredDirect.size) return new Set();
+
+		let hasActiveDescendantCache = new Map();
+		const hasActiveDescendant = (id, stack = new Set()) => {
+			if (hasActiveDescendantCache.has(id)) return hasActiveDescendantCache.get(id);
+			if (stack.has(id)) return false;
+			stack.add(id);
+			let kids = childrenMap.get(id) || [];
+			let res = false;
+			for (let k of kids) {
+				if (activeDirect.has(k.id) || hasActiveDescendant(k.id, stack)) {
+					res = true;
+					break;
+				}
+			}
+			hasActiveDescendantCache.set(id, res);
+			return res;
+		};
+
+		let archiveIDs = new Set(expiredDirect);
+		// Include unscheduled descendants of expired nodes as long as they don't hold active/future schedules
+		let changed = true;
+		while (changed) {
+			changed = false;
+			for (let n of store.nodes) {
+				if (archiveIDs.has(n.id) || activeDirect.has(n.id)) continue;
+				if (n.parentId && archiveIDs.has(n.parentId) && !hasActiveDescendant(n.id)) {
+					archiveIDs.add(n.id);
+					changed = true;
+				}
+			}
+		}
+		return archiveIDs;
+	}
+
+	function countArchiveEligible(days = null, nowMs = Date.now()) {
+		if (!_store) return { expiredCount: 0, doneCount: 0 };
+		let d = days ?? (_store.settings?.autoArchiveDays || DEFAULT_AUTO_ARCHIVE_DAYS);
+		let expiredIDs = collectExpiredArchiveIDs(_store, d, nowMs);
+		let doneCount = 0;
+		for (let n of _store.nodes) {
+			if (n.status === 'done') doneCount++;
+		}
+		return { expiredCount: expiredIDs.size, doneCount };
+	}
+
+	async function scanArchiveDiskIndex() {
+		let archiveDir = getArchiveDir();
+		let days = [];
+		if (!(await IOUtils.exists(archiveDir))) {
+			return { version: SCHEMA_VERSION, updatedAt: new Date().toISOString(), totalNodes: 0, days: [] };
+		}
+		let yearEntries = [];
+		try { yearEntries = await IOUtils.getChildren(archiveDir); } catch (_) {}
+		for (let yp of yearEntries) {
+			let yName = PathUtils.filename(yp);
+			if (!/^\d{4}$/.test(yName)) continue;
+			let monthEntries = [];
+			try { monthEntries = await IOUtils.getChildren(yp); } catch (_) {}
+			for (let mp of monthEntries) {
+				let mName = PathUtils.filename(mp);
+				if (!/^\d{2}$/.test(mName)) continue;
+				let fileEntries = [];
+				try { fileEntries = await IOUtils.getChildren(mp); } catch (_) {}
+				for (let fp of fileEntries) {
+					let fName = PathUtils.filename(fp);
+					let dm = /^(\d{4}-\d{2}-\d{2})\.json$/.exec(fName);
+					if (!dm) continue;
+					let parsed = await readJsonSafe(fp);
+					let list = Array.isArray(parsed?.nodes) ? parsed.nodes : [];
+					if (!list.length) continue;
+					let doneCount = list.filter(n => n.status === 'done').length;
+					let overdueCount = list.filter(n => n.status !== 'done').length;
+					days.push({
+						date: dm[1],
+						year: yName,
+						month: mName,
+						count: list.length,
+						doneCount,
+						overdueCount,
+						updatedAt: parsed.updatedAt || new Date().toISOString(),
+						relPath: `${yName}/${mName}/${fName}`,
+					});
+				}
+			}
+		}
+		days.sort((a, b) => b.date.localeCompare(a.date));
+		let totalNodes = days.reduce((acc, d) => acc + d.count, 0);
+		return {
+			version: SCHEMA_VERSION,
+			updatedAt: new Date().toISOString(),
+			totalNodes,
+			days,
+		};
+	}
+
+	async function getArchiveIndex({ rebuild = false } = {}) {
+		await ensureLoaded();
+		let idxPath = getArchiveIndexPath();
+		if (!rebuild) {
+			let cached = await readJsonSafe(idxPath);
+			if (cached && Array.isArray(cached.days)) return cached;
+		}
+		let rebuilt = await scanArchiveDiskIndex();
+		if (rebuilt.days.length || await IOUtils.exists(getArchiveDir())) {
+			try { await writeJsonAtomic(idxPath, rebuilt); } catch (_) {}
+		}
+		return rebuilt;
+	}
+
+	async function updateArchiveIndexEntries(dayUpdates, removedDates = []) {
+		let idx = await getArchiveIndex({ rebuild: false });
+		let map = new Map((idx.days || []).map(d => [d.date, d]));
+		for (let dt of removedDates) map.delete(dt);
+		for (let entry of dayUpdates) {
+			if (entry.count > 0) map.set(entry.date, entry);
+			else map.delete(entry.date);
+		}
+		let days = [...map.values()].sort((a, b) => b.date.localeCompare(a.date));
+		let next = {
+			version: SCHEMA_VERSION,
+			updatedAt: new Date().toISOString(),
+			totalNodes: days.reduce((acc, d) => acc + d.count, 0),
+			days,
+		};
+		await writeJsonAtomic(getArchiveIndexPath(), next);
+		return next;
+	}
+
+	async function getArchiveDay(dateStr) {
+		await ensureLoaded();
+		if (!isValidDateStr(dateStr)) return { version: SCHEMA_VERSION, date: String(dateStr || ''), count: 0, nodes: [] };
+		let fp = getArchiveDayPath(dateStr);
+		let parsed = await readJsonSafe(fp);
+		let nodes = Array.isArray(parsed?.nodes) ? parsed.nodes : [];
+		let [year, month] = dateStr.split('-');
+		return {
+			version: SCHEMA_VERSION,
+			date: dateStr,
+			year,
+			month,
+			filePath: fp,
+			relPath: `${year}/${month}/${dateStr}.json`,
+			updatedAt: parsed?.updatedAt || null,
+			count: nodes.length,
+			nodes,
+		};
+	}
+
+	async function archiveNodesInternal(store, targetIdSet, { reason = 'manual-node', nowMs = Date.now(), dryRun = false, emit = true } = {}) {
+		if (!store?.nodes?.length || !targetIdSet?.size) {
+			return { ok: true, count: 0, archivedIds: [], dates: [], files: [], byDate: {} };
+		}
+		let nodeById = new Map(store.nodes.map(n => [n.id, n]));
+		let targets = store.nodes.filter(n => targetIdSet.has(n.id));
+		if (!targets.length) {
+			return { ok: true, count: 0, archivedIds: [], dates: [], files: [], byDate: {} };
+		}
+
+		let nowIso = new Date(nowMs).toISOString();
+		let byDateMap = new Map();
+		for (let n of targets) {
+			let archiveDate = resolveNodeArchiveDate(n, nodeById, nowMs);
+			let ancestors = buildAncestorsChain(n, nodeById);
+			let rec = {
+				...JSON.parse(JSON.stringify(n)),
+				archiveDate,
+				archivedAt: nowIso,
+				archiveReason: reason,
+				parentTitle: ancestors.length ? ancestors[ancestors.length - 1].title : '',
+				rootTitle: ancestors.length ? ancestors[0].title : (n.title || ''),
+				ancestors,
+			};
+			if (!byDateMap.has(archiveDate)) byDateMap.set(archiveDate, []);
+			byDateMap.get(archiveDate).push(rec);
+		}
+
+		let dates = [...byDateMap.keys()].sort((a, b) => b.localeCompare(a));
+		let byDateSummary = {};
+		for (let dt of dates) {
+			byDateSummary[dt] = byDateMap.get(dt).map(r => ({ id: r.id, title: r.title, status: r.status, kind: r.kind || 'plan' }));
+		}
+		if (dryRun) {
+			return {
+				ok: true,
+				dryRun: true,
+				count: targets.length,
+				archivedIds: targets.map(t => t.id),
+				dates,
+				files: dates.map(dt => `${dt.slice(0, 4)}/${dt.slice(5, 7)}/${dt}.json`),
+				byDate: byDateSummary,
+			};
+		}
+
+		if (reason !== 'auto-expired') recordUndoSnapshot();
+
+		let dayUpdates = [];
+		let files = [];
+		for (let dt of dates) {
+			let fp = getArchiveDayPath(dt);
+			let [year, month] = dt.split('-');
+			let existing = await readJsonSafe(fp);
+			let mergedMap = new Map();
+			for (let old of (Array.isArray(existing?.nodes) ? existing.nodes : [])) {
+				if (old?.id) mergedMap.set(old.id, old);
+			}
+			for (let rec of byDateMap.get(dt)) {
+				mergedMap.set(rec.id, rec);
+			}
+			let mergedNodes = [...mergedMap.values()].sort((a, b) => {
+				let ta = a.schedule?.startTime || '99:99';
+				let tb = b.schedule?.startTime || '99:99';
+				if (ta !== tb) return ta.localeCompare(tb);
+				return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+			});
+			let dayPayload = {
+				version: SCHEMA_VERSION,
+				date: dt,
+				year,
+				month,
+				updatedAt: nowIso,
+				count: mergedNodes.length,
+				nodes: mergedNodes,
+			};
+			await writeJsonAtomic(fp, dayPayload);
+			let relPath = `${year}/${month}/${dt}.json`;
+			files.push(relPath);
+			dayUpdates.push({
+				date: dt,
+				year,
+				month,
+				count: mergedNodes.length,
+				doneCount: mergedNodes.filter(n => n.status === 'done').length,
+				overdueCount: mergedNodes.filter(n => n.status !== 'done').length,
+				updatedAt: nowIso,
+				relPath,
+			});
+		}
+
+		await updateArchiveIndexEntries(dayUpdates);
+
+		// Promote any surviving children whose parent was archived to nearest surviving ancestor
+		for (let n of store.nodes) {
+			if (targetIdSet.has(n.id)) continue;
+			if (n.parentId && targetIdSet.has(n.parentId)) {
+				let cur = nodeById.get(n.parentId);
+				let seen = new Set([n.id]);
+				while (cur && targetIdSet.has(cur.id) && !seen.has(cur.id)) {
+					seen.add(cur.id);
+					cur = cur.parentId ? nodeById.get(cur.parentId) : null;
+				}
+				n.parentId = cur && !targetIdSet.has(cur.id) ? cur.id : null;
+			}
+		}
+
+		store.nodes = store.nodes.filter(n => !targetIdSet.has(n.id));
+		await persistNow(false);
+		if (emit) emitUpdated('archive');
+		return {
+			ok: true,
+			count: targets.length,
+			archivedIds: targets.map(t => t.id),
+			dates,
+			files,
+			byDate: byDateSummary,
+		};
+	}
+
+	async function archiveExpiredInternal(store, { days = null, reason = 'manual-expired', dryRun = false, emit = true, nowMs = Date.now() } = {}) {
+		let d = days ?? (store?.settings?.autoArchiveDays || DEFAULT_AUTO_ARCHIVE_DAYS);
+		let ids = collectExpiredArchiveIDs(store, d, nowMs);
+		return archiveNodesInternal(store, ids, { reason, nowMs, dryRun, emit });
+	}
+
+	async function archiveExpired({ days = null, reason = 'manual-expired', dryRun = false } = {}) {
+		let store = await ensureLoaded();
+		return archiveExpiredInternal(store, { days, reason, dryRun, emit: true });
+	}
+
+	async function archiveCompleted({ dryRun = false } = {}) {
+		let store = await ensureLoaded();
+		let ids = new Set(store.nodes.filter(n => n.status === 'done').map(n => n.id));
+		return archiveNodesInternal(store, ids, { reason: 'manual-done', dryRun, emit: true });
+	}
+
+	async function archiveNode(id, { includeSubtree = true, dryRun = false } = {}) {
+		let store = await ensureLoaded();
+		let target = store.nodes.find(n => n.id === id);
+		if (!target) return { ok: true, count: 0, archivedIds: [], dates: [], files: [], byDate: {} };
+		let ids = new Set([target.id]);
+		if (includeSubtree) {
+			for (let cid of getDescendantIDs(target.id)) ids.add(cid);
+		}
+		return archiveNodesInternal(store, ids, { reason: 'manual-node', dryRun, emit: true });
+	}
+
+	async function restoreArchived(dateStr, nodeId = null, measuredSizes = null) {
+		let store = await ensureLoaded();
+		if (!isValidDateStr(dateStr)) throw new Error(`Invalid archive date: "${dateStr}"`);
+		let fp = getArchiveDayPath(dateStr);
+		let parsed = await readJsonSafe(fp);
+		let list = Array.isArray(parsed?.nodes) ? parsed.nodes : [];
+		if (!list.length) return { ok: true, restored: [], count: 0 };
+
+		let toRestore = nodeId ? list.filter(n => n.id === nodeId) : [...list];
+		if (!toRestore.length) return { ok: true, restored: [], count: 0 };
+		let restoreSet = new Set(toRestore.map(n => n.id));
+		let remaining = list.filter(n => !restoreSet.has(n.id));
+
+		recordUndoSnapshot();
+		let existingIds = new Set(store.nodes.map(n => n.id));
+		let restored = [];
+		// Restore parents before children when restoring a whole day
+		let sortedRestore = [...toRestore].sort((a, b) => (a.ancestors?.length || 0) - (b.ancestors?.length || 0));
+		for (let raw of sortedRestore) {
+			if (existingIds.has(raw.id)) continue;
+			let clean = normalizeNode(raw, store.nodes.length);
+			if (!clean) continue;
+			let validParent = clean.parentId && existingIds.has(clean.parentId) ? clean.parentId : null;
+			clean.parentId = validParent;
+			let pos = computeNextPosition(validParent, measuredSizes);
+			clean.x = pos.x;
+			clean.y = pos.y;
+			clean.updatedAt = new Date().toISOString();
+			store.nodes.push(clean);
+			existingIds.add(clean.id);
+			restored.push(clean);
+		}
+
+		let nowIso = new Date().toISOString();
+		let [year, month] = dateStr.split('-');
+		if (remaining.length) {
+			await writeJsonAtomic(fp, {
+				version: SCHEMA_VERSION,
+				date: dateStr,
+				year,
+				month,
+				updatedAt: nowIso,
+				count: remaining.length,
+				nodes: remaining,
+			});
+			await updateArchiveIndexEntries([{
+				date: dateStr,
+				year,
+				month,
+				count: remaining.length,
+				doneCount: remaining.filter(n => n.status === 'done').length,
+				overdueCount: remaining.filter(n => n.status !== 'done').length,
+				updatedAt: nowIso,
+				relPath: `${year}/${month}/${dateStr}.json`,
+			}]);
+		}
+		else {
+			try { await IOUtils.remove(fp, { ignoreAbsent: true }); } catch (_) {}
+			await updateArchiveIndexEntries([], [dateStr]);
+		}
+
+		await persistNow(false);
+		emitUpdated('restore');
+		return { ok: true, restored, count: restored.length, date: dateStr };
+	}
+
+	async function updateSettings(patch = {}) {
+		let store = await ensureLoaded();
+		let next = normalizeSettings({ ...(store.settings || {}), ...patch });
+		store.settings = next;
+		await persistNow(false);
+		let autoResult = null;
+		if (next.autoArchiveEnabled) {
+			autoResult = await archiveExpiredInternal(store, {
+				days: next.autoArchiveDays,
+				reason: 'auto-expired',
+				emit: false,
+			});
+		}
+		emitUpdated('settings');
+		return { settings: next, autoResult };
+	}
+
+	function consumeLastAutoArchive() {
+		let res = _lastAutoArchive;
+		_lastAutoArchive = null;
+		return res;
+	}
+
+	async function revealArchiveDir() {
+		let dir = getArchiveDir();
+		await IOUtils.makeDirectory(dir, { ignoreExisting: true, createAncestors: true });
+		try {
+			let f = Zotero.File.pathToFile(dir);
+			if (f?.exists()) {
+				f.reveal();
+				return true;
+			}
+		}
+		catch (e) {
+			Zotero.logError(e);
+		}
+		return false;
+	}
+
 	// ---- Zotero Document Search & Jump ----
 
 	async function searchDocuments(query = '', limit = 18) {
@@ -1090,10 +1619,26 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		if (_initialized) return;
 		_initialized = true;
 		void ensureLoaded();
+		// Periodically sweep newly >3-day-expired plans every 30 minutes
+		if (_archiveCheckTimer) clearInterval(_archiveCheckTimer);
+		_archiveCheckTimer = setInterval(() => {
+			if (!_store || _store.settings?.autoArchiveEnabled === false) return;
+			void archiveExpiredInternal(_store, {
+				days: _store.settings?.autoArchiveDays || DEFAULT_AUTO_ARCHIVE_DAYS,
+				reason: 'auto-expired',
+				emit: true,
+			}).then(res => {
+				if (res?.count > 0) _lastAutoArchive = res;
+			}).catch(e => Zotero.logError(e));
+		}, 30 * 60 * 1000);
 		window.addEventListener('unload', () => {
 			if (_saveTimer) {
 				clearTimeout(_saveTimer);
 				_saveTimer = null;
+			}
+			if (_archiveCheckTimer) {
+				clearInterval(_archiveCheckTimer);
+				_archiveCheckTimer = null;
 			}
 		});
 	}
@@ -1108,6 +1653,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 	return {
 		getPlanDir,
 		getPlanPath,
+		getArchiveDir,
+		getArchiveIndexPath,
+		getArchiveDayPath,
 		ensureLoaded,
 		reload,
 		persistNow,
@@ -1130,6 +1678,16 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		autoLayout,
 		estimateNodeSize,
 		normalizeKind,
+		countArchiveEligible,
+		archiveExpired,
+		archiveCompleted,
+		archiveNode,
+		getArchiveIndex,
+		getArchiveDay,
+		restoreArchived,
+		updateSettings,
+		consumeLastAutoArchive,
+		revealArchiveDir,
 		recordUndoSnapshot,
 		undo,
 		redo,

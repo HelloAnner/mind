@@ -2600,6 +2600,80 @@
 			return { ok: true, count: store.nodes.length };
 		},
 
+		'POST /mind/plan/archive': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let store = await mp.getState();
+			let body = req.data || {};
+			let mode = String(body.mode || (body.done ? 'done' : (body.ref || body.id ? 'node' : 'expired'))).toLowerCase();
+			let dryRun = Boolean(body.dryRun);
+			if (mode === 'done') {
+				return await mp.archiveCompleted({ dryRun });
+			}
+			if (mode === 'node') {
+				let ref = String(body.id || body.ref || '').trim();
+				if (!ref) throw new Error('id/ref is required when archiving a specific node.');
+				let ql = ref.toLowerCase();
+				let target = store.nodes.find(n => n.id === ref)
+					|| (() => { let m = store.nodes.filter(n => n.id.toLowerCase().startsWith(ql)); return m.length === 1 ? m[0] : null; })()
+					|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase() === ql); return m.length === 1 ? m[0] : null; })()
+					|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql)); if (m.length > 1) throw new Error(`Ambiguous plan reference "${ref}"`); return m[0] || null; })();
+				if (!target) throw new Error(`Plan node not found: "${ref}"`);
+				return await mp.archiveNode(target.id, { includeSubtree: body.subtree !== false, dryRun });
+			}
+			let days = body.days !== undefined && body.days !== null ? Number(body.days) : null;
+			return await mp.archiveExpired({ days, reason: 'manual-expired', dryRun });
+		},
+
+		'GET /mind/plan/archive/list': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let date = String(req.searchParams.get('date') || '').trim();
+			let year = String(req.searchParams.get('year') || '').trim();
+			let month = String(req.searchParams.get('month') || '').trim();
+			let rebuild = req.searchParams.get('rebuild') === 'true' || req.searchParams.get('rebuild') === '1';
+			if (date) {
+				let day = await mp.getArchiveDay(date);
+				return { ok: true, archiveDir: mp.getArchiveDir(), ...day };
+			}
+			let idx = await mp.getArchiveIndex({ rebuild });
+			let days = idx.days || [];
+			if (year) days = days.filter(d => d.year === year);
+			if (month) {
+				let mNorm = month.includes('-') ? month : `${year || ''}-${month.padStart(2, '0')}`;
+				days = days.filter(d => (month.includes('-') ? `${d.year}-${d.month}` === mNorm : d.month === month.padStart(2, '0')));
+			}
+			return {
+				ok: true,
+				archiveDir: mp.getArchiveDir(),
+				totalNodes: days.reduce((acc, d) => acc + d.count, 0),
+				days,
+			};
+		},
+
+		'POST /mind/plan/archive/restore': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let body = req.data || {};
+			let date = String(body.date || '').trim();
+			let id = body.id ? String(body.id).trim() : null;
+			if (!date) throw new Error('date (YYYY-MM-DD) is required.');
+			let mv = Zotero.getMainWindow()?.ZoteroMindPlanView;
+			let measuredSizes = mv?.isOpen ? mv.measureNodes?.() : null;
+			return await mp.restoreArchived(date, id, measuredSizes);
+		},
+
+		'POST /mind/plan/settings': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let body = req.data || {};
+			let patch = {};
+			if (body.autoArchiveEnabled !== undefined) patch.autoArchiveEnabled = Boolean(body.autoArchiveEnabled);
+			if (body.autoArchiveDays !== undefined) patch.autoArchiveDays = Number(body.autoArchiveDays);
+			let res = await mp.updateSettings(patch);
+			return { ok: true, ...res };
+		},
+
 		'POST /mind/plan/open': async () => {
 			let mv = Zotero.getMainWindow()?.ZoteroMindPlanView;
 			if (!mv) throw new Error('ZoteroMindPlanView is not available.');

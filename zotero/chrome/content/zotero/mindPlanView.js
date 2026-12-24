@@ -36,6 +36,10 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 	let _searchInputEl = null;
 	let _zoomLabelEl = null;
 	let _focusLiveBtnEl = null;
+	let _archiveBtnEl = null;
+	let _archiveBadgeEl = null;
+	let _toastEl = null;
+	let _toastTimer = null;
 
 	let _isOpen = false;
 	let _store = null;
@@ -49,9 +53,16 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 	let _searchQuery = '';
 	let _focusLiveIdx = 0;
 
-	// Anchored floating popover state: null | { type: 'time' | 'docs' | 'menu', nodeId, anchorX, anchorY, showEndDate?: boolean }
+	// Anchored floating popover state: null | { type: 'time' | 'docs' | 'spec' | 'menu' | 'archive', nodeId?, anchorX, anchorY, showEndDate?: boolean }
 	let _popover = null;
 	let _docSearchTimer = null;
+	let _archiveUiState = {
+		index: null,
+		loading: false,
+		selectedYear: 'all',
+		expandedDates: new Set(),
+		dayCache: new Map(),
+	};
 
 	// Camera state
 	let _camX = 0;
@@ -373,6 +384,30 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			renderCanvas();
 		});
 
+		_archiveBadgeEl = h('span', { className: 'zmp-archive-badge', hidden: true });
+		_archiveBtnEl = h('button', {
+			type: 'button',
+			className: 'zmp-ghost-btn zmp-archive-btn',
+			title: '归档过期/已完成计划（按 年/月/日 独立保存）',
+		},
+			svgIcon([
+				['rect', { x: '2', y: '2.8', width: '12', height: '3.2', rx: '0.9' }],
+				['path', { d: 'M3.2 6v6.4a1.2 1.2 0 0 0 1.2 1.2h7.2a1.2 1.2 0 0 0 1.2-1.2V6' }],
+				['path', { d: 'M6.4 9.2h3.2' }],
+			]),
+			h('span', null, '归档'),
+			_archiveBadgeEl,
+		);
+		_archiveBtnEl.addEventListener('click', (e) => {
+			e.stopPropagation();
+			if (_popover?.type === 'archive') {
+				closePopover();
+				return;
+			}
+			let rect = _archiveBtnEl.getBoundingClientRect();
+			openArchivePopover(rect.right - 356, rect.bottom + 8);
+		});
+
 		let layoutBtn = h('button', {
 			type: 'button',
 			className: 'zmp-ghost-btn',
@@ -422,6 +457,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 					svgIcon([['circle', { cx: '7.2', cy: '7.2', r: '4.6' }], ['path', { d: 'M10.8 10.8L14 14' }]]),
 					_searchInputEl,
 				),
+				_archiveBtnEl,
 				layoutBtn,
 				newRootBtn,
 				closeBtn,
@@ -494,11 +530,14 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 
 		_popoverLayerEl = h('div', { className: 'zmp-popover-layer' });
 
+		_toastEl = h('div', { className: 'zmp-toast', hidden: true });
+
 		_stageEl = h('div', { className: 'zmp-stage' },
 			_worldEl,
 			_emptyEl,
 			hud,
 			kbdHint,
+			_toastEl,
 			_popoverLayerEl,
 		);
 
@@ -738,6 +777,11 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 
 		if (_focusLiveBtnEl) {
 			_focusLiveBtnEl.hidden = sum.activeNow === 0;
+		}
+		if (_archiveBadgeEl && ZoteroMindPlan.countArchiveEligible) {
+			let { expiredCount } = ZoteroMindPlan.countArchiveEligible();
+			_archiveBadgeEl.hidden = expiredCount === 0;
+			_archiveBadgeEl.textContent = expiredCount > 0 ? String(expiredCount) : '';
 		}
 
 		const filters = [
@@ -1316,10 +1360,64 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		popEl.style.top = `${Math.round(top)}px`;
 	}
 
+	function showToast(msg, durationMs = 3200) {
+		if (!_toastEl || !msg) return;
+		if (_toastTimer) {
+			clearTimeout(_toastTimer);
+			_toastTimer = null;
+		}
+		_toastEl.textContent = String(msg);
+		_toastEl.hidden = false;
+		_toastEl.classList.add('is-visible');
+		_toastTimer = setTimeout(() => {
+			_toastTimer = null;
+			if (_toastEl) {
+				_toastEl.classList.remove('is-visible');
+				_toastEl.hidden = true;
+			}
+		}, durationMs);
+	}
+
+	function openArchivePopover(clientX, clientY) {
+		flushActiveEditor({ rerender: false });
+		_popover = {
+			type: 'archive',
+			nodeId: null,
+			anchorX: clientX,
+			anchorY: clientY,
+		};
+		_archiveUiState.loading = true;
+		renderPopover();
+		void loadArchiveIndexIntoPopover();
+	}
+
+	async function loadArchiveIndexIntoPopover({ rebuild = false } = {}) {
+		_archiveUiState.loading = true;
+		try {
+			let idx = await ZoteroMindPlan.getArchiveIndex({ rebuild });
+			_archiveUiState.index = idx;
+			_archiveUiState.dayCache.clear();
+		}
+		catch (e) {
+			Zotero.logError(e);
+		}
+		finally {
+			_archiveUiState.loading = false;
+		}
+		if (_popover?.type === 'archive') renderPopover();
+	}
+
 	function renderPopover() {
 		if (!_popoverLayerEl) return;
 		if (!_popover || !_store) {
 			_popoverLayerEl.textContent = '';
+			return;
+		}
+		if (_popover.type === 'archive') {
+			let popEl = buildArchivePopover();
+			popEl.addEventListener('mousedown', (e) => e.stopPropagation());
+			_popoverLayerEl.replaceChildren(popEl);
+			positionPopoverEl(popEl, _popover.anchorX, _popover.anchorY);
 			return;
 		}
 		let node = _store.nodes.find(n => n.id === _popover.nodeId);
@@ -1337,6 +1435,229 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		popEl.addEventListener('mousedown', (e) => e.stopPropagation());
 		_popoverLayerEl.replaceChildren(popEl);
 		positionPopoverEl(popEl, _popover.anchorX, _popover.anchorY);
+	}
+
+	function buildArchivePopover() {
+		let settings = _store?.settings || { autoArchiveEnabled: true, autoArchiveDays: 3 };
+		let daysThreshold = settings.autoArchiveDays || 3;
+		let eligible = ZoteroMindPlan.countArchiveEligible(daysThreshold);
+		let idx = _archiveUiState.index;
+		let allDays = Array.isArray(idx?.days) ? idx.days : [];
+		let years = [...new Set(allDays.map(d => d.year))].sort((a, b) => b.localeCompare(a));
+		if (_archiveUiState.selectedYear !== 'all' && !years.includes(_archiveUiState.selectedYear)) {
+			_archiveUiState.selectedYear = 'all';
+		}
+
+		let openDirBtn = h('button', {
+			type: 'button',
+			className: 'zmp-pop-clear',
+			title: '在访达中打开 archive 目录',
+		}, '打开目录');
+		openDirBtn.addEventListener('click', () => {
+			void ZoteroMindPlan.revealArchiveDir();
+		});
+
+		let autoToggleBtn = h('button', {
+			type: 'button',
+			className: `zmp-switch${settings.autoArchiveEnabled ? ' is-on' : ''}`,
+			'aria-pressed': settings.autoArchiveEnabled ? 'true' : 'false',
+			title: `自动归档过期超过 ${daysThreshold} 天的计划`,
+		}, h('span', { className: 'zmp-switch-thumb' }));
+		autoToggleBtn.addEventListener('click', async () => {
+			let res = await ZoteroMindPlan.updateSettings({ autoArchiveEnabled: !settings.autoArchiveEnabled });
+			_store = await ZoteroMindPlan.getState();
+			if (res?.autoResult?.count > 0) {
+				showToast(`已自动归档 ${res.autoResult.count} 条过期超 ${daysThreshold} 天的计划`);
+				await loadArchiveIndexIntoPopover();
+			}
+			else if (_popover?.type === 'archive') {
+				renderPopover();
+			}
+		});
+
+		let sweepExpiredBtn = h('button', {
+			type: 'button',
+			className: `zmp-pop-archive-act${eligible.expiredCount > 0 ? ' is-highlight' : ''}`,
+			disabled: eligible.expiredCount === 0,
+		}, `归档过期 ≥${daysThreshold}天 (${eligible.expiredCount})`);
+		sweepExpiredBtn.addEventListener('click', async () => {
+			let res = await ZoteroMindPlan.archiveExpired({ days: daysThreshold, reason: 'manual-expired' });
+			if (res?.count > 0) {
+				showToast(`已归档 ${res.count} 条过期计划 → archive/${res.files[0]}${res.files.length > 1 ? ` 等 ${res.files.length} 个文件` : ''}`);
+				await loadArchiveIndexIntoPopover();
+			}
+		});
+
+		let sweepDoneBtn = h('button', {
+			type: 'button',
+			className: 'zmp-pop-archive-act',
+			disabled: eligible.doneCount === 0,
+		}, `归档已完成 (${eligible.doneCount})`);
+		sweepDoneBtn.addEventListener('click', async () => {
+			let res = await ZoteroMindPlan.archiveCompleted();
+			if (res?.count > 0) {
+				showToast(`已归档 ${res.count} 条已完成计划 → archive/${res.files[0]}${res.files.length > 1 ? ` 等 ${res.files.length} 个文件` : ''}`);
+				await loadArchiveIndexIntoPopover();
+			}
+		});
+
+		let yearTabsEl = null;
+		if (years.length > 1) {
+			yearTabsEl = h('div', { className: 'zmp-archive-years' },
+				h('button', {
+					type: 'button',
+					className: `zmp-archive-year-pill${_archiveUiState.selectedYear === 'all' ? ' is-active' : ''}`,
+				}, '全部年份'),
+				...years.map(y => h('button', {
+					type: 'button',
+					className: `zmp-archive-year-pill${_archiveUiState.selectedYear === y ? ' is-active' : ''}`,
+					dataset: { year: y },
+				}, `${y} 年`)),
+			);
+			yearTabsEl.addEventListener('click', (e) => {
+				let btn = e.target.closest('.zmp-archive-year-pill');
+				if (!btn) return;
+				_archiveUiState.selectedYear = btn.dataset.year || 'all';
+				renderPopover();
+			});
+		}
+
+		let filteredDays = _archiveUiState.selectedYear === 'all'
+			? allDays
+			: allDays.filter(d => d.year === _archiveUiState.selectedYear);
+
+		let listEl = h('div', { className: 'zmp-archive-list' });
+		if (_archiveUiState.loading && !idx) {
+			listEl.appendChild(h('div', { className: 'zmp-pop-empty' }, '加载归档记录…'));
+		}
+		else if (!filteredDays.length) {
+			listEl.appendChild(h('div', { className: 'zmp-pop-empty' },
+				`暂无归档记录。过期超 ${daysThreshold} 天或手动归档的计划将按 年/月/日 独立保存，不占用当前画布。`
+			));
+		}
+		else {
+			// Group by YYYY-MM
+			let monthGroups = new Map();
+			for (let d of filteredDays) {
+				let ym = `${d.year}-${d.month}`;
+				if (!monthGroups.has(ym)) monthGroups.set(ym, { year: d.year, month: d.month, total: 0, days: [] });
+				let g = monthGroups.get(ym);
+				g.total += d.count;
+				g.days.push(d);
+			}
+			for (let g of monthGroups.values()) {
+				listEl.appendChild(h('div', { className: 'zmp-archive-month-hdr' },
+					h('span', null, `${g.year} 年 ${parseInt(g.month, 10)} 月`),
+					h('span', { className: 'zmp-archive-month-meta' }, `${g.days.length} 天 · ${g.total} 条`),
+				));
+				for (let d of g.days) {
+					let isExpanded = _archiveUiState.expandedDates.has(d.date);
+					let dayRow = h('button', {
+						type: 'button',
+						className: `zmp-archive-day-row${isExpanded ? ' is-expanded' : ''}`,
+					},
+						h('span', { className: 'zmp-archive-day-caret' }, isExpanded ? '▾' : '▸'),
+						h('span', { className: 'zmp-archive-day-date' }, d.date),
+						h('span', { className: 'zmp-archive-day-counts' },
+							`${d.count} 条`,
+							d.doneCount > 0 ? ` · 完成 ${d.doneCount}` : '',
+						),
+					);
+					dayRow.addEventListener('click', async () => {
+						if (_archiveUiState.expandedDates.has(d.date)) {
+							_archiveUiState.expandedDates.delete(d.date);
+							renderPopover();
+							return;
+						}
+						_archiveUiState.expandedDates.add(d.date);
+						if (!_archiveUiState.dayCache.has(d.date)) {
+							let dayData = await ZoteroMindPlan.getArchiveDay(d.date);
+							_archiveUiState.dayCache.set(d.date, dayData?.nodes || []);
+						}
+						if (_popover?.type === 'archive') renderPopover();
+					});
+					listEl.appendChild(dayRow);
+
+					if (isExpanded) {
+						let items = _archiveUiState.dayCache.get(d.date);
+						let box = h('div', { className: 'zmp-archive-day-items' });
+						if (!items) {
+							box.appendChild(h('div', { className: 'zmp-pop-empty' }, '读取中…'));
+						}
+						else {
+							for (let item of items) {
+								let kindTag = item.kind === 'deliverable'
+									? h('span', { className: 'zmp-micro-tag is-deliverable' }, '◆ 产物')
+									: (item.kind === 'criterion'
+										? h('span', { className: 'zmp-micro-tag is-criterion' }, '◎ 标准')
+										: null);
+								let restoreBtn = h('button', {
+									type: 'button',
+									className: 'zmp-archive-restore-btn',
+									title: '恢复到当前画布',
+								}, '恢复');
+								restoreBtn.addEventListener('click', async (e) => {
+									e.stopPropagation();
+									let boxes = measureVisibleWrapBoxes();
+									let res = await ZoteroMindPlan.restoreArchived(d.date, item.id, boxes);
+									if (res?.count > 0) {
+										showToast(`已恢复「${item.title}」到当前画布`);
+										await loadArchiveIndexIntoPopover();
+									}
+								});
+								let subMeta = [];
+								if (item.parentTitle) subMeta.push(`隶属：${item.parentTitle}`);
+								if (item.schedule?.startTime || item.schedule?.endTime) {
+									subMeta.push(`${item.schedule.startTime || ''}${item.schedule.endTime ? `–${item.schedule.endTime}` : ''}`);
+								}
+								let docChips = (item.docs || []).map(doc => {
+									let db = h('button', {
+										type: 'button',
+										className: 'zmp-archive-doc-chip',
+										title: `打开：${doc.title}`,
+									}, doc.title);
+									db.addEventListener('click', (e) => {
+										e.stopPropagation();
+										void ZoteroMindPlan.openDocument(doc.key);
+									});
+									return db;
+								});
+								box.appendChild(h('div', { className: `zmp-archive-item${item.status === 'done' ? ' is-done' : ''}` },
+									h('div', { className: 'zmp-archive-item-top' },
+										h('span', { className: `zmp-archive-dot is-${item.status || 'todo'}` }),
+										kindTag,
+										h('span', { className: 'zmp-archive-item-title', title: item.title }, item.title),
+										restoreBtn,
+									),
+									subMeta.length ? h('div', { className: 'zmp-archive-item-sub' }, subMeta.join(' · ')) : null,
+									item.deliverable ? h('div', { className: 'zmp-archive-item-spec' }, `◆ 产物：${item.deliverable}`) : null,
+									item.criteria ? h('div', { className: 'zmp-archive-item-spec' }, `◎ 标准：${item.criteria}`) : null,
+									docChips.length ? h('div', { className: 'zmp-archive-item-docs' }, docChips) : null,
+								));
+							}
+						}
+						listEl.appendChild(box);
+					}
+				}
+			}
+		}
+
+		return h('div', { className: 'zmp-popover is-archive' },
+			h('div', { className: 'zmp-pop-hdr' },
+				h('span', null, `计划归档${idx?.totalNodes ? ` · 共 ${idx.totalNodes} 条` : ''}`),
+				openDirBtn,
+			),
+			h('div', { className: 'zmp-archive-auto-row' },
+				h('div', { className: 'zmp-archive-auto-copy' },
+					h('div', { className: 'zmp-archive-auto-title' }, `自动清理过期超 ${daysThreshold} 天`),
+					h('div', { className: 'zmp-archive-auto-sub' }, '按 年 / 月 / 每日 JSON 独立归档，画布自动清空'),
+				),
+				autoToggleBtn,
+			),
+			h('div', { className: 'zmp-archive-actions' }, sweepExpiredBtn, sweepDoneBtn),
+			yearTabsEl,
+			listEl,
+		);
 	}
 
 	function buildTimePopover(node) {
@@ -1710,6 +2031,13 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				})
 				: null,
 			h('div', { className: 'zmp-pop-sep' }),
+			makeItem(descCount > 0 ? `归档及 ${descCount} 个子计划` : '归档此计划（移入每日归档）', '', async () => {
+				let res = await ZoteroMindPlan.archiveNode(node.id, { includeSubtree: true });
+				if (res?.count > 0) {
+					_selectedId = node.parentId || null;
+					showToast(`已归档 ${res.count} 条计划 → archive/${res.files[0]}${res.files.length > 1 ? ` 等 ${res.files.length} 个文件` : ''}`);
+				}
+			}),
 			makeItem(descCount > 0 ? `删除及 ${descCount} 个子计划` : '删除计划', '⌫', () => {
 				if (descCount > 0 && !window.confirm(`确定删除「${node.title}」及其下属 ${descCount} 个子计划吗？`)) return;
 				_selectedId = node.parentId || null;
@@ -2129,6 +2457,11 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			_zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(_store.viewport.zoom) || 1));
 		}
 		renderAll();
+
+		let autoRes = ZoteroMindPlan.consumeLastAutoArchive?.();
+		if (autoRes?.count > 0) {
+			showToast(`已自动归档 ${autoRes.count} 条过期超 ${_store?.settings?.autoArchiveDays || 3} 天的计划`, 4200);
+		}
 
 		if (_store.nodes.length && _camX === 0 && _camY === 0 && _zoom === 1) {
 			requestAnimationFrame(() => fitToAll(false));
