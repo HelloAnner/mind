@@ -3024,15 +3024,15 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 	function ensureStyles() {
 		if (_styleInjected || typeof document === 'undefined') return;
 		_styleInjected = true;
-		let style = document.createElement('style');
+		let style = document.createElementNS('http://www.w3.org/1999/xhtml', 'style');
 		style.id = 'zotero-mind-orca-styles';
 		style.textContent = `
 .zmo-backdrop {
-	position: fixed; inset: 0; z-index: 99990;
+	position: fixed; inset: 0; z-index: 200000;
 	background: transparent;
 }
 .zmo-pop {
-	position: fixed; z-index: 99995;
+	position: fixed; z-index: 200005;
 	width: 380px; max-width: calc(100vw - 24px); max-height: calc(100vh - 36px);
 	overflow-y: auto;
 	background: #FAF9F5; color: #141413;
@@ -3090,7 +3090,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 }
 .zmo-check-row { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: #5E5D59; cursor: pointer; }
 .zmo-toast {
-	position: fixed; right: 20px; bottom: 20px; z-index: 99999;
+	position: fixed; right: 20px; bottom: 20px; z-index: 200010;
 	background: #141413; color: #FAF9F5; padding: 9px 14px; border-radius: 9px;
 	font-size: 12.5px; box-shadow: 0 8px 24px rgba(0,0,0,0.22);
 	display: flex; align-items: center; gap: 10px;
@@ -3126,10 +3126,10 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 
 	function showToast(msg, variant = 'info', durationMs = 3200) {
 		ensureStyles();
-		let el = document.createElement('div');
+		let el = document.createElementNS('http://www.w3.org/1999/xhtml', 'div');
 		el.className = `zmo-toast${variant === 'ok' ? ' is-ok' : (variant === 'err' ? ' is-err' : '')}`;
 		el.textContent = msg;
-		document.documentElement.appendChild(el);
+		(document.body || document.documentElement).appendChild(el);
 		setTimeout(() => { try { el.remove(); } catch (_) {} }, durationMs);
 	}
 
@@ -3152,11 +3152,12 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 	}
 
 	function el(tag, attrs = {}, ...children) {
-		let node = document.createElement(tag);
+		let node = document.createElementNS('http://www.w3.org/1999/xhtml', tag);
 		for (let [k, v] of Object.entries(attrs || {})) {
 			if (v === null || v === undefined || v === false) continue;
 			if (k === 'className') node.className = v;
 			else if (k === 'textContent') node.textContent = v;
+			else if (k === 'value') node.value = String(v);
 			else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
 			else node.setAttribute(k, String(v));
 		}
@@ -3171,7 +3172,7 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 		await ensureLoaded();
 		ensureStyles();
 
-		let kind = planId && !docKey ? 'plan' : 'doc';
+		let kind = (preset === 'plan-execute' || (planId && !docKey) || (planId && preset !== 'pdf-revise')) ? 'plan' : 'doc';
 		let activePreset = preset || (kind === 'plan' ? 'plan-execute' : 'pdf-revise');
 
 		// Instant zero-popup mode (Shift+click or clickMode === 'instant')
@@ -3335,9 +3336,9 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 		void getModels(selectedEnv, { backgroundRefresh: true });
 
 		// Preset tabs
-		let presetKeys = docKey
-			? ['pdf-revise', 'pdf-to-code', 'pdf-discuss', 'pdf-export-feishu']
-			: ['plan-execute', 'pdf-revise', 'pdf-to-code'];
+		let presetKeys = kind === 'plan'
+			? (docKey ? ['plan-execute', 'pdf-revise', 'pdf-to-code', 'pdf-discuss'] : ['plan-execute', 'pdf-to-code'])
+			: ['pdf-revise', 'pdf-to-code', 'pdf-discuss', 'pdf-export-feishu'];
 		let tabsWrap = el('div', { className: 'zmo-tabs' });
 		function renderTabs() {
 			tabsWrap.replaceChildren();
@@ -3469,7 +3470,7 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 			}
 		});
 
-		pop.append(
+		pop.append(...[
 			el('div', { className: 'zmo-head' },
 				el('div', { className: 'zmo-title' },
 					'派发到 Orca',
@@ -3508,13 +3509,13 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 						onClick: () => void doSubmit(),
 					}, activeExisting ? '强制新开 Tab' : '异步发射')
 				)
-			)
-		);
+			),
+		].filter(Boolean));
 
-		document.documentElement.appendChild(wrap);
+		(document.body || document.documentElement).appendChild(wrap);
 		_activeOverlay = wrap;
 		positionPopover(pop, anchorX, anchorY);
-		noteInput.focus();
+		try { noteInput.focus(); } catch (_) {}
 		return true;
 	}
 
