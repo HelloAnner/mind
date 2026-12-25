@@ -100,6 +100,30 @@ function createHarness() {
 				},
 			],
 		}],
+		['CVAUD26A', {
+			id: 2006,
+			key: 'CVAUD26A',
+			deleted: false,
+			isAttachment: () => true,
+			isNote: () => false,
+			isRegularItem: () => false,
+			attachmentContentType: 'application/pdf',
+			getField: (f) => (f === 'title' ? '2026-12-26 双语简历重铸与量化指标审计单' : ''),
+			getCollections: () => [],
+			getAnnotations: () => [],
+		}],
+		['CVSUP26B', {
+			id: 2007,
+			key: 'CVSUP26B',
+			deleted: false,
+			isAttachment: () => true,
+			isNote: () => false,
+			isRegularItem: () => false,
+			attachmentContentType: 'application/pdf',
+			getField: (f) => (f === 'title' ? '2026-12-26 Target 30 投递作战表' : ''),
+			getCollections: () => [],
+			getAnnotations: () => [],
+		}],
 	]);
 
 	const Subprocess = {
@@ -521,4 +545,76 @@ test('4. motion-version-gate pure helpers: filename parser, SRT parser, red-line
 	assert.match(tex, /\\includegraphics\[width=\\linewidth\]\{figures\/kf-01\.png\}/);
 	assert.match(tex, /192\.168\.101\.203/);
 	assert.match(tex, /已批注/);
+});
+
+test('5. Auto-Relay hitting a newly unlocked humanGate auto-inherits upstream deliverable PDFs (from deliverable key + docs) into gate.docs', async () => {
+	const h = createHarness();
+	try {
+		await h.init();
+
+		const root = await h.mp.createNode({
+			title: '大厂求职泳道',
+			origin: 'cli',
+		});
+
+		// Upstream execution card A2: has CVSUP26B attached in docs AND outputs CVAUD26A in deliverable (plus a git SHA D111FC15 that is NOT a Zotero item)
+		const a2 = await h.mp.createNode({
+			parentId: root.id,
+			title: 'A2 编译双语简历审计 PDF',
+			status: 'in_progress',
+			deliverable: 'commit d111fc15 (D111FC15) | PDF: CVAUD26A《双语简历重铸与量化指标审计单》',
+			docs: [{ key: 'CVSUP26B', title: '2026-12-26 Target 30 投递作战表', format: 'PDF' }],
+			origin: 'cli',
+		});
+
+		// Downstream humanGate card Gate-A1: initially has NO docs attached!
+		const gateA1 = await h.mp.createNode({
+			parentId: root.id,
+			title: 'Gate-A1 核准双语简历与投递作战表',
+			humanGate: 'annotate',
+			dependsOn: [a2.id],
+			schedule: { date: '2026-12-28', startTime: '21:00', endTime: '21:50' },
+			docs: [],
+			origin: 'cli',
+		});
+
+		// Mark A2 done and trigger handlePlanDoneAutoRelay
+		const beforeWaiting = h.mp.getExecutionPlan().waitingHuman.map(n => n.id);
+		await h.mp.updateNode(a2.id, { status: 'done' }, { origin: 'cli', actor: 'test', immediatePersist: true });
+		const relayRes = await h.mo.handlePlanDoneAutoRelay({
+			newlyDoneIds: [a2.id],
+			beforeWaitingHumanIds: beforeWaiting,
+			actor: 'test',
+		});
+
+		assert.equal(relayRes.ok, true);
+		assert.equal(relayRes.dispatched.length, 0, 'Must stop at humanGate and not dispatch');
+		assert.equal(relayRes.stoppedAtGates.length, 1);
+		assert.equal(relayRes.stoppedAtGates[0].id, gateA1.id);
+		assert.deepEqual(
+			[...relayRes.stoppedAtGates[0].inheritedDocs.map(d => d.key)],
+			['CVAUD26A', 'CVSUP26B'],
+			'Must inherit deliverable PDF first (CVAUD26A), then upstream docs (CVSUP26B), and ignore fake git SHA D111FC15'
+		);
+
+		// Verify persisted Gate-A1.docs and Waiting Queue point straight to the newly delivered PDF!
+		const store = await h.mp.ensureLoaded();
+		const updatedGate = store.nodes.find(n => n.id === gateA1.id);
+		assert.deepEqual(
+			[...updatedGate.docs.map(d => d.key)],
+			['CVAUD26A', 'CVSUP26B']
+		);
+
+		const wq = await h.mo.getWaitingQueue();
+		const gateRow = wq.items.find(x => x.planId === gateA1.id);
+		assert.ok(gateRow, 'Gate-A1 must surface in「等待处理」');
+		assert.equal(gateRow.docKey, 'CVAUD26A', 'Primary doc in Waiting Queue must be the newly produced deliverable PDF');
+
+		// Verify plan-execute prompt template explicitly mentions zmind plan doc add <gateId> <pdfKey>
+		const planExecTpl = await h.mo.getPromptTemplate('plan-execute');
+		assert.match(planExecTpl, /zmind plan doc add <gateId> <pdfKey>/);
+	}
+	finally {
+		h.cleanup();
+	}
 });

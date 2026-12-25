@@ -78,7 +78,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 1. 当前工作目录：\`{{target.worktreePath}}\`（环境 \`{{target.env}}\`）。节点已自动置为 \`in_progress\`（\`--actor orca-{{plan.id}}\`）。
 2. 先通读挂载支撑文档、用户在前置已确认/已阅读文档中留下的全部批注与重点高亮、以及 1-hop 图谱上下文，把批注意见作为硬约束一并落实。
 3. 若本卡为全局架构/关键子专题设计，须输出 Warm-Stone 矢量 PDF 及源码入库 1001；若本卡为非文档执行任务且下游汇入 \`humanGate\` 门禁（如选岗/改代码/发帖/视频剪辑），须按 \`action-brief-pdf\` 规范在 \`1002\`（视频关键帧在 \`1003\`）编译 **2–4 页《执行核验 PDF》**入库 \`1001\` 并挂到下游门禁节点，严禁越过未关闭门禁推进下游。
-4. 完工第一时间通过 \`ssh 1001 '~/bin/zmind plan update {{plan.id}} --deliverable "<真实 commit SHA / PR / URL / Zotero Key>" --append-note "<验证结论>"'\` 回写并标 \`done\`（门禁卡除外）。
+4. 若本卡直接解锁下游 \`humanGate\` 门禁卡且产出了新 PDF，完工前须同步执行 \`ssh 1001 '~/bin/zmind plan doc add <gateId> <pdfKey>'\` 将该 PDF 挂载至下游门禁卡（控制面 Auto-Relay 亦会自动兜底继承），确保「待我阅读 / 待我批注」队列一键直达刚出炉的 PDF。
+5. 完工第一时间通过 \`ssh 1001 '~/bin/zmind plan update {{plan.id}} --deliverable "<真实 commit SHA / PR / URL / Zotero Key>" --append-note "<验证结论>"'\` 回写并标 \`done\`（门禁卡除外）。
 `,
 		'action-brief-pdf': `# 任务：为非文档执行任务编译 2–4 页《执行核验简报 PDF》并入库 1001 Zotero 挂接人工门禁
 {{#if user.note}}## 触发上下文与核验焦点
@@ -2851,6 +2852,115 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		}
 	}
 
+	function extractCandidateZoteroKeys(text) {
+		let src = String(text || '');
+		if (!src) return [];
+		let found = [];
+		let seen = new Set();
+		const pushKey = (k) => {
+			let key = String(k || '').trim().toUpperCase();
+			if (!key || seen.has(key)) return;
+			// Zotero item keys are 8 chars from [2-9A-HJ-NP-Z]
+			if (!/^[2-9A-HJ-NP-Z]{8}$/.test(key)) return;
+			seen.add(key);
+			found.push(key);
+		};
+		// 1. Explicitly tagged Zotero/PDF/Document keys (highest signal)
+		let taggedRe = /(?:Zotero(?:\s*Key)?|PDF(?:\s*Key)?|Key|文档)\s*[:：#]?\s*([2-9A-HJ-NP-Z]{8})\b/gi;
+		let m;
+		while ((m = taggedRe.exec(src)) !== null) {
+			pushKey(m[1]);
+		}
+		// 2. Bare 8-char alphanumeric Zotero keys containing both at least one digit [2-9] and one letter [A-HJ-NP-Z]
+		let bareRe = /\b([2-9A-HJ-NP-Z]{8})\b/g;
+		while ((m = bareRe.exec(src)) !== null) {
+			let tok = m[1];
+			if (/[2-9]/.test(tok) && /[A-HJ-NP-Z]/.test(tok)) {
+				pushKey(tok);
+			}
+		}
+		return found;
+	}
+
+	async function resolveDeliverableDocEntry(key) {
+		let cleanKey = String(key || '').trim().toUpperCase();
+		if (!cleanKey || typeof Zotero === 'undefined' || !Zotero?.Items?.getByLibraryAndKeyAsync) return null;
+		try {
+			let libID = Zotero.Libraries.userLibraryID;
+			let item = await Zotero.Items.getByLibraryAndKeyAsync(libID, cleanKey);
+			if (!item || item.deleted) return null;
+			let format = 'ITEM';
+			let title = item.getField?.('title') || cleanKey;
+			if (item.isAttachment?.()) {
+				let ct = item.attachmentContentType || '';
+				format = ct === 'application/pdf' || /\.pdf$/i.test(title) ? 'PDF' : (ct === 'application/epub+zip' ? 'EPUB' : 'FILE');
+			}
+			else if (item.isRegularItem?.()) {
+				format = 'PDF';
+			}
+			else if (item.isNote?.()) {
+				format = 'NOTE';
+			}
+			return { key: item.key, title, format, path: '' };
+		}
+		catch (_) {
+			return null;
+		}
+	}
+
+	async function collectInheritedGateDocs(store, gateNode, doneNodes) {
+		let directDone = Array.isArray(gateNode?.dependsOn)
+			? doneNodes.filter(d => gateNode.dependsOn.includes(d.id))
+			: doneNodes;
+		let sources = directDone.length ? directDone : doneNodes;
+		let existingKeys = new Set((gateNode?.docs || []).map(d => d?.key).filter(Boolean));
+		let toAdd = [];
+		let queuedKeys = new Set();
+
+		const enqueueDoc = (doc) => {
+			if (!doc?.key || existingKeys.has(doc.key) || queuedKeys.has(doc.key)) return;
+			queuedKeys.add(doc.key);
+			toAdd.push({
+				key: doc.key,
+				title: String(doc.title || doc.key),
+				format: String(doc.format || 'PDF'),
+				path: String(doc.path || ''),
+			});
+		};
+
+		// Priority 1: Zotero keys explicitly produced in upstream deliverable (verified in Zotero library!)
+		for (let dn of sources) {
+			let candidateKeys = extractCandidateZoteroKeys(dn?.deliverable || '');
+			for (let k of candidateKeys) {
+				if (existingKeys.has(k) || queuedKeys.has(k)) continue;
+				let existingDocOnDone = (dn.docs || []).find(d => d?.key === k);
+				if (existingDocOnDone) {
+					enqueueDoc(existingDocOnDone);
+					continue;
+				}
+				let resolved = await resolveDeliverableDocEntry(k);
+				if (resolved) enqueueDoc(resolved);
+			}
+		}
+
+		// Priority 2: Newly attached PDFs on upstream doneNodes.docs (favor docs not on parent/prereqs first)
+		for (let dn of sources) {
+			let parentDocKeys = new Set();
+			if (dn.parentId && store?.nodes) {
+				let pNode = store.nodes.find(n => n.id === dn.parentId);
+				for (let pd of (pNode?.docs || [])) {
+					if (pd?.key) parentDocKeys.add(pd.key);
+				}
+			}
+			let freshDocs = (dn.docs || []).filter(d => d?.key && !parentDocKeys.has(d.key));
+			let fallbackDocs = (dn.docs || []).filter(d => d?.key && parentDocKeys.has(d.key));
+			for (let d of [...freshDocs, ...fallbackDocs]) {
+				enqueueDoc(d);
+			}
+		}
+		return toAdd;
+	}
+
 	async function handlePlanDoneAutoRelay({
 		newlyDoneIds = [],
 		beforeReadyIds = null,
@@ -2906,18 +3016,34 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 
 		let dependsOnNewlyDone = (n) => Array.isArray(n?.dependsOn) && n.dependsOn.some(d => doneIdSet.has(d));
 
-		// 2a. Hard-stop any newly unlocked humanGate nodes and surface them to 「等待处理」
-		let stoppedAtGates = (afterExec?.waitingHuman || []).filter((n) => {
+		// 2a. Hard-stop any newly unlocked humanGate nodes, auto-inherit upstream deliverable PDFs, and surface to 「等待处理」
+		let stoppedAtGateNodes = (afterExec?.waitingHuman || []).filter((n) => {
 			if (!n.humanGate && !n.execution?.isWaitingHuman) return false;
 			if (beforeWaitingSet && beforeWaitingSet.has(n.id)) return false;
 			return dependsOnNewlyDone(n);
-		}).map(n => ({
-			id: n.id,
-			title: n.title,
-			humanGate: n.humanGate || n.execution?.humanGate || '',
-			humanGateLabel: n.execution?.humanGateLabel || '',
-			schedule: n.schedule || null,
-		}));
+		});
+		let stoppedAtGates = [];
+		for (let gateNode of stoppedAtGateNodes) {
+			let inheritedDocs = await collectInheritedGateDocs(store, gateNode, doneNodes);
+			if (inheritedDocs.length > 0 && !dryRun) {
+				try {
+					await ZoteroMindPlan.updateNode(gateNode.id, {
+						addDocs: inheritedDocs,
+					}, { origin: 'cli', actor: 'mind-orca-relay', immediatePersist: true });
+				}
+				catch (inheritErr) {
+					Zotero.debug(`[MindOrca] Auto-inherit gate docs failed for ${gateNode.id}: ${inheritErr?.message || inheritErr}`);
+				}
+			}
+			stoppedAtGates.push({
+				id: gateNode.id,
+				title: gateNode.title,
+				humanGate: gateNode.humanGate || gateNode.execution?.humanGate || '',
+				humanGateLabel: gateNode.execution?.humanGateLabel || '',
+				schedule: gateNode.schedule || null,
+				inheritedDocs: inheritedDocs.map(d => ({ key: d.key, title: d.title })),
+			});
+		}
 
 		// 2b. Identify newly unlocked non-humanGate todo tasks
 		let candidateReady = (afterExec?.ready || []).filter((n) => {
