@@ -123,7 +123,7 @@ Commands:
   orca models            List cached or live models & reasoning efforts [--env 1002] [--agent id] [--refresh]
   orca bind <scope> <ref>
                          Bind collection|plan|doc|preset|defaults [--env 1002] [--repo name|id]
-                         [--worktree-path p] [--agent id] [--model id] [--effort lvl] [--surface chat|terminal]
+                         [--worktree-path p] [--agent id] [--model id] [--effort lvl] [--surface chat]
   orca unbind <scope> <ref>
                          Remove Orca binding from collection|plan|doc
   orca bindings          List all configured Orca bindings across collections, docs, presets & Plan nodes

@@ -1781,16 +1781,30 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		if (patch.criteria !== undefined) {
 			node.criteria = String(patch.criteria || '').trim();
 		}
+		let transitionedToDone = false;
 		if (patch.status !== undefined && VALID_STATUSES.has(patch.status)) {
 			if (patch.status === 'done' && node.status !== 'done') {
 				node.prevStatus = node.status;
 				node.completedAt = new Date().toISOString();
+				transitionedToDone = true;
 			}
 			else if (patch.status !== 'done') {
 				node.prevStatus = patch.status;
 				node.completedAt = null;
 			}
 			node.status = patch.status;
+		}
+		if (transitionedToDone) {
+			let doneDocKeys = (node.docs || []).map(d => d?.key).filter(Boolean);
+			try {
+				if (typeof window !== 'undefined' && window.ZoteroMindOrca?.removeStickySessionForPlan) {
+					void window.ZoteroMindOrca.removeStickySessionForPlan(node.id, {
+						docKeys: doneDocKeys,
+						reason: 'plan-done',
+					});
+				}
+			}
+			catch (_) {}
 		}
 		if (patch.x !== undefined && patch.x !== null && Number.isFinite(Number(patch.x))) {
 			node.x = Math.round(Number(patch.x));
