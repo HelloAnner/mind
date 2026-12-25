@@ -169,6 +169,7 @@
 	padding: 2px 4px;
 	border-radius: 7px;
 	background: color-mix(in srgb, var(--fill-quinary) 70%, transparent);
+	-moz-window-dragging: no-drag;
 
 	.orca-btn {
 		position: relative;

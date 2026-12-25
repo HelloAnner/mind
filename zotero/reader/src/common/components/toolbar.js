@@ -1,24 +1,16 @@
 import React, { useEffect, useRef, useContext, Fragment, useState } from 'react';
-import { Localized, useLocalization } from "@fluent/react";
+import { useLocalization } from "@fluent/react";
 import cx from 'classnames';
 import CustomSections from './common/custom-sections';
 import { ReaderContext } from '../reader';
-import { IconColor20, IconCopyFile20, IconCopyTitle20, IconCheck20, IconOrcaRevise20, IconOrcaMore20 } from './common/icons';
+import { IconCopyFile20, IconCopyTitle20, IconCheck20, IconOrcaRevise20, IconOrcaMore20 } from './common/icons';
 
 import IconSidebar from '../../../res/icons/20/sidebar.svg';
 import IconSidebarBottom from '../../../res/icons/20/sidebar-bottom.svg';
 import IconFormatText from '../../../res/icons/20/format-text.svg';
-import IconHighlight from '../../../res/icons/20/annotate-highlight.svg';
-import IconUnderline from '../../../res/icons/20/annotate-underline.svg';
-import IconNote from '../../../res/icons/20/annotate-note.svg';
-import IconText from '../../../res/icons/20/annotate-text.svg';
-import IconImage from '../../../res/icons/20/annotate-area.svg';
-import IconInk from '../../../res/icons/20/annotate-ink.svg';
-import IconEraser from '../../../res/icons/20/annotate-eraser.svg';
 import IconFind from '../../../res/icons/20/magnifier.svg';
 import IconAnnotations from '../../../res/icons/20/annotation.svg';
 import IconOutline from '../../../res/icons/20/outline.svg';
-import IconChevronDown8 from '../../../res/icons/8/chevron-8.svg';
 
 function Toolbar(props) {
 	const copyResetTimerRef = useRef(null);
@@ -128,98 +120,12 @@ function Toolbar(props) {
 		}
 	}
 
-	function handleToolColorClick(event) {
-		let br = event.currentTarget.getBoundingClientRect();
-		props.onOpenColorContextMenu({ x: br.left, y: br.bottom });
-	}
-
-	function handleFindClick(event) {
+	function handleFindClick() {
 		props.onToggleFind();
-	}
-
-	function handleToolClick(type) {
-		if (props.tool.type === type) {
-			type = 'pointer';
-		}
-		if (type === 'ink' && ['ink', 'eraser'].includes(props.tool.type)) {
-			type = 'pointer';
-		}
-		props.onChangeTool({ type });
 	}
 
 	return (
 		<div className="toolbar" data-tabstop={1} role="application">
-			<div className="center tools">
-				<Localized id="reader-toolbar-highlight" attrs={{ title: true, 'aria-description': true }}>
-					<button
-						tabIndex={-1}
-						className={cx('toolbar-button highlight', { active: props.tool.type === 'highlight' })}
-						disabled={props.readOnly}
-						onClick={() => handleToolClick('highlight')}
-					><IconHighlight/></button>
-				</Localized>
-				<Localized id="reader-toolbar-underline" attrs={{ title: true, 'aria-description': true }}>
-					<button
-						tabIndex={-1}
-						className={cx('toolbar-button underline', { active: props.tool.type === 'underline' })}
-						disabled={props.readOnly}
-						onClick={() => handleToolClick('underline')}
-					><IconUnderline/></button>
-				</Localized>
-				<Localized id="reader-toolbar-note" attrs={{ title: true, 'aria-description': true }}>
-					<button
-						tabIndex={-1}
-						className={cx('toolbar-button note', { active: props.tool.type === 'note' })}
-						disabled={props.readOnly}
-						onClick={() => handleToolClick('note')}
-					><IconNote/></button>
-				</Localized>
-				{props.type === 'pdf' && !props.readingModeEnabled && (
-					<Localized id="reader-toolbar-text" attrs={{ title: true, 'aria-description': true }}>
-						<button
-							tabIndex={-1}
-							className={cx('toolbar-button text', { active: props.tool.type === 'text' })}
-							disabled={props.readOnly}
-							onClick={() => handleToolClick('text')}
-						><IconText/></button>
-					</Localized>
-				)}
-				{props.type === 'pdf' && !props.readingModeEnabled && (
-					<Localized id="reader-toolbar-area" attrs={{ title: true, 'aria-description': true }}>
-						<button
-							tabIndex={-1}
-							className={cx('toolbar-button area', { active: props.tool.type === 'image' })}
-							disabled={props.readOnly}
-							onClick={() => handleToolClick('image')}
-						><IconImage/></button>
-					</Localized>
-				)}
-				{props.type === 'pdf' && !props.readingModeEnabled && (
-					<Localized id="reader-toolbar-draw" attrs={{ title: true, 'aria-description': true }}>
-						<button
-							tabIndex={-1}
-							className={cx('toolbar-button ink', { active: ['ink', 'eraser'].includes(props.tool.type) })}
-							disabled={props.readOnly}
-							onClick={() => handleToolClick('ink')}
-						><IconInk/></button>
-					</Localized>
-				)}
-				<div className="divider"/>
-				<button
-					tabIndex={-1}
-					className="toolbar-button toolbar-dropdown-button"
-					disabled={props.readOnly || ['pointer', 'hand'].includes(props.tool.type)}
-					title={l10n.getString('reader-pick-color')}
-					onClick={handleToolColorClick}
-				>
-					{
-						props.tool.type === 'eraser'
-						? <IconEraser/>
-						: <IconColor20 color={props.tool.color || ['pointer', 'hand'].includes(props.tool.type) && 'transparent'}/>
-					}
-					<IconChevronDown8/>
-				</button>
-			</div>
 			<div className="end">
 				{platform === 'zotero' && props.onOrcaAction && (
 					<div className="orca-toolbar-cluster">
