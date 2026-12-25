@@ -129,9 +129,12 @@ Commands:
   orca bindings          List all configured Orca bindings across collections, docs, presets & Plan nodes
                          [--scope collection|plan|doc|preset|defaults]
   orca resolve <ref>     Show resolved target, tier (L1-L4) & effective agent/model/effort [--preset p]
-  orca trigger <ref>     Launch Orca session [--preset pdf-revise|pdf-to-code|plan-execute|pdf-discuss|pdf-export-feishu]
+  orca trigger <ref>     Launch Orca session [--preset pdf-revise|pdf-to-code|plan-execute|action-brief-pdf|pdf-discuss|pdf-export-feishu]
                          [--env e] [--repo r] [--agent a] [--model m] [--effort lvl] [--title "..."]
                          [--note "..."] [--plan id] [--focus] [--force] [--auto-close-gate]
+  orca motion-reject <planId>
+                         Reject a video [vN 成片确认] gate node, auto-derive v(N+1) edit + gate nodes & rewire downstream
+                         [--doc <key>] [--note "..."] [--dry-run] [--no-dispatch]
   orca status [runId]    List active or inspect specific Orca run [--all] [--limit 20]
   orca send <runId> <msg>
                          Send follow-up message to an Orca session [--now]
@@ -2949,6 +2952,36 @@ async function main() {
 				return;
 			}
 			throw new Error(`Unknown prompt subcommand: ${pAct}`);
+		}
+
+		if (action === 'motion-reject') {
+			const planId = rest[0] || (flags.plan && flags.plan !== true ? String(flags.plan) : '');
+			const docKey = flags.doc && flags.doc !== true ? String(flags.doc) : '';
+			if (!planId && !docKey) {
+				throw new Error('Usage: zmind orca motion-reject <planId> [--doc <key>] [--note "..."] [--dry-run] [--no-dispatch]');
+			}
+			const data = await apiRequest('POST', '/mind/orca/motion-reject', {
+				port,
+				body: {
+					planId,
+					docKey,
+					note: flags.note && flags.note !== true ? String(flags.note) : '',
+					dryRun: Boolean(flags['dry-run']),
+					dispatch: !flags['no-dispatch'],
+				},
+			});
+			outputResult(data, asJson, (d) => {
+				if (d.dryRun) {
+					console.log(`[dry-run] Video reject v${d.fromVersion} -> v${d.toVersion}: edit="${d.editTitle}", gate="${d.nextGateTitle}", rewire=${(d.rewireDownstreamIds || []).length}`);
+					return;
+				}
+				console.log(`Rejected v${d.fromVersion} [${d.rejectedGateId}] -> derived v${d.toVersion}:`);
+				console.log(`  Edit Node : [${d.editNode?.id}] ${d.editNode?.title}`);
+				console.log(`  Gate Node : [${d.nextGateNode?.id}] ${d.nextGateNode?.title} (${d.nextGateNode?.schedule?.date || ''} ${d.nextGateNode?.schedule?.startTime || ''}-${d.nextGateNode?.schedule?.endTime || ''})`);
+				if (d.rewiredIds?.length) console.log(`  Rewired   : ${d.rewiredIds.join(', ')}`);
+				if (d.run) console.log(`  Orca Run  : [${d.run.runId}] -> ${d.run.env}/${d.run.repoName || ''}`);
+			});
+			return;
 		}
 
 		if (action === 'waiting') {

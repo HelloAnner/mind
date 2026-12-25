@@ -3145,6 +3145,19 @@
 			});
 		},
 
+		'POST /mind/orca/motion-reject': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			let body = req.data || {};
+			return await mo.deriveNextVideoVersionOnRejection({
+				planId: String(body.planId || body.plan || ''),
+				docKey: String(body.docKey || body.doc || ''),
+				userNote: String(body.note || body.userNote || ''),
+				dryRun: Boolean(body.dryRun),
+				dispatch: body.dispatch !== false,
+			});
+		},
+
 		'GET /mind/orca/discovery': async (req) => {
 			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
 			if (!mo) throw new Error('ZoteroMindOrca is not available.');

@@ -30,6 +30,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		'pdf-revise': { id: 'pdf-revise', label: '修订 PDF', shortLabel: '修订', desc: '按批注增量修订原生源码并覆盖入库' },
 		'pdf-to-code': { id: 'pdf-to-code', label: '转代码 / 推 Plan', shortLabel: '转代码', desc: '结合关联 Plan 节点在代码仓实现并同步状态' },
 		'plan-execute': { id: 'plan-execute', label: '执行 Plan 卡片', shortLabel: '执行', desc: '按验收标准推进当前 Plan 卡片并回写产物' },
+		'action-brief-pdf': { id: 'action-brief-pdf', label: '核验简报 PDF', shortLabel: '核验PDF', desc: '在 1002 编译 2–4 页执行核验简报 PDF 入库 1001 并挂接门禁' },
 		'pdf-discuss': { id: 'pdf-discuss', label: '只读讨论', shortLabel: '讨论', desc: '基于文档、批注与图谱只读探讨查证' },
 		'pdf-export-feishu': { id: 'pdf-export-feishu', label: '导飞书文档', shortLabel: '导飞书', desc: '带高清图表与批注导出为飞书云文档' },
 	};
@@ -76,8 +77,32 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 ## 执行约束与回写规范
 1. 当前工作目录：\`{{target.worktreePath}}\`（环境 \`{{target.env}}\`）。节点已自动置为 \`in_progress\`（\`--actor orca-{{plan.id}}\`）。
 2. 先通读挂载支撑文档、用户在前置已确认/已阅读文档中留下的全部批注与重点高亮、以及 1-hop 图谱上下文，把批注意见作为硬约束一并落实。
-3. 若本卡为全局架构或关键子专题设计，必须输出 Warm-Stone 矢量 PDF 连同原生源码归档至 1001 并挂到本卡，严禁越过未关闭的 \`humanGate\` 门禁推进下游。
+3. 若本卡为全局架构/关键子专题设计，须输出 Warm-Stone 矢量 PDF 及源码入库 1001；若本卡为非文档执行任务且下游汇入 \`humanGate\` 门禁（如选岗/改代码/发帖/视频剪辑），须按 \`action-brief-pdf\` 规范在 \`1002\`（视频关键帧在 \`1003\`）编译 **2–4 页《执行核验 PDF》**入库 \`1001\` 并挂到下游门禁节点，严禁越过未关闭门禁推进下游。
 4. 完工第一时间通过 \`ssh 1001 '~/bin/zmind plan update {{plan.id}} --deliverable "<真实 commit SHA / PR / URL / Zotero Key>" --append-note "<验证结论>"'\` 回写并标 \`done\`（门禁卡除外）。
+`,
+		'action-brief-pdf': `# 任务：为非文档执行任务编译 2–4 页《执行核验简报 PDF》并入库 1001 Zotero 挂接人工门禁
+{{#if user.note}}## 触发上下文与核验焦点
+{{user.note}}
+
+{{/if}}## 计划与产物上下文
+- 关联节点：\`{{plan.id}}\`（{{plan.ancestorPath}} > **{{plan.title}}**，rev={{plan.rev}}，worktree=\`{{plan.worktree}}\`）
+- 预期交付物：{{plan.deliverable}}
+- 验收标准（DoD）：{{plan.criteria}}
+{{#if plan.prereqDeliverables}}- 前置已完成产物：{{plan.prereqDeliverables}}
+{{/if}}{{#if plan.docs}}- 关联参考文档：{{plan.docsList}}
+{{/if}}{{#if plan.unblocks}}- 下游门禁 / 后续节点：{{plan.unblocksList}}
+{{/if}}
+## 2–4 页核验简报 PDF 硬性规格（Warm-Stone 专著美学 · 拒绝注水）
+1. **算力机编译红线**：全部 LaTeX/SVG 编译与逐页视觉质检必须在 \`{{target.env}}\`（默认 \`1002\`，视频关键帧可在 \`1003\`）完成，严禁在 \`1001\` 执行编译渲染；严格控制成稿在 **2–4 页 A4**，信息密度高、结论先行、零空话。
+2. **固定四段结构**：
+   - **第 1 页 · 拍板结论与 DoD 逐条对齐表**：顶部 Leadbox 一句话给出通过/待拍板结论；表格逐条列出 DoD 验收项、实测指标/结果、真实可追溯证据（Git Commit SHA / PR / 线上 URL / MP4 路径 / 数据样本）与状态。
+   - **第 2 页 · 关键证据可视化**：至少 1 张真实数据/拓扑暖石矢量 SVG 图，或直接嵌入高清真机截图 / 选岗对比矩阵 / 视频分镜关键帧接触表（带时间码与字幕摘录）。
+   - **第 3 页 · 风险、脱敏红线与回滚边界**：公开发布、开源或求职类任务强制逐项审计脱敏检查（无现东家内部代号、内网截图、客户实名或密钥泄露），并列出已知局限与回滚命令。
+   - **末页底部 · 决策批注引导区**：清晰列出需用户在 \`1001\` 拍板的 1–3 项决策点（认可处划黄线点「已确认」放行下游；需改动处写红字批注点「已批注」打回重做）。
+3. **归档入库与挂卡闭环**：
+   - 文件名与 Zotero 标题统一采用 \`YYYY-MM-DD <简洁核验主题>核验单\`（更新已有核验单时严守原首次创建日期前缀与 \`--based-on <oldKey>\`，绝不加 v2/v3）。
+   - 经 \`ssh 1001 '~/bin/zmind item import <pdf> --collection <分类> --source-dir <srcDir>'\` 将成品 PDF 与 \`.tex\` / \`figures/*\` 原生源码一并入库 \`1001\`。
+   - 将新 \`<pdfKey>\` 挂到对应 \`humanGate\` 门禁节点（\`zmind plan update <gateId> --add-doc <pdfKey>\`）并同步更新本卡 \`--deliverable\`；严禁擅自关闭任何 \`humanGate\` 门禁。
 `,
 		'pdf-to-code': `# 任务：依据设计文档与批注在 {{target.repoName}} 中实现代码改动并同步更新 Plan
 {{#if user.note}}## 用户补充指令
@@ -225,6 +250,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			presets: {
 				'pdf-revise': { model: 'gemini-4-neon', effort: 'high' },
 				'plan-execute': { model: 'gemini-4-neon', effort: 'xhigh' },
+				'action-brief-pdf': { model: 'gemini-4-neon', effort: 'high' },
 				'pdf-discuss': { model: 'gemini-4-neon', effort: 'medium' },
 				'pdf-to-code': { agent: 'antigravity', model: 'gemini-4-neon', effort: 'high' },
 				'pdf-export-feishu': { model: 'gemini-4-carbon', effort: 'medium' },
@@ -1245,6 +1271,19 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		let repoName = singleOverride?.repoName || boundTarget.repoName || '';
 		let worktreePath = singleOverride?.worktreePath || boundTarget.worktreePath || '';
 
+		// Guardrail 0: action-brief-pdf compiles 2-4 page verification PDFs on compute host (1002), never on 1001 local
+		if (preset === 'action-brief-pdf' && env === 'local' && singleOverride?.env !== 'local') {
+			let fb = cleanTarget(_config.defaults.fallbackTarget) || defaultConfig().defaults.fallbackTarget;
+			if (fb && fb.env && fb.env !== 'local') {
+				env = fb.env;
+				repoId = fb.repoId || '';
+				repoName = fb.repoName || '';
+				worktreePath = fb.worktreePath || '';
+				hitReason = `${hitReason}（action-brief-pdf 自动路由至 ${env} 算力机编译 PDF）`;
+				trace.push({ tier: 'guardrail', matched: true, ref: 'action-brief-pdf->compute-host', env });
+			}
+		}
+
 		let agent = singleOverride?.agent || planProfileOverride?.agent || boundTarget.agent || presetProfile?.agent || _config.defaults.agent || 'antigravity';
 		let surface = singleOverride?.surface || planProfileOverride?.surface || boundTarget.surface || presetProfile?.surface || _config.defaults.surface || 'chat';
 		let model = singleOverride?.model ?? planProfileOverride?.model ?? boundTarget.model ?? presetProfile?.model ?? _config.defaults.model ?? '';
@@ -1575,6 +1614,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			'pdf-discuss': '讨论：',
 			'pdf-export-feishu': '导飞书：',
 			'plan-execute': '执行：',
+			'action-brief-pdf': '核验PDF：',
 		};
 		return `${prefixMap[preset] || ''}${cleanDoc}`.slice(0, 56);
 	}
@@ -1790,7 +1830,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 
 	function findActiveRunFor({ docKey = '', seriesId = '', planId = '', kind = '', preset = '' } = {}) {
 		if (!_runs) return null;
-		let isPlanMode = Boolean(planId) && (kind === 'plan' || preset === 'plan-execute');
+		let isPlanMode = Boolean(planId) && (kind === 'plan' || preset === 'plan-execute' || preset === 'action-brief-pdf');
 		let isDocMode = kind === 'doc' || preset === 'pdf-revise';
 		return _runs.find(r => {
 			if (!ACTIVE_STATES.has(r.state)) return false;
@@ -1985,8 +2025,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 
 		_runs.unshift(run);
 		void persistRuns();
-		// Immediately sync Plan card to in_progress for plan-execute & pdf-to-code
-		let shouldMarkInProgress = (preset === 'plan-execute' || preset === 'pdf-to-code') && !!run.planId;
+		// Immediately sync Plan card to in_progress for plan-execute, pdf-to-code & action-brief-pdf
+		let shouldMarkInProgress = (preset === 'plan-execute' || preset === 'pdf-to-code' || preset === 'action-brief-pdf') && !!run.planId;
 		void syncRunToPlanNode(run, { markInProgress: shouldMarkInProgress });
 		emitStateChange({ reason: 'dispatching', run });
 		scheduleNextPollIfNeeded();
@@ -3334,6 +3374,337 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		return false;
 	}
 
+	// ---- Video Version Gate (1003 Motion vN -> v(N+1) Auto-Derivation) ----
+
+	const DEFAULT_MOTION_TARGET = {
+		env: '1003',
+		repoId: 'e450bad6-d980-4e8d-972c-5aa5ceed8391',
+		repoName: 'motion',
+		worktreePath: '/Users/anner/motion',
+	};
+
+	function parseMotionGateMeta(node) {
+		if (!node || typeof node !== 'object') return null;
+		let note = String(node.note || '');
+		let title = String(node.title || '');
+		let kv = {};
+		let blockMatch = note.match(/\[motion-version-gate\]([\s\S]*?)(?:\n\s*\n|\[\/motion-version-gate\]|$)/i);
+		if (blockMatch) {
+			for (let line of blockMatch[1].split(/\r?\n/)) {
+				let m = line.match(/^\s*([a-zA-Z0-9_-]+)\s*=\s*(.+?)\s*$/);
+				if (m) kv[m[1].trim()] = m[2].trim();
+			}
+		}
+		if (kv.role && kv.role !== 'gate') return null;
+
+		let version = Number.parseInt(kv.version || '', 10);
+		if (!Number.isFinite(version) || version < 1) {
+			let titleBracket = title.match(/\[\s*v(\d+)\s*成片确认[^\]]*\]/i);
+			let titleInline = title.match(/\bv(\d+)\s*成片确认(?:节点)?/i);
+			let matched = titleBracket || titleInline;
+			if (matched) version = Number.parseInt(matched[1], 10);
+		}
+		if (!Number.isFinite(version) || version < 1) return null;
+
+		let isExplicitGate = Boolean(node.humanGate) || kv.role === 'gate' || /成片确认/.test(title);
+		if (!isExplicitGate) return null;
+
+		let baseName = kv.baseName || kv.project || '';
+		if (!baseName) {
+			baseName = title
+				.replace(/^\s*Gate-[A-Za-z0-9._-]+\s*/i, '')
+				.replace(/\[\s*v\d+\s*成片确认[^\]]*\]/i, '')
+				.replace(/（\d{1,2}:\d{2}[^）]*）/g, '')
+				.replace(/\(\d{1,2}:\d{2}[^)]*\)/g, '')
+				.replace(/审阅《([^》]+)》[\s\S]*$/, '$1')
+				.replace(/v\d+\s*(成片确认(?:节点)?|核验单)/gi, '')
+				.trim();
+		}
+		if (!baseName) baseName = `Motion 视频`;
+
+		return {
+			isVideoGate: true,
+			version,
+			nextVersion: version + 1,
+			baseName,
+			project: kv.project || baseName,
+			episodeDir: kv.episodeDir || '',
+			mp4Path: kv.mp4Path || '',
+			parentPlanId: kv.parentPlanId || node.parentId || '',
+			collection: kv.collection || 'plan',
+			env: kv.env || DEFAULT_MOTION_TARGET.env,
+			repoId: kv.repoId || DEFAULT_MOTION_TARGET.repoId,
+			repoName: kv.repoName || DEFAULT_MOTION_TARGET.repoName,
+			worktreePath: kv.worktreePath || DEFAULT_MOTION_TARGET.worktreePath,
+		};
+	}
+
+	function buildMotionNextGateSchedule(sourceSchedule) {
+		let now = new Date();
+		let y = now.getFullYear();
+		let m = String(now.getMonth() + 1).padStart(2, '0');
+		let d = String(now.getDate()).padStart(2, '0');
+		let todayStr = `${y}-${m}-${d}`;
+		if (sourceSchedule && sourceSchedule.date && sourceSchedule.date >= todayStr) {
+			return {
+				date: sourceSchedule.date,
+				endDate: '',
+				startTime: sourceSchedule.startTime || '21:00',
+				endTime: sourceSchedule.endTime || '21:45',
+			};
+		}
+		return {
+			date: todayStr,
+			endDate: '',
+			startTime: '21:00',
+			endTime: '21:45',
+		};
+	}
+
+	async function deriveNextVideoVersionOnRejection({
+		planId = '',
+		docKey = '',
+		userNote = '',
+		dryRun = false,
+		dispatch = true,
+	} = {}) {
+		await ensureLoaded();
+		if (!window.ZoteroMindPlan) throw new Error('ZoteroMindPlan is unavailable.');
+		let store = await ZoteroMindPlan.ensureLoaded();
+		let docInfo = docKey ? await inspectDocument(docKey) : null;
+		let targetPlan = planId ? store.nodes.find(n => n.id === planId) : null;
+		if (!targetPlan && docKey) {
+			let linked = await findLinkedPlanNodesForDoc(docKey, docInfo);
+			targetPlan = linked[0] || null;
+		}
+		if (!targetPlan) throw new Error(`Video version gate plan node not found: ${planId || docKey}`);
+
+		let meta = parseMotionGateMeta(targetPlan);
+		if (!meta) {
+			return { ok: false, isVideoGate: false, error: `Plan node [${targetPlan.id}] is not a video version gate node.` };
+		}
+
+		// Ensure docInfo is loaded from targetPlan.docs if not supplied explicitly
+		let effectiveDocKey = docInfo?.attachmentKey || docKey || targetPlan.docs?.[0]?.key || '';
+		if (!docInfo && effectiveDocKey) {
+			docInfo = await inspectDocument(effectiveDocKey).catch(() => null);
+		}
+
+		let N = meta.version;
+		let nextV = meta.nextVersion;
+		let parentId = targetPlan.parentId || (meta.parentPlanId && store.nodes.some(n => n.id === meta.parentPlanId) ? meta.parentPlanId : null);
+		let siblings = (store.nodes || []).filter(n => (n.parentId || null) === (parentId || null));
+
+		let editTitle = `[v${nextV} 重剪] ${meta.baseName}（按 v${N} 批注修订）`;
+		let nextGateTitle = `[v${nextV} 成片确认] ${meta.baseName}`;
+
+		let existingEdit = siblings.find(n =>
+			n.id !== targetPlan.id
+			&& (
+				new RegExp(`\\[\\s*v${nextV}\\s*重剪\\s*\\]`, 'i').test(n.title || '')
+				|| (String(n.note || '').includes('[motion-version-gate]') && String(n.note || '').includes(`role=edit`) && String(n.note || '').includes(`version=${nextV}`))
+			)
+		) || null;
+
+		let existingNextGate = siblings.find(n =>
+			n.id !== targetPlan.id
+			&& (
+				new RegExp(`\\[\\s*v${nextV}\\s*成片确认`, 'i').test(n.title || '')
+				|| (String(n.note || '').includes('[motion-version-gate]') && String(n.note || '').includes(`role=gate`) && String(n.note || '').includes(`version=${nextV}`))
+			)
+		) || null;
+
+		let downstreamToRewire = (store.nodes || []).filter(n =>
+			n.id !== targetPlan.id
+			&& n.id !== existingEdit?.id
+			&& n.id !== existingNextGate?.id
+			&& n.status !== 'done'
+			&& Array.isArray(n.dependsOn)
+			&& n.dependsOn.includes(targetPlan.id)
+		);
+
+		if (dryRun) {
+			return {
+				ok: true,
+				dryRun: true,
+				isVideoGate: true,
+				rejectedGateId: targetPlan.id,
+				fromVersion: N,
+				toVersion: nextV,
+				parentId,
+				wouldCreateEdit: !existingEdit,
+				wouldCreateNextGate: !existingNextGate,
+				editTitle,
+				nextGateTitle,
+				rewireDownstreamIds: downstreamToRewire.map(n => n.id),
+				meta,
+			};
+		}
+
+		// Inherit 1003:motion orcaTarget if parent doesn't specify one
+		let motionTarget = {
+			env: meta.env || DEFAULT_MOTION_TARGET.env,
+			repoId: meta.repoId || DEFAULT_MOTION_TARGET.repoId,
+			repoName: meta.repoName || DEFAULT_MOTION_TARGET.repoName,
+			worktreePath: meta.worktreePath || DEFAULT_MOTION_TARGET.worktreePath,
+		};
+
+		let editDocs = effectiveDocKey
+			? [{ key: effectiveDocKey, title: docInfo?.title || targetPlan.docs?.[0]?.title || `v${N} 核验 PDF`, format: 'PDF' }]
+			: [];
+
+		let editMetaBlock = [
+			'[motion-version-gate]',
+			'role=edit',
+			`version=${nextV}`,
+			`prevVersion=${N}`,
+			`prevGatePlanId=${targetPlan.id}`,
+			`project=${meta.project}`,
+			`baseName=${meta.baseName}`,
+			meta.episodeDir ? `episodeDir=${meta.episodeDir}` : '',
+			meta.mp4Path ? `prevMp4Path=${meta.mp4Path}` : '',
+			parentId ? `parentPlanId=${parentId}` : '',
+			`collection=${meta.collection || 'plan'}`,
+			`env=${motionTarget.env}`,
+			`repoName=${motionTarget.repoName}`,
+		].filter(Boolean).join('\n');
+
+		let editNode = existingEdit;
+		if (!editNode) {
+			editNode = await ZoteroMindPlan.createNode({
+				parentId,
+				kind: 'plan',
+				title: editTitle,
+				note: editMetaBlock,
+				deliverable: `04-交付/*_v${nextV}.mp4 + 自动回填 [${nextGateTitle}] 门禁节点与关键帧核验 PDF`,
+				criteria: `逐条落实 v${N} 核验 PDF（${effectiveDocKey || '关联核验单'}）中的全部批注修改意见，重新渲染 v${nextV} 成片并运行 motion-version-gate 挂出关键帧核验 PDF。`,
+				status: 'todo',
+				docs: editDocs,
+				dependsOn: [targetPlan.id],
+				worktree: '',
+				humanGate: '',
+				orcaTarget: motionTarget,
+				origin: 'cli',
+				actor: 'mind-orca-motion-gate',
+			});
+		}
+
+		let nextGateMetaBlock = [
+			'[motion-version-gate]',
+			'role=gate',
+			`version=${nextV}`,
+			`prevVersion=${N}`,
+			`editPlanId=${editNode.id}`,
+			`project=${meta.project}`,
+			`baseName=${meta.baseName}`,
+			meta.episodeDir ? `episodeDir=${meta.episodeDir}` : '',
+			parentId ? `parentPlanId=${parentId}` : '',
+			`collection=${meta.collection || 'plan'}`,
+			`env=${motionTarget.env}`,
+			`repoName=${motionTarget.repoName}`,
+		].filter(Boolean).join('\n');
+
+		let nextGateNode = existingNextGate;
+		if (!nextGateNode) {
+			nextGateNode = await ZoteroMindPlan.createNode({
+				parentId,
+				kind: 'plan',
+				title: nextGateTitle,
+				note: nextGateMetaBlock,
+				deliverable: `待 ${motionTarget.env} 渲染 v${nextV} 后由 motion-version-gate 自动回填 MP4 与关键帧核验 PDF`,
+				criteria: `核验 v${nextV} 关键帧构图、中文字幕时间码、脱敏红线与 v${N} 批注落实情况；点「已确认」封板放行发布，点「已批注」自动派生 v${nextV + 1} 节点。`,
+				status: 'todo',
+				schedule: buildMotionNextGateSchedule(targetPlan.schedule),
+				dependsOn: [editNode.id],
+				humanGate: 'review',
+				orcaTarget: motionTarget,
+				origin: 'cli',
+				actor: 'mind-orca-motion-gate',
+				autoShift: true,
+				allowOverlap: false,
+			});
+		}
+
+		// Rewire any downstream todo nodes from rejected vN gate -> new v(N+1) gate so they never unblock prematurely!
+		let rewiredIds = [];
+		for (let dNode of downstreamToRewire) {
+			let updatedDeps = Array.from(new Set(
+				(dNode.dependsOn || []).map(id => (id === targetPlan.id ? nextGateNode.id : id))
+			));
+			await ZoteroMindPlan.updateNode(dNode.id, {
+				dependsOn: updatedDeps,
+				appendNote: `[${new Date().toISOString().slice(0, 16).replace('T', ' ')}] 前置视频版本 v${N} 已批注打回，依赖自动切换至 [${nextGateNode.id}] v${nextV} 成片确认节点`,
+			}, { origin: 'cli', actor: 'mind-orca-motion-gate', immediatePersist: true });
+			rewiredIds.push(dNode.id);
+		}
+
+		// Mark rejected vN gate done (superseded by v(N+1)) so it leaves「等待处理」and unblocks v(N+1) editNode
+		let tsLabel = new Date().toISOString().slice(0, 16).replace('T', ' ');
+		if (targetPlan.status !== 'done') {
+			await ZoteroMindPlan.updateNode(targetPlan.id, {
+				status: 'done',
+				appendNote: `[${tsLabel}] 用户点击「已批注」打回 v${N}，已自动派生 [${editNode.id}] v${nextV} 重剪节点与 [${nextGateNode.id}] v${nextV} 成片确认门禁节点`,
+			}, { origin: 'cli', actor: 'mind-orca-motion-gate', immediatePersist: true });
+		}
+
+		let run = null;
+		let dispatchError = '';
+		if (dispatch) {
+			let annBrief = formatAnnotationsBriefForDownstream(docInfo, `v${N} 已批注打回`);
+			let hookCmd = `node pipeline/motion_version_gate.mjs "<新渲染的 *_v${nextV}.mp4 路径>"`
+				+ (parentId ? ` --parent "${parentId}"` : '')
+				+ ` --edit-node "${editNode.id}" --gate-node "${nextGateNode.id}"`;
+			let promptNote = [
+				`【视频逐版打回自动派生：v${N} -> v${nextV}】`,
+				annBrief,
+				userNote ? `用户补充指令：${userNote}` : '',
+				meta.episodeDir ? `1003 作品目录：\`${meta.episodeDir}\`` : '',
+				meta.mp4Path ? `上一版成片：\`${meta.mp4Path}\`` : '',
+				`渲染出 \`*_v${nextV}.mp4\` 后，务必立即执行以下命令自动生成 v${nextV} 关键帧核验 PDF 并回填 \`[${nextGateNode.id}]\` 确认门禁与关闭本重剪卡：`,
+				`\`${hookCmd}\``,
+			].filter(Boolean).join('\n\n');
+
+			try {
+				let res = await trigger({
+					kind: 'plan',
+					planId: editNode.id,
+					docKey: effectiveDocKey,
+					preset: 'plan-execute',
+					note: promptNote,
+				});
+				run = res.run;
+			}
+			catch (err) {
+				dispatchError = err?.message || String(err);
+				Zotero.debug(`[MindOrca] motion v${nextV} dispatch failed: ${dispatchError}`);
+			}
+		}
+
+		emitStateChange({
+			reason: 'motion-version-derived',
+			rejectedGateId: targetPlan.id,
+			fromVersion: N,
+			toVersion: nextV,
+			editNodeId: editNode.id,
+			nextGateNodeId: nextGateNode.id,
+			rewiredIds,
+			run,
+		});
+
+		return {
+			ok: true,
+			isVideoGate: true,
+			rejectedGateId: targetPlan.id,
+			fromVersion: N,
+			toVersion: nextV,
+			editNode: { id: editNode.id, title: editNode.title, status: editNode.status },
+			nextGateNode: { id: nextGateNode.id, title: nextGateNode.title, schedule: nextGateNode.schedule, humanGate: nextGateNode.humanGate },
+			rewiredIds,
+			run,
+			dispatchError: dispatchError || undefined,
+		};
+	}
+
 	async function handleReaderDecision({ docKey = '', planId = '', decision = 'confirmed', anchorX = null, anchorY = null, openPopover = false } = {}) {
 		await ensureLoaded();
 		let docInfo = docKey ? await inspectDocument(docKey) : null;
@@ -3343,8 +3714,29 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			? (planStore.nodes.find(n => n.id === planId) || linkedPlans[0] || null)
 			: (linkedPlans[0] || null);
 
-		// Decision 1: 「已批注」 -> 打回更新文档（保持/置 in_progress + 触发 pdf-revise，留在当前文档原地显示 Orca 状态）
+		// Decision 1: 「已批注」 -> 视频 [vN 成片确认] 自动派生 v(N+1) 节点并派发 1003；其余文档打回触发 pdf-revise
 		if (decision === 'annotated') {
+			if (!openPopover && targetPlan && parseMotionGateMeta(targetPlan)) {
+				try {
+					let derived = await deriveNextVideoVersionOnRejection({
+						planId: targetPlan.id,
+						docKey: docInfo?.attachmentKey || docKey,
+						dispatch: true,
+					});
+					if (derived.ok) {
+						showToast(
+							`已打回 v${derived.fromVersion}，自动派生 v${derived.toVersion} 重剪与确认节点${derived.run ? `并派发至 ${derived.run.env}` : ''}`,
+							'ok',
+							4200
+						);
+						return { ok: true, decision, motionDerived: derived, run: derived.run || null };
+					}
+				}
+				catch (e) {
+					showToast(`派生视频下一版失败：${e?.message || e}`, 'err', 4500);
+					return { ok: false, error: e?.message || String(e) };
+				}
+			}
 			if (openPopover) {
 				return openTriggerPopover({
 					docKey: docInfo?.attachmentKey || docKey,
@@ -3848,8 +4240,8 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 
 		// Preset tabs
 		let presetKeys = kind === 'plan'
-			? (docKey ? ['plan-execute', 'pdf-revise', 'pdf-to-code', 'pdf-discuss'] : ['plan-execute', 'pdf-to-code'])
-			: ['pdf-revise', 'pdf-to-code', 'pdf-discuss', 'pdf-export-feishu'];
+			? (docKey ? ['plan-execute', 'action-brief-pdf', 'pdf-revise', 'pdf-to-code', 'pdf-discuss'] : ['plan-execute', 'action-brief-pdf', 'pdf-to-code'])
+			: ['pdf-revise', 'action-brief-pdf', 'pdf-to-code', 'pdf-discuss', 'pdf-export-feishu'];
 		let tabsWrap = el('div', { className: 'zmo-tabs' });
 		function renderTabs() {
 			tabsWrap.replaceChildren();
@@ -4325,6 +4717,8 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 		getAutoRelayStatus,
 		handlePlanDoneAutoRelay,
 		dispatchWaveHeadless,
+		parseMotionGateMeta,
+		deriveNextVideoVersionOnRejection,
 		getRuns: async ({ activeOnly = false, ref = '', limit = 50 } = {}) => {
 			await ensureLoaded();
 			let list = activeOnly ? getActiveRuns() : [..._runs];
