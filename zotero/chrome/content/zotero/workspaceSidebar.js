@@ -17,6 +17,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	const SVG_NS = 'http://www.w3.org/2000/svg';
 
 	const LS_WIDTH = 'zotero.workspace.sidebarWidth';
+	const LS_WIDTHS_BY_DISPLAY = 'zotero.workspace.sidebarWidthsByDisplay';
 	const LS_COLLAPSED = 'zotero.workspace.sidebarCollapsed';
 	const LS_READING_QUEUE = 'zotero.workspace.readingQueue';
 	const LS_READING_MRU = 'zotero.workspace.readingMru';
@@ -28,9 +29,9 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	const TAB_SWEEP_INTERVAL_MS = 60 * 1000; // check every 60s
 	const BACKGROUND_PRUNE_DELAY_MS = 1500; // short debounce when switching docs
 
-	const DEFAULT_WIDTH = 248;
+	const DEFAULT_WIDTH = 296;
 	const MIN_WIDTH = 196;
-	const MAX_WIDTH = 380;
+	const MAX_WIDTH = 520;
 	const PANEL_ORDER = ['reading', 'siblings', 'added'];
 
 	const SVG_SPECS = {
@@ -182,6 +183,9 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 
 	let _collapsed = false;
 	let _width = DEFAULT_WIDTH;
+	let _widthsByDisplay = {};
+	let _activeDisplayKey = '';
+	let _displaySyncTimer = null;
 	let _activePanel = 'reading'; // 'reading' | 'siblings' | 'outline' | 'added'
 	let _selectedSiblingColID = null;
 	let _browseColID = null; // null (auto-follow) | '__root__' (library root) | collection.id
@@ -281,12 +285,85 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		return svg;
 	}
 
+	// ---- Display-Adaptive Sidebar Width ----
+
+	function getDisplayMetrics() {
+		let sw = Math.round(Number(window.screen?.width) || 0);
+		let sh = Math.round(Number(window.screen?.height) || 0);
+		let availW = Math.round(Number(window.screen?.availWidth) || sw || 0);
+		let winW = Math.round(Number(window.innerWidth) || Number(window.outerWidth) || 0);
+		let key = (sw > 0 && sh > 0) ? `${sw}x${sh}` : 'default';
+		return { key, screenWidth: sw, screenHeight: sh, availWidth: availW, windowWidth: winW };
+	}
+
+	function computeAdaptiveDefaultWidth(metrics = getDisplayMetrics()) {
+		let refW = metrics.availWidth || metrics.screenWidth || metrics.windowWidth || 1440;
+		let target = DEFAULT_WIDTH;
+		if (refW >= 2200) target = 360;
+		else if (refW >= 1800) target = 336;
+		else if (refW >= 1600) target = 312;
+		else if (refW >= 1400) target = 292;
+		else target = 268;
+
+		// Keep narrow / split-screen windows balanced so sidebar doesn't crowd the reader
+		if (metrics.windowWidth >= 600) {
+			let maxForWin = Math.max(MIN_WIDTH, Math.round(metrics.windowWidth * 0.34));
+			target = Math.min(target, maxForWin);
+		}
+		return Math.round(Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, target)));
+	}
+
+	function persistWidthsByDisplay() {
+		try {
+			window.localStorage?.setItem(LS_WIDTHS_BY_DISPLAY, JSON.stringify(_widthsByDisplay));
+			window.localStorage?.setItem(LS_WIDTH, String(_width));
+		}
+		catch (_) {}
+	}
+
+	function resolveWidthForDisplay(metrics = getDisplayMetrics()) {
+		_activeDisplayKey = metrics.key;
+		let saved = parseInt(_widthsByDisplay[metrics.key], 10);
+		if (saved >= MIN_WIDTH && saved <= MAX_WIDTH) {
+			if (metrics.windowWidth >= 600) {
+				let cap = Math.max(MIN_WIDTH, Math.round(metrics.windowWidth * 0.45));
+				return Math.min(saved, cap);
+			}
+			return saved;
+		}
+		return computeAdaptiveDefaultWidth(metrics);
+	}
+
+	function syncWidthForDisplay({ force = false } = {}) {
+		if (_isResizing) return;
+		let metrics = getDisplayMetrics();
+		let displayChanged = metrics.key !== _activeDisplayKey;
+		let hasManualOverride = Number.isFinite(parseInt(_widthsByDisplay[metrics.key], 10));
+		if (!force && !displayChanged && hasManualOverride) return;
+		let nextW = resolveWidthForDisplay(metrics);
+		if (nextW !== _width) {
+			_width = nextW;
+			if (_sidebarEl) _sidebarEl.style.width = `${_width}px`;
+		}
+	}
+
 	// ---- Persistence ----
 
 	function loadPrefs() {
 		try {
-			let w = parseInt(window.localStorage?.getItem(LS_WIDTH), 10);
-			if (w >= MIN_WIDTH && w <= MAX_WIDTH) _width = w;
+			let rawWidths = window.localStorage?.getItem(LS_WIDTHS_BY_DISPLAY);
+			if (rawWidths) {
+				let parsed = JSON.parse(rawWidths);
+				if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+					let cleaned = {};
+					for (let [k, v] of Object.entries(parsed)) {
+						let n = parseInt(v, 10);
+						if (k && n >= MIN_WIDTH && n <= MAX_WIDTH) cleaned[k] = n;
+					}
+					_widthsByDisplay = cleaned;
+				}
+			}
+			_width = resolveWidthForDisplay(getDisplayMetrics());
 			_collapsed = window.localStorage?.getItem(LS_COLLAPSED) === 'true';
 			let savedPanel = window.localStorage?.getItem(LS_ACTIVE_PANEL);
 			if (savedPanel === 'reading' || savedPanel === 'siblings' || savedPanel === 'added') {
@@ -2071,7 +2148,10 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			window.removeEventListener('pointercancel', finishResize, true);
 			_resizerEl.removeEventListener('lostpointercapture', finishResize);
 			window.removeEventListener('blur', finishResize);
-			try { window.localStorage?.setItem(LS_WIDTH, String(_width)); } catch (_) {}
+			let metrics = getDisplayMetrics();
+			_activeDisplayKey = metrics.key;
+			_widthsByDisplay[_activeDisplayKey] = _width;
+			persistWidthsByDisplay();
 			if (_pendingRenderAfterResize) {
 				_pendingRenderAfterResize = false;
 				scheduleRender(0);
@@ -2104,9 +2184,12 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 
 		_resizerEl.addEventListener('dblclick', (e) => {
 			e.preventDefault();
-			_width = DEFAULT_WIDTH;
+			let metrics = getDisplayMetrics();
+			_activeDisplayKey = metrics.key;
+			delete _widthsByDisplay[_activeDisplayKey];
+			_width = computeAdaptiveDefaultWidth(metrics);
 			if (_sidebarEl) _sidebarEl.style.width = `${_width}px`;
-			try { window.localStorage?.setItem(LS_WIDTH, String(_width)); } catch (_) {}
+			persistWidthsByDisplay();
 		});
 	}
 
@@ -2825,12 +2908,25 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 
 		const boot = () => {
 			if (!mountDOM()) return;
+			syncWidthForDisplay({ force: true });
 			applySidebarState();
+			window.requestAnimationFrame(() => syncWidthForDisplay({ force: true }));
+			setTimeout(() => syncWidthForDisplay({ force: true }), 180);
 			scheduleRender(0);
 			scheduleRender(250);
 			Zotero.initializationPromise?.then(() => scheduleRender(0)).catch(() => {});
 			void loadLibraryDocs();
 			void hydrateReadingFromFile();
+
+			const scheduleDisplayWidthSync = () => {
+				if (_displaySyncTimer) clearTimeout(_displaySyncTimer);
+				_displaySyncTimer = setTimeout(() => {
+					_displaySyncTimer = null;
+					syncWidthForDisplay();
+				}, 120);
+			};
+			window.addEventListener('resize', scheduleDisplayWidthSync);
+			window.addEventListener('focus', () => syncWidthForDisplay());
 
 			window.addEventListener('zotero-tabs-updated', () => {
 				markActiveReaderTabActivity();
@@ -2904,6 +3000,10 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 						if (_bgPruneTimer) {
 							clearTimeout(_bgPruneTimer);
 							_bgPruneTimer = null;
+						}
+						if (_displaySyncTimer) {
+							clearTimeout(_displaySyncTimer);
+							_displaySyncTimer = null;
 						}
 					}, { once: true });
 				}
