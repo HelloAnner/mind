@@ -499,7 +499,19 @@ var ZoteroMindGraph = window.ZoteroMindGraph = (function () {
 		let maxDepth = Math.max(1, Math.min(3, Number(depth) || 1));
 
 		let nodeMeta = await getAllNodeMetaMap();
-		let enrichNode = (k) => nodeMeta.get(k) || { key: k, title: `(未知条目 ${k})`, path: '', format: 'DOC', isNote: false };
+		let enrichNode = (k) => {
+			if (nodeMeta.has(k)) return nodeMeta.get(k);
+			let resolved = resolveOwnerItem(k);
+			if (resolved) {
+				let meta = buildNodeMeta(resolved);
+				if (meta) {
+					let entry = { ...meta, key: k };
+					nodeMeta.set(k, entry);
+					return entry;
+				}
+			}
+			return { key: k, title: `(未知条目 ${k})`, path: '', format: 'DOC', isNote: false };
+		};
 
 		let outgoing = g.relations.filter(r => r.sourceKey === targetKey).map(r => ({
 			...r,
@@ -702,6 +714,19 @@ var ZoteroMindGraph = window.ZoteroMindGraph = (function () {
 		getGraphData: async () => {
 			let g = await ensureLoaded();
 			let nodeMetaMap = await getAllNodeMetaMap();
+			// Resolve any relation endpoints referencing child attachments/notes or standalone keys
+			for (let r of g.relations) {
+				for (let rawKey of [r.sourceKey, r.targetKey]) {
+					if (!rawKey || nodeMetaMap.has(rawKey)) continue;
+					let resolved = resolveOwnerItem(rawKey);
+					if (resolved) {
+						let meta = buildNodeMeta(resolved);
+						if (meta) {
+							nodeMetaMap.set(rawKey, { ...meta, key: rawKey });
+						}
+					}
+				}
+			}
 			return {
 				version: g.version,
 				updatedAt: g.updatedAt,

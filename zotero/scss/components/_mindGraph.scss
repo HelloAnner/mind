@@ -1,16 +1,18 @@
 // ============================================================================
-// ZoteroMindGraphView — Obsidian-Style Interactive Knowledge Graph (Cmd+G)
+// ZoteroMindGraphView — Editorial Atlas & Dark Nebula Knowledge Graph (Cmd+G)
 // ============================================================================
 
 .zmg-root {
 	--zmg-bg: #faf9f5;
 	--zmg-surface: #fffdf9;
+	--zmg-surface-glass: rgba(255, 253, 249, 0.88);
+	--zmg-muted-bg: #f1efe7;
 	--zmg-border: rgba(20, 20, 19, 0.09);
 	--zmg-text: #141413;
 	--zmg-text-sec: #52504a;
 	--zmg-text-muted: #8a867d;
-	--zmg-accent: #2563eb;
-	--zmg-accent-soft: rgba(37, 99, 235, 0.1);
+	--zmg-accent: #d97757;
+	--zmg-accent-soft: rgba(217, 119, 87, 0.12);
 	--zmg-hover: rgba(20, 20, 19, 0.05);
 
 	position: fixed;
@@ -33,14 +35,16 @@
 	}
 
 	@media (prefers-color-scheme: dark) {
-		--zmg-bg: #16171a;
-		--zmg-surface: #1e2026;
+		--zmg-bg: #11131a;
+		--zmg-surface: #181b24;
+		--zmg-surface-glass: rgba(20, 23, 31, 0.84);
+		--zmg-muted-bg: #1d212d;
 		--zmg-border: rgba(255, 255, 255, 0.09);
 		--zmg-text: #f1f5f9;
 		--zmg-text-sec: #94a3b8;
 		--zmg-text-muted: #64748b;
-		--zmg-accent: #60a5fa;
-		--zmg-accent-soft: rgba(96, 165, 250, 0.16);
+		--zmg-accent: #f59e6c;
+		--zmg-accent-soft: rgba(245, 158, 108, 0.16);
 		--zmg-hover: rgba(255, 255, 255, 0.07);
 	}
 }
@@ -51,7 +55,7 @@
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	gap: 12px;
+	gap: 10px;
 	background: var(--zmg-bg);
 	border-bottom: 1px solid var(--zmg-border);
 	flex-shrink: 0;
@@ -61,7 +65,7 @@
 .zmg-topbar-right {
 	display: flex;
 	align-items: center;
-	gap: 8px;
+	gap: 7px;
 }
 
 .zmg-title-icon {
@@ -79,6 +83,7 @@
 .zmg-title {
 	font-size: 14.5px;
 	font-weight: 650;
+	letter-spacing: -0.01em;
 }
 
 .zmg-stats {
@@ -87,6 +92,45 @@
 	padding: 2px 8px;
 	border-radius: 999px;
 	background: var(--zmg-hover);
+	white-space: nowrap;
+}
+
+.zmg-seg-group {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	padding: 2.5px;
+	margin-left: 6px;
+	border-radius: 9px;
+	background: var(--zmg-muted-bg);
+	border: 1px solid var(--zmg-border);
+}
+
+.zmg-seg-btn {
+	-moz-appearance: none;
+	appearance: none;
+	height: 24px;
+	padding: 0 10px;
+	border: none;
+	border-radius: 6.5px;
+	background: transparent;
+	color: var(--zmg-text-sec);
+	font-size: 12px;
+	font-weight: 500;
+	cursor: pointer;
+	white-space: nowrap;
+	transition: background 0.15s ease, color 0.15s ease;
+
+	&:hover {
+		color: var(--zmg-text);
+	}
+
+	&.is-active {
+		background: var(--zmg-surface);
+		color: var(--zmg-text);
+		font-weight: 600;
+		box-shadow: 0 1px 2px rgba(20, 20, 19, 0.08);
+	}
 }
 
 .zmg-search-wrap {
@@ -94,15 +138,15 @@
 	align-items: center;
 	gap: 6px;
 	height: 30px;
-	width: 210px;
+	width: 196px;
 	padding: 0 10px;
 	border-radius: 8px;
 	border: 1px solid var(--zmg-border);
 	background: var(--zmg-surface);
 
 	svg {
-		width: 14px;
-		height: 14px;
+		width: 13.5px;
+		height: 13.5px;
 		color: var(--zmg-text-muted);
 		flex-shrink: 0;
 	}
@@ -115,21 +159,22 @@
 	outline: none;
 	background: transparent;
 	color: var(--zmg-text);
-	font-size: 12.5px;
+	font-size: 12px;
 }
 
 .zmg-pill-btn {
 	-moz-appearance: none;
 	appearance: none;
 	height: 30px;
-	padding: 0 11px;
+	padding: 0 10px;
 	border-radius: 8px;
 	border: 1px solid var(--zmg-border);
 	background: var(--zmg-surface);
 	color: var(--zmg-text-sec);
-	font-size: 12.5px;
+	font-size: 12px;
 	font-weight: 500;
 	cursor: pointer;
+	white-space: nowrap;
 
 	&:hover {
 		background: var(--zmg-hover);
@@ -156,9 +201,10 @@
 	border: none;
 	background: var(--zmg-accent);
 	color: #ffffff;
-	font-size: 12.5px;
-	font-weight: 560;
+	font-size: 12px;
+	font-weight: 580;
 	cursor: pointer;
+	white-space: nowrap;
 
 	svg {
 		width: 13px;
@@ -197,7 +243,7 @@
 }
 
 .zmg-filter-bar {
-	height: 38px;
+	height: 36px;
 	padding: 0 18px;
 	display: flex;
 	align-items: center;
@@ -262,6 +308,138 @@
 	cursor: grab;
 }
 
+// Floating interactive Domain Legend (bottom-left)
+.zmg-legend {
+	position: absolute;
+	left: 16px;
+	bottom: 16px;
+	max-width: calc(100% - 340px);
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 6px;
+	padding: 6px 8px;
+	border-radius: 11px;
+	background: var(--zmg-surface-glass);
+	border: 1px solid var(--zmg-border);
+	backdrop-filter: blur(10px);
+	box-shadow: 0 6px 20px rgba(20, 20, 19, 0.06);
+
+	&[hidden] {
+		display: none !important;
+	}
+}
+
+.zmg-legend-item {
+	-moz-appearance: none;
+	appearance: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	height: 24px;
+	padding: 0 8px;
+	border: 1px solid transparent;
+	border-radius: 7px;
+	background: transparent;
+	color: var(--zmg-text-sec);
+	font-size: 11.5px;
+	font-weight: 500;
+	cursor: pointer;
+	white-space: nowrap;
+
+	&:hover {
+		background: var(--zmg-hover);
+		color: var(--zmg-text);
+	}
+
+	&.is-active {
+		background: var(--zmg-accent-soft);
+		border-color: var(--zmg-accent);
+		color: var(--zmg-text);
+		font-weight: 600;
+	}
+}
+
+.zmg-legend-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	flex-shrink: 0;
+}
+
+.zmg-legend-count {
+	font-size: 10.5px;
+	color: var(--zmg-text-muted);
+}
+
+// Floating zoom & hint bar (bottom-right)
+.zmg-hud-controls {
+	position: absolute;
+	right: 16px;
+	bottom: 16px;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	pointer-events: none;
+}
+
+.zmg-hud-hint {
+	padding: 5px 10px;
+	border-radius: 8px;
+	background: var(--zmg-surface-glass);
+	border: 1px solid var(--zmg-border);
+	backdrop-filter: blur(8px);
+	color: var(--zmg-text-muted);
+	font-size: 11px;
+	white-space: nowrap;
+}
+
+.zmg-zoom-pill {
+	pointer-events: auto;
+	display: inline-flex;
+	align-items: center;
+	height: 28px;
+	padding: 0 3px;
+	border-radius: 8px;
+	background: var(--zmg-surface-glass);
+	border: 1px solid var(--zmg-border);
+	backdrop-filter: blur(10px);
+	box-shadow: 0 4px 14px rgba(20, 20, 19, 0.06);
+}
+
+.zmg-hud-btn,
+.zmg-hud-fit {
+	-moz-appearance: none;
+	appearance: none;
+	border: none;
+	background: transparent;
+	color: var(--zmg-text-sec);
+	height: 22px;
+	border-radius: 5px;
+	cursor: pointer;
+	font-size: 12px;
+	font-weight: 550;
+
+	&:hover {
+		background: var(--zmg-hover);
+		color: var(--zmg-text);
+	}
+}
+
+.zmg-hud-btn {
+	width: 24px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	font-size: 14px;
+}
+
+.zmg-hud-fit {
+	padding: 0 7px;
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
+}
+
 .zmg-empty-hint {
 	position: absolute;
 	left: 50%;
@@ -296,11 +474,12 @@
 	position: absolute;
 	top: 14px;
 	right: 14px;
-	bottom: 14px;
-	width: 300px;
+	bottom: 56px;
+	width: 304px;
 	padding: 14px;
 	border-radius: 13px;
-	background: var(--zmg-surface);
+	background: var(--zmg-surface-glass);
+	backdrop-filter: blur(14px);
 	border: 1px solid var(--zmg-border);
 	box-shadow: 0 12px 32px rgba(20, 20, 19, 0.12);
 	overflow-y: auto;
@@ -319,13 +498,19 @@
 	justify-content: space-between;
 }
 
+.zmg-insp-badges {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
 .zmg-insp-badge {
 	font-size: 10.5px;
 	font-weight: 650;
 	padding: 2px 7px;
 	border-radius: 6px;
-	background: var(--zmg-accent-soft);
-	color: var(--zmg-accent);
+	background: var(--zmg-hover);
+	color: var(--zmg-text-sec);
 }
 
 .zmg-insp-title {
