@@ -2227,10 +2227,13 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		if (termObj.orcaSessionId && !r.orcaSessionId) {
 			r.orcaSessionId = String(termObj.orcaSessionId).replace(/^orca_session_id:/, '');
 		}
+		if (termObj.tabId && termObj.leafId && !r.paneKey) {
+			r.paneKey = `${termObj.tabId}:${termObj.leafId}`;
+		}
 		let status = String(termObj.status || '').toLowerCase();
 		let agentState = String(termObj.agentState || termObj.agent?.state || '').toLowerCase();
 		let nextState = r.state;
-		if (status === 'exited' || status === 'closed') {
+		if (status === 'exited' || status === 'closed' || termObj.connected === false) {
 			nextState = termObj.exitCode && termObj.exitCode !== 0 ? 'error' : 'done';
 		}
 		else if (agentState === 'done' || agentState === 'idle' || agentState === 'waiting_for_input') {
@@ -2239,7 +2242,11 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		else if (status === 'running' || agentState === 'working' || agentState === 'running') {
 			nextState = 'working';
 		}
-		let tailLines = Array.isArray(termObj.tail) ? termObj.tail : (Array.isArray(termObj.preview) ? termObj.preview : []);
+		let tailLines = Array.isArray(termObj.tail)
+			? termObj.tail
+			: (Array.isArray(termObj.preview)
+				? termObj.preview
+				: (typeof termObj.preview === 'string' ? termObj.preview.split('\n') : []));
 		let cleanTail = tailLines
 			.map(l => String(l || '').replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').trim())
 			.filter(l => l && !/^[─━═▄▀\s]+$/.test(l))
@@ -2269,17 +2276,38 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			let withSession = targets.filter(r => !!r.orcaSessionId);
 			let terminalOnly = targets.filter(r => !r.orcaSessionId && !!r.terminalHandle);
 
-			// 1. Poll terminal-surface runs individually via `terminal show` (1 lightweight call per focused terminal!)
+			// 1. Poll terminal-surface runs individually via `terminal show` + cross-check `agent list` by paneKey
 			for (let r of terminalOnly) {
 				try {
 					let res = await runOrca(['terminal', 'show', '--terminal', r.terminalHandle, '--json'], { env: r.env, timeoutMs: 10000 });
 					let termObj = res?.result?.terminal || res?.result || null;
-					if (applyRemoteTerminalSnapshot(r, termObj)) {
-						changed.push(r);
+					let didChange = applyRemoteTerminalSnapshot(r, termObj);
+					// Terminal agents stay alive at their TUI prompt after finishing a turn, so `terminal.connected` stays true.
+					// Cross-check Orca's agent list by `paneKey` to detect exact `done` / `waiting_input` transitions!
+					if (termObj && r.paneKey && ACTIVE_STATES.has(r.state)) {
+						try {
+							let aRes = await runOrca(['agent', 'list', '--json'], { env: r.env, timeoutMs: 10000 });
+							let agents = aRes?.result?.agents || [];
+							let byPane = agents.find(a => a.paneKey === r.paneKey);
+							if (byPane) {
+								if (byPane.orcaSessionId && !r.orcaSessionId) {
+									r.orcaSessionId = String(byPane.orcaSessionId).replace(/^orca_session_id:/, '');
+								}
+								if (applyRemoteAgentSnapshot(r, byPane)) didChange = true;
+							}
+							else if (termObj.lastOutputAt && (Date.now() - Number(termObj.lastOutputAt)) > 60000 && termObj.agentWait === null) {
+								// Interactive TUI has been completely quiet > 60s with no pending wait -> finished turn
+								r.state = 'done';
+								r.updatedAt = new Date().toISOString();
+								didChange = true;
+							}
+						}
+						catch (_) {}
 					}
+					if (didChange) changed.push(r);
 				}
 				catch (e) {
-					if (/not found|unknown terminal/i.test(String(e?.message || ''))) {
+					if (/not found|unknown terminal|stale/i.test(String(e?.message || ''))) {
 						if (applyRemoteTerminalSnapshot(r, null)) changed.push(r);
 					}
 					else {
@@ -2354,16 +2382,30 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				Services.obs.notifyObservers(null, 'zotero-mind-item-replaced', JSON.stringify({ oldKey, newKey }));
 			}
 			catch (_) {}
-			// Migrate any active/recent runs pointing to oldKey so reader/plan stays linked
-			let touched = false;
+			// Migrate any active/recent runs pointing to oldKey AND mark pdf-revise runs done immediately!
+			let touched = [];
 			for (let r of _runs) {
 				if (r.docKey === oldKey || r.attachmentKey === oldKey) {
 					r.docKey = newKey;
 					r.attachmentKey = newKey;
-					touched = true;
+					if (r.preset === 'pdf-revise' && ACTIVE_STATES.has(r.state)) {
+						r.state = 'done';
+						if (!r.lastMessage) {
+							r.lastMessage = `新版 PDF 已按批注修订并覆盖入库（${newKey}）`;
+						}
+						r.updatedAt = new Date().toISOString();
+					}
+					touched.push(r);
 				}
 			}
-			if (touched) void persistRuns();
+			if (touched.length) {
+				await persistRuns();
+				for (let r of touched) {
+					await syncRunToPlanNode(r);
+				}
+				emitStateChange({ reason: 'item-replaced', oldKey, newKey, changed: touched });
+				scheduleNextPollIfNeeded();
+			}
 		}
 		if (getActiveRuns().length) {
 			let targetRun = planId ? _runs.find(r => r.planId === planId && ACTIVE_STATES.has(r.state)) : null;
