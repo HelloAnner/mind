@@ -133,6 +133,9 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 	let _persistChain = Promise.resolve();
 	let _pollTimer = null;
 	let _pollingInFlight = false;
+	let _autoCloseTimer = null;
+	let _autoCloseInFlight = false;
+	let _autoCloseCallbacks = new Set();
 	let _initialized = false;
 	let _lastFocusKey = '';
 	let _docMetaCache = new Map(); // docKey -> { seriesId, planId, ts }
@@ -189,6 +192,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			ui: {
 				clickMode: 'popover',
 				focusOrcaOnLaunch: false,
+				autoCloseTabHours: 12,
 			},
 			defaults: {
 				agent: 'antigravity',
@@ -250,6 +254,9 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			ui: {
 				clickMode: parsed.ui?.clickMode === 'instant' ? 'instant' : 'popover',
 				focusOrcaOnLaunch: !!parsed.ui?.focusOrcaOnLaunch,
+				autoCloseTabHours: Number.isFinite(Number(parsed.ui?.autoCloseTabHours))
+					? Math.max(0, Number(parsed.ui.autoCloseTabHours))
+					: base.ui.autoCloseTabHours,
 			},
 			defaults: {
 				agent: String(parsed.defaults?.agent || base.defaults.agent).trim(),
@@ -363,6 +370,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 
 			_loadPromise = null;
 			scheduleNextPollIfNeeded();
+			scheduleNextAutoCloseCheck();
 			return { config: _config, runs: _runs, modelsCache: _modelsCache };
 		})();
 		return _loadPromise;
@@ -1761,6 +1769,11 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			run.state = 'working';
 			run.error = '';
 			run.updatedAt = new Date().toISOString();
+			let closeHours = Number(_config?.ui?.autoCloseTabHours ?? 12);
+			if (closeHours > 0) {
+				run.autoCloseAt = new Date(Date.now() + closeHours * 3600 * 1000).toISOString();
+				run.autoCloseState = 'scheduled';
+			}
 
 			// Immediately rename Orca tab to the clean human-readable title (matching Plan card title!)
 			if (run.title) {
@@ -1782,6 +1795,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			await syncRunToPlanNode(run);
 			emitStateChange({ reason: 'working', run });
 			scheduleNextPollIfNeeded();
+			scheduleNextAutoCloseCheck();
 			showToast(`已启动 Orca Tab → ${run.env}（${run.title}）`, 'ok', 3600);
 		}
 		catch (e) {
@@ -1862,6 +1876,189 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			}
 		}
 		return { ok: true };
+	}
+
+	// ---- 12h Auto-Close Tab Callback & Restart-Persistent Scheduler ----
+
+	function onAutoCloseTab(fn) {
+		if (typeof fn === 'function') _autoCloseCallbacks.add(fn);
+		return () => _autoCloseCallbacks.delete(fn);
+	}
+
+	function emitAutoCloseEvent(payload) {
+		for (let fn of Array.from(_autoCloseCallbacks)) {
+			try { fn(payload); } catch (e) { Zotero.logError(e); }
+		}
+		try {
+			window.dispatchEvent(new CustomEvent('zotero-mind-orca-tab-autoclosed', { detail: payload }));
+		}
+		catch (_) {}
+		try {
+			Services.obs.notifyObservers(null, 'zotero-mind-orca-tab-autoclosed', JSON.stringify(payload));
+		}
+		catch (_) {}
+	}
+
+	function clearAutoCloseTimer() {
+		if (_autoCloseTimer) {
+			clearTimeout(_autoCloseTimer);
+			_autoCloseTimer = null;
+		}
+	}
+
+	function scheduleNextAutoCloseCheck() {
+		clearAutoCloseTimer();
+		if (!_runs || !_runs.length) return;
+		let now = Date.now();
+		let nextDueMs = Infinity;
+		for (let r of _runs) {
+			if (r.autoCloseState !== 'scheduled' || !r.autoCloseAt) continue;
+			if (!r.orcaSessionId && !r.terminalHandle) continue;
+			let ts = Date.parse(r.autoCloseAt);
+			if (Number.isFinite(ts) && ts < nextDueMs) {
+				nextDueMs = ts;
+			}
+		}
+		if (!Number.isFinite(nextDueMs)) return; // Zero timers when nothing scheduled!
+		// Cap single setTimeout chunk to 1h so macOS sleep/wake never loses track
+		let delay = Math.max(1000, Math.min(nextDueMs - now, 60 * 60 * 1000));
+		_autoCloseTimer = setTimeout(() => {
+			_autoCloseTimer = null;
+			void sweepAutoCloseTabs().finally(() => scheduleNextAutoCloseCheck());
+		}, delay);
+	}
+
+	async function closeRunTab(runId, { reason = 'auto-close-12h' } = {}) {
+		await ensureLoaded();
+		let run = _runs.find(r => r.runId === runId || r.orcaSessionId === runId || r.terminalHandle === runId);
+		if (!run) return { ok: false, outcome: 'not_found' };
+		let nowIso = new Date().toISOString();
+
+		// 1. Terminal-surface tab: check live status, skip if manually closed, else `terminal close --tab`
+		if (run.terminalHandle && !run.orcaSessionId) {
+			try {
+				let showRes = await runOrca(['terminal', 'show', '--terminal', run.terminalHandle, '--json'], { env: run.env, timeoutMs: 10000 });
+				let term = showRes?.result?.terminal || showRes?.result || null;
+				let status = String(term?.status || '').toLowerCase();
+				let agentState = String(term?.agentState || term?.agent?.state || '').toLowerCase();
+				if (!term || status === 'closed') {
+					run.autoCloseState = 'already_closed';
+					run.autoClosedAt = nowIso;
+					if (ACTIVE_STATES.has(run.state)) run.state = 'stale';
+					await persistRuns();
+					emitAutoCloseEvent({ runId: run.runId, outcome: 'already_closed', reason, title: run.title });
+					return { ok: true, outcome: 'already_closed' };
+				}
+				if (reason === 'auto-close-12h' && (agentState === 'working' || agentState === 'running')) {
+					// Still actively running at 12h: defer 1h instead of interrupting work
+					run.autoCloseAt = new Date(Date.now() + 3600 * 1000).toISOString();
+					await persistRuns();
+					return { ok: true, outcome: 'deferred_working' };
+				}
+				await runOrca(['terminal', 'close', '--terminal', run.terminalHandle, '--tab', '--json'], { env: run.env, timeoutMs: 10000 });
+				run.autoCloseState = 'closed';
+				run.autoClosedAt = nowIso;
+				if (ACTIVE_STATES.has(run.state)) run.state = 'done';
+				await persistRuns();
+				await syncRunToPlanNode(run);
+				emitStateChange({ reason: 'auto-close', run });
+				emitAutoCloseEvent({ runId: run.runId, outcome: 'closed', reason, title: run.title });
+				return { ok: true, outcome: 'closed' };
+			}
+			catch (e) {
+				let msg = String(e?.message || '');
+				if (/stale|not found|unknown terminal/i.test(msg)) {
+					run.autoCloseState = 'already_closed';
+					run.autoClosedAt = nowIso;
+					if (ACTIVE_STATES.has(run.state)) run.state = 'stale';
+					await persistRuns();
+					emitAutoCloseEvent({ runId: run.runId, outcome: 'already_closed', reason, title: run.title });
+					return { ok: true, outcome: 'already_closed' };
+				}
+				// Host offline or transient error: retry in 30 min
+				run.autoCloseAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+				await persistRuns();
+				return { ok: false, outcome: 'retry_later', error: msg };
+			}
+		}
+
+		// 2. Structured Chat Tab: check if manually closed via `agent show`; if still open, try `chat close` when supported
+		if (run.orcaSessionId) {
+			try {
+				let showRes = await runOrca(['agent', 'show', `orca_session_id:${run.orcaSessionId}`, '--json'], { env: run.env, timeoutMs: 10000 });
+				let places = showRes?.result?.places || [];
+				if (!places.length) {
+					run.autoCloseState = 'already_closed';
+					run.autoClosedAt = nowIso;
+					if (ACTIVE_STATES.has(run.state)) run.state = 'stale';
+					await persistRuns();
+					emitAutoCloseEvent({ runId: run.runId, outcome: 'already_closed', reason, title: run.title });
+					return { ok: true, outcome: 'already_closed' };
+				}
+				let remoteState = String(places[0]?.state || '').toLowerCase();
+				if (reason === 'auto-close-12h' && (remoteState === 'working' || remoteState === 'running')) {
+					run.autoCloseAt = new Date(Date.now() + 3600 * 1000).toISOString();
+					await persistRuns();
+					return { ok: true, outcome: 'deferred_working' };
+				}
+				// Attempt official `orca chat close` if a newer Orca CLI version exposes it
+				try {
+					await runOrca(['chat', 'close', '--session', run.orcaSessionId, '--json'], { env: run.env, timeoutMs: 10000 });
+					run.autoCloseState = 'closed';
+					run.autoClosedAt = nowIso;
+					await persistRuns();
+					emitStateChange({ reason: 'auto-close', run });
+					emitAutoCloseEvent({ runId: run.runId, outcome: 'closed', reason, title: run.title });
+					return { ok: true, outcome: 'closed' };
+				}
+				catch (closeErr) {
+					let cmsg = String(closeErr?.message || '');
+					if (/unknown command|invalid_argument/i.test(cmsg)) {
+						// Orca CLI v1.4.316 does not yet expose `orca chat close`; mark cleanly without retry storm
+						run.autoCloseState = 'cli_unsupported';
+						run.autoClosedAt = nowIso;
+						await persistRuns();
+						emitAutoCloseEvent({ runId: run.runId, outcome: 'cli_unsupported', reason, title: run.title });
+						return { ok: false, outcome: 'cli_unsupported', error: cmsg };
+					}
+					throw closeErr;
+				}
+			}
+			catch (e) {
+				run.autoCloseAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+				await persistRuns();
+				return { ok: false, outcome: 'retry_later', error: e?.message || String(e) };
+			}
+		}
+
+		run.autoCloseState = 'skipped';
+		await persistRuns();
+		return { ok: true, outcome: 'skipped' };
+	}
+
+	async function sweepAutoCloseTabs() {
+		await ensureLoaded();
+		if (_autoCloseInFlight) return { ok: true, skipped: true };
+		_autoCloseInFlight = true;
+		let results = [];
+		try {
+			let now = Date.now();
+			let dueRuns = (_runs || []).filter(r =>
+				r.autoCloseState === 'scheduled'
+				&& r.autoCloseAt
+				&& (r.orcaSessionId || r.terminalHandle)
+				&& Date.parse(r.autoCloseAt) <= now
+			);
+			for (let r of dueRuns) {
+				let res = await closeRunTab(r.runId, { reason: 'auto-close-12h' });
+				results.push({ runId: r.runId, title: r.title, ...res });
+			}
+			return { ok: true, swept: results.length, results };
+		}
+		finally {
+			_autoCloseInFlight = false;
+			scheduleNextAutoCloseCheck();
+		}
 	}
 
 	// ---- View-Scoped Focus Async Status Poller (Zero Full-Scan, Zero Idle CPU) ----
@@ -3254,6 +3451,8 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 				if (getFocusScopedActiveRuns().length) {
 					void syncActiveRuns({ focusOnly: true }).finally(() => scheduleNextPollIfNeeded());
 				}
+				// Sweep any 12h auto-close tabs that became due while Mac was asleep
+				void sweepAutoCloseTabs();
 			});
 			window.addEventListener('blur', () => {
 				scheduleNextPollIfNeeded();
@@ -3297,6 +3496,9 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 		syncActiveRuns,
 		onFocusChanged,
 		getCurrentFocusScope,
+		onAutoCloseTab,
+		sweepAutoCloseTabs,
+		closeRunTab,
 		openInOrca,
 		notifyExternalWrite,
 		getWaitingQueue,
