@@ -128,6 +128,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 	let _config = null;
 	let _runs = null;
 	let _modelsCache = null;
+	let _sessions = null; // { version, ttlDays, updatedAt, entries: { [bindingKey]: {...} } }
 	let _discoveryCache = new Map(); // env -> { ts, data }
 	let _loadPromise = null;
 	let _persistChain = Promise.resolve();
@@ -136,6 +137,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 	let _autoCloseTimer = null;
 	let _autoCloseInFlight = false;
 	let _autoCloseCallbacks = new Set();
+	let _sessionPruneTimer = null;
+	let _sessionExpiredCallbacks = new Set();
 	let _initialized = false;
 	let _lastFocusKey = '';
 	let _docMetaCache = new Map(); // docKey -> { seriesId, planId, ts }
@@ -177,6 +180,10 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		return PathUtils.join(getOrcaDir(), 'models-cache.json');
 	}
 
+	function getSessionsPath() {
+		return PathUtils.join(getOrcaDir(), 'sessions.json');
+	}
+
 	function getPromptsDir() {
 		return PathUtils.join(getOrcaDir(), 'prompts');
 	}
@@ -193,6 +200,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				clickMode: 'popover',
 				focusOrcaOnLaunch: false,
 				autoCloseTabHours: 12,
+				sessionStickinessDays: 7,
 			},
 			defaults: {
 				agent: 'antigravity',
@@ -257,6 +265,9 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				autoCloseTabHours: Number.isFinite(Number(parsed.ui?.autoCloseTabHours))
 					? Math.max(0, Number(parsed.ui.autoCloseTabHours))
 					: base.ui.autoCloseTabHours,
+				sessionStickinessDays: Number.isFinite(Number(parsed.ui?.sessionStickinessDays))
+					? Math.max(0, Number(parsed.ui.sessionStickinessDays))
+					: base.ui.sessionStickinessDays,
 			},
 			defaults: {
 				agent: String(parsed.defaults?.agent || base.defaults.agent).trim(),
@@ -368,10 +379,30 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				_modelsCache = {};
 			}
 
+			let sessPath = getSessionsPath();
+			if (await IOUtils.exists(sessPath)) {
+				try {
+					let parsed = JSON.parse(await IOUtils.readUTF8(sessPath));
+					_sessions = {
+						version: SCHEMA_VERSION,
+						ttlDays: Number(_config?.ui?.sessionStickinessDays ?? 7),
+						updatedAt: parsed?.updatedAt || new Date().toISOString(),
+						entries: (parsed?.entries && typeof parsed.entries === 'object') ? parsed.entries : {},
+					};
+				}
+				catch (_) {
+					_sessions = { version: SCHEMA_VERSION, ttlDays: Number(_config?.ui?.sessionStickinessDays ?? 7), updatedAt: new Date().toISOString(), entries: {} };
+				}
+			}
+			else {
+				_sessions = { version: SCHEMA_VERSION, ttlDays: Number(_config?.ui?.sessionStickinessDays ?? 7), updatedAt: new Date().toISOString(), entries: {} };
+			}
+
 			_loadPromise = null;
+			void sweepExpiredSessions();
 			scheduleNextPollIfNeeded();
 			scheduleNextAutoCloseCheck();
-			return { config: _config, runs: _runs, modelsCache: _modelsCache };
+			return { config: _config, runs: _runs, modelsCache: _modelsCache, sessions: _sessions };
 		})();
 		return _loadPromise;
 	}
@@ -392,6 +423,181 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 	function persistModelsCache() {
 		let snap = JSON.parse(JSON.stringify(_modelsCache));
 		return queuePersist(() => writeJsonAtomic(getModelsCachePath(), snap));
+	}
+
+	function persistSessions() {
+		if (!_sessions) return Promise.resolve();
+		_sessions.updatedAt = new Date().toISOString();
+		_sessions.ttlDays = Number(_config?.ui?.sessionStickinessDays ?? 7);
+		let snap = JSON.parse(JSON.stringify(_sessions));
+		return queuePersist(() => writeJsonAtomic(getSessionsPath(), snap));
+	}
+
+	// ---- 7-Day Sticky Session Map (Doc/Card <-> Orca Chat Session) + Auto-Expiration Callback ----
+
+	function onSessionExpired(fn) {
+		if (typeof fn === 'function') _sessionExpiredCallbacks.add(fn);
+		return () => _sessionExpiredCallbacks.delete(fn);
+	}
+
+	function emitSessionExpiredEvent(payload) {
+		for (let fn of Array.from(_sessionExpiredCallbacks)) {
+			try { fn(payload); } catch (e) { Zotero.logError(e); }
+		}
+		try {
+			window.dispatchEvent(new CustomEvent('zotero-mind-orca-session-expired', { detail: payload }));
+		}
+		catch (_) {}
+		try {
+			Services.obs.notifyObservers(null, 'zotero-mind-orca-session-expired', JSON.stringify(payload));
+		}
+		catch (_) {}
+	}
+
+	function getStickyBindingKeys({ kind = 'doc', seriesId = '', planId = '', docKey = '' } = {}) {
+		let keys = [];
+		if (kind === 'plan') {
+			if (planId) keys.push(`plan:${planId}`);
+			if (seriesId) keys.push(`series:${seriesId}`);
+			if (docKey) keys.push(`doc:${docKey}`);
+		}
+		else {
+			if (seriesId) keys.push(`series:${seriesId}`);
+			if (planId) keys.push(`plan:${planId}`);
+			if (docKey) keys.push(`doc:${docKey}`);
+		}
+		return keys;
+	}
+
+	function getSessionTtlMs() {
+		let days = Number(_config?.ui?.sessionStickinessDays ?? 7);
+		return days > 0 ? days * 24 * 3600 * 1000 : 0;
+	}
+
+	function findStickySession({ kind = 'doc', seriesId = '', planId = '', docKey = '', env = '' } = {}) {
+		if (!_sessions?.entries) return null;
+		let ttlMs = getSessionTtlMs();
+		if (!ttlMs) return null;
+		let now = Date.now();
+		let keys = getStickyBindingKeys({ kind, seriesId, planId, docKey });
+		for (let k of keys) {
+			let entry = _sessions.entries[k];
+			if (!entry || !entry.orcaSessionId) continue;
+			if (env && entry.env && entry.env !== env) continue;
+			let expMs = Date.parse(entry.expiresAt || '') || (Date.parse(entry.lastUsedAt || entry.createdAt || '') + ttlMs);
+			if (Number.isFinite(expMs) && expMs <= now) continue;
+			return { bindingKey: k, entry };
+		}
+		return null;
+	}
+
+	async function recordStickySession(run, { reused = false } = {}) {
+		if (!_sessions?.entries || !run?.orcaSessionId) return;
+		let ttlMs = getSessionTtlMs();
+		if (!ttlMs) return;
+		let keys = getStickyBindingKeys({
+			kind: run.kind,
+			seriesId: run.seriesId,
+			planId: run.planId,
+			docKey: run.attachmentKey || run.docKey,
+		});
+		if (!keys.length) return;
+		let now = Date.now();
+		let nowIso = new Date(now).toISOString();
+		let expIso = new Date(now + ttlMs).toISOString();
+		// Record under primary immutable key (series:* or plan:*), plus cross-link if both doc & plan exist
+		let targetKeys = keys.slice(0, 2);
+		for (let k of targetKeys) {
+			let prev = _sessions.entries[k];
+			_sessions.entries[k] = {
+				bindingKey: k,
+				orcaSessionId: run.orcaSessionId,
+				env: run.env,
+				repoName: run.repoName || '',
+				worktreeId: run.worktreeId || '',
+				title: run.title || prev?.title || '',
+				docKey: run.attachmentKey || run.docKey || prev?.docKey || '',
+				seriesId: run.seriesId || prev?.seriesId || '',
+				planId: run.planId || prev?.planId || '',
+				createdAt: (prev && prev.orcaSessionId === run.orcaSessionId) ? prev.createdAt : nowIso,
+				lastUsedAt: nowIso,
+				expiresAt: expIso,
+				reuseCount: reused ? ((prev?.reuseCount || 0) + 1) : (prev && prev.orcaSessionId === run.orcaSessionId ? (prev.reuseCount || 0) : 0),
+			};
+		}
+		await persistSessions();
+		scheduleNextSessionPrune();
+	}
+
+	async function removeStickySessionById(orcaSessionId, reason = 'closed') {
+		if (!_sessions?.entries || !orcaSessionId) return 0;
+		let removed = [];
+		for (let [k, v] of Object.entries(_sessions.entries)) {
+			if (v?.orcaSessionId === orcaSessionId) {
+				removed.push({ bindingKey: k, ...v });
+				delete _sessions.entries[k];
+			}
+		}
+		if (removed.length) {
+			await persistSessions();
+			scheduleNextSessionPrune();
+			emitSessionExpiredEvent({ reason, count: removed.length, entries: removed });
+		}
+		return removed.length;
+	}
+
+	function clearSessionPruneTimer() {
+		if (_sessionPruneTimer) {
+			clearTimeout(_sessionPruneTimer);
+			_sessionPruneTimer = null;
+		}
+	}
+
+	function scheduleNextSessionPrune() {
+		clearSessionPruneTimer();
+		if (!_sessions?.entries) return;
+		let ttlMs = getSessionTtlMs();
+		let now = Date.now();
+		let earliestMs = Infinity;
+		for (let entry of Object.values(_sessions.entries)) {
+			if (!entry) continue;
+			let expMs = Date.parse(entry.expiresAt || '') || (Date.parse(entry.lastUsedAt || entry.createdAt || '') + (ttlMs || 7 * 24 * 3600 * 1000));
+			if (Number.isFinite(expMs) && expMs < earliestMs) {
+				earliestMs = expMs;
+			}
+		}
+		if (!Number.isFinite(earliestMs)) return; // Zero timer when no sticky sessions stored!
+		let delay = Math.max(1000, Math.min(earliestMs - now, 60 * 60 * 1000));
+		_sessionPruneTimer = setTimeout(() => {
+			_sessionPruneTimer = null;
+			void sweepExpiredSessions();
+		}, delay);
+	}
+
+	async function sweepExpiredSessions() {
+		if (!_sessions?.entries) return { ok: true, prunedCount: 0, entries: [] };
+		let ttlMs = getSessionTtlMs();
+		let now = Date.now();
+		let pruned = [];
+		for (let [k, entry] of Object.entries(_sessions.entries)) {
+			if (!entry) {
+				delete _sessions.entries[k];
+				continue;
+			}
+			let expMs = Date.parse(entry.expiresAt || '') || (Date.parse(entry.lastUsedAt || entry.createdAt || '') + (ttlMs || 7 * 24 * 3600 * 1000));
+			let ageMs = now - (Date.parse(entry.lastUsedAt || entry.createdAt || '') || 0);
+			let expired = !ttlMs || (Number.isFinite(expMs) && expMs <= now) || (ttlMs > 0 && ageMs >= ttlMs);
+			if (expired) {
+				pruned.push({ bindingKey: k, ...entry });
+				delete _sessions.entries[k];
+			}
+		}
+		if (pruned.length) {
+			await persistSessions();
+			emitSessionExpiredEvent({ reason: 'ttl-7d-expired', count: pruned.length, entries: pruned });
+		}
+		scheduleNextSessionPrune();
+		return { ok: true, prunedCount: pruned.length, entries: pruned };
 	}
 
 	function emitStateChange(detail = {}) {
@@ -1650,9 +1856,13 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		emitStateChange({ reason: 'dispatching', run });
 		scheduleNextPollIfNeeded();
 
-		// Fire asynchronous Orca launch without blocking caller
+		// Fire asynchronous Orca launch (or sticky session reuse!) without blocking caller
 		let focusOrca = opts.focus !== undefined ? !!opts.focus : !!_config.ui.focusOrcaOnLaunch;
-		void executeLaunchAsync(run, target, prompt, { focus: focusOrca, retryOperationId: opts.retryOperationId || '' });
+		void executeLaunchAsync(run, target, prompt, {
+			focus: focusOrca,
+			retryOperationId: opts.retryOperationId || '',
+			forceNew: !!opts.forceNew,
+		});
 
 		return {
 			ok: true,
@@ -1660,8 +1870,58 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		};
 	}
 
-	async function executeLaunchAsync(run, target, prompt, { focus = false, retryOperationId = '' } = {}) {
+	async function executeLaunchAsync(run, target, prompt, { focus = false, retryOperationId = '', forceNew = false } = {}) {
 		try {
+			// 0. Check 7-day sticky session map: reuse the SAME Orca Chat Tab for iterative doc/card revisions!
+			if (!forceNew && !retryOperationId && (target.surface || 'chat') !== 'terminal') {
+				let sticky = findStickySession({
+					kind: run.kind,
+					seriesId: run.seriesId,
+					planId: run.planId,
+					docKey: run.attachmentKey || run.docKey,
+					env: target.env,
+				});
+				if (sticky?.entry?.orcaSessionId) {
+					let sid = sticky.entry.orcaSessionId;
+					try {
+						let showRes = await runOrca(['agent', 'show', `orca_session_id:${sid}`, '--json'], { env: target.env, timeoutMs: 8000 });
+						let places = showRes?.result?.places || [];
+						if (places.length > 0) {
+							await runOrca(['agent', 'send', `orca_session_id:${sid}`, prompt, '--json'], { env: target.env, timeoutMs: 20000 });
+							run.outcomeKind = 'chat';
+							run.orcaSessionId = sid;
+							run.reusedSession = true;
+							run.worktreeId = places[0]?.worktreeId || sticky.entry.worktreeId || '';
+							run.paneKey = String(places[0]?.paneKey || '');
+							run.state = 'working';
+							run.error = '';
+							run.updatedAt = new Date().toISOString();
+							let closeHours = Number(_config?.ui?.autoCloseTabHours ?? 12);
+							if (closeHours > 0) {
+								run.autoCloseAt = new Date(Date.now() + closeHours * 3600 * 1000).toISOString();
+								run.autoCloseState = 'scheduled';
+							}
+							await recordStickySession(run, { reused: true });
+							await persistRuns();
+							await syncRunToPlanNode(run);
+							emitStateChange({ reason: 'working', run, reusedSession: true });
+							scheduleNextPollIfNeeded();
+							scheduleNextAutoCloseCheck();
+							showToast(`已复用原 Orca 对话 → ${run.env}（${run.title}）`, 'ok', 3600);
+							return;
+						}
+						else {
+							// Tab was manually closed in Orca -> prune stale sticky mapping and open a fresh one
+							await removeStickySessionById(sid, 'manually-closed');
+						}
+					}
+					catch (reuseErr) {
+						Zotero.debug(`[MindOrca] sticky session reuse skipped (${sid}): ${reuseErr?.message || reuseErr}`);
+						await removeStickySessionById(sid, 'reuse-failed');
+					}
+				}
+			}
+
 			let disc = await discover(target.env).catch(() => null);
 			let matchedWt = null;
 			let useWorktreeCreate = false;
@@ -1791,6 +2051,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				}
 			}
 
+			await recordStickySession(run, { reused: false });
 			await persistRuns();
 			await syncRunToPlanNode(run);
 			emitStateChange({ reason: 'working', run });
@@ -1991,6 +2252,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 					run.autoCloseState = 'already_closed';
 					run.autoClosedAt = nowIso;
 					if (ACTIVE_STATES.has(run.state)) run.state = 'stale';
+					await removeStickySessionById(run.orcaSessionId, 'already-closed');
 					await persistRuns();
 					emitAutoCloseEvent({ runId: run.runId, outcome: 'already_closed', reason, title: run.title });
 					return { ok: true, outcome: 'already_closed' };
@@ -2006,6 +2268,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 					await runOrca(['chat', 'close', '--session', run.orcaSessionId, '--json'], { env: run.env, timeoutMs: 10000 });
 					run.autoCloseState = 'closed';
 					run.autoClosedAt = nowIso;
+					await removeStickySessionById(run.orcaSessionId, reason);
 					await persistRuns();
 					emitStateChange({ reason: 'auto-close', run });
 					emitAutoCloseEvent({ runId: run.runId, outcome: 'closed', reason, title: run.title });
@@ -2397,6 +2660,23 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 					}
 					touched.push(r);
 				}
+			}
+			// Also migrate sticky doc:<oldKey> mapping -> doc:<newKey> so future revisions reuse the same Orca Chat!
+			if (_sessions?.entries) {
+				let sessDirty = false;
+				if (_sessions.entries[`doc:${oldKey}`]) {
+					let entry = _sessions.entries[`doc:${oldKey}`];
+					delete _sessions.entries[`doc:${oldKey}`];
+					_sessions.entries[`doc:${newKey}`] = { ...entry, bindingKey: `doc:${newKey}`, docKey: newKey };
+					sessDirty = true;
+				}
+				for (let entry of Object.values(_sessions.entries)) {
+					if (entry && entry.docKey === oldKey) {
+						entry.docKey = newKey;
+						sessDirty = true;
+					}
+				}
+				if (sessDirty) await persistSessions();
 			}
 			if (touched.length) {
 				await persistRuns();
@@ -3493,8 +3773,9 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 				if (getFocusScopedActiveRuns().length) {
 					void syncActiveRuns({ focusOnly: true }).finally(() => scheduleNextPollIfNeeded());
 				}
-				// Sweep any 12h auto-close tabs that became due while Mac was asleep
+				// Sweep any 12h auto-close tabs & 7-day expired sticky sessions that became due while Mac was asleep
 				void sweepAutoCloseTabs();
+				void sweepExpiredSessions();
 			});
 			window.addEventListener('blur', () => {
 				scheduleNextPollIfNeeded();
@@ -3541,6 +3822,13 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 		onAutoCloseTab,
 		sweepAutoCloseTabs,
 		closeRunTab,
+		onSessionExpired,
+		sweepExpiredSessions,
+		getStickySessions: async () => {
+			await ensureLoaded();
+			await sweepExpiredSessions();
+			return JSON.parse(JSON.stringify(_sessions || { version: SCHEMA_VERSION, ttlDays: 7, entries: {} }));
+		},
 		openInOrca,
 		notifyExternalWrite,
 		getWaitingQueue,
