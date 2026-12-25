@@ -491,6 +491,93 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		}
 	}
 
+	/**
+	 * Invoke the remote host's own deployed Orca CLI locally over SSH (`ORCA_USER_DATA_PATH=$HOME/.orca`).
+	 * Passing argv via stdin JSON avoids any shell quoting issues and lets remote `orcad` hosts (1002/1003)
+	 * open true native structured Antigravity Chat Tabs (`--surface chat`) that immediately appear in local
+	 * 1001 Orca Desktop (whereas remote WebSocket `--environment` CLI calls reject `--surface chat`).
+	 */
+	async function runRemoteHostOrca(env, args = [], { timeoutMs = 35000 } = {}) {
+		let host = String(env || '').trim();
+		if (!host || host === 'local' || host === 'default') {
+			return runOrca(args, { env: 'local', timeoutMs });
+		}
+		let Subprocess = getSubprocess();
+		let remoteScript = [
+			'NODE=$(ls -td "$HOME"/.orca-remote/runtimes/*/bin/node 2>/dev/null | head -n 1);',
+			'[ -x "$NODE" ] || NODE=$(command -v node);',
+			'CLI=$(ls -td "$HOME"/.orca-remote/orcad-*/out/cli/index.js 2>/dev/null | head -n 1);',
+			'if [ -z "$NODE" ] || [ -z "$CLI" ]; then echo \'{"ok":false,"error":{"message":"Remote Orca CLI not found"}}\'; exit 1; fi;',
+			'ORCA_USER_DATA_PATH="$HOME/.orca" ORCA_REMOTE_CLI="$CLI" "$NODE" -e \'const fs=require("fs"),cp=require("child_process");const a=JSON.parse(fs.readFileSync(0,"utf8"));const r=cp.spawnSync(process.execPath,[process.env.ORCA_REMOTE_CLI,...a],{env:process.env,stdio:"inherit"});process.exit(r.status===null?1:r.status);\'',
+		].join(' ');
+
+		let proc = await Subprocess.call({
+			command: '/usr/bin/ssh',
+			arguments: ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', host, remoteScript],
+			stderr: 'pipe',
+		});
+
+		async function readAll(pipe) {
+			let chunks = [];
+			let chunk;
+			while ((chunk = await pipe.readString())) {
+				chunks.push(chunk);
+			}
+			return chunks.join('');
+		}
+
+		let timer = null;
+		let timedOut = false;
+		if (timeoutMs > 0) {
+			timer = setTimeout(() => {
+				timedOut = true;
+				try { proc.kill(); } catch (_) {}
+			}, timeoutMs);
+		}
+
+		try {
+			await proc.stdin.write(JSON.stringify(args.map(a => String(a))));
+			await proc.stdin.close();
+			let [stdout, stderr, exitInfo] = await Promise.all([
+				readAll(proc.stdout),
+				readAll(proc.stderr),
+				proc.wait(),
+			]);
+			if (timer) clearTimeout(timer);
+			if (timedOut) {
+				let err = new Error(`Remote Orca launch timed out after ${timeoutMs}ms (${host})`);
+				err.code = 'TIMEOUT';
+				throw err;
+			}
+			let trimmed = String(stdout || '').trim();
+			let parsed = null;
+			if (trimmed) {
+				try {
+					parsed = JSON.parse(trimmed);
+				}
+				catch (_) {
+					let first = trimmed.indexOf('{');
+					let last = trimmed.lastIndexOf('}');
+					if (first >= 0 && last > first) {
+						try { parsed = JSON.parse(trimmed.slice(first, last + 1)); } catch (__) {}
+					}
+				}
+			}
+			if (exitInfo.exitCode !== 0 || (parsed && parsed.ok === false)) {
+				let msg = parsed?.error?.message || parsed?.error || stderr.trim() || trimmed || `Remote Orca exited with code ${exitInfo.exitCode}`;
+				let err = new Error(String(msg));
+				err.exitCode = exitInfo.exitCode;
+				err.code = parsed?.error?.code || null;
+				err.operationId = parsed?.error?.operationId || parsed?.operationId || null;
+				throw err;
+			}
+			return parsed !== null ? parsed : { ok: true, result: trimmed };
+		}
+		finally {
+			if (timer) clearTimeout(timer);
+		}
+	}
+
 	async function getHealth() {
 		await ensureLoaded();
 		let bin = _config.orcaBin || DEFAULT_ORCA_BIN;
@@ -1584,19 +1671,10 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				}
 			}
 
-			// Headless remote servers (e.g. 1002/1003 `orca serve`) refuse `--surface chat` for Antigravity
-			// because no Electron GUI runs on the remote host itself. Only pass `--surface chat` explicitly on `local`
-			// (or for `dsh`), and always fall back cleanly without `--surface` if `agent_launch_surface_unavailable` occurs.
-			const buildLaunchArgs = (includeSurface) => {
-				let surfaceVal = target.surface || 'chat';
-				let shouldPassSurface = includeSurface && (
-					surfaceVal === 'terminal'
-					|| target.env === 'local'
-					|| target.agent === 'dsh'
-				);
+			const buildLaunchArgs = (surfaceOpt) => {
 				if (useWorktreeCreate) {
 					let args = ['worktree', 'create', '--repo', `id:${target.repoId}`, '--name', run.worktreeSlug, '--agent', target.agent, '--no-parent', '--prompt', prompt, '--json'];
-					if (shouldPassSurface) args.push('--surface', surfaceVal);
+					if (surfaceOpt) args.push('--surface', surfaceOpt);
 					if (target.model) {
 						args.push('--model', target.model);
 						if (target.effort) args.push('--effort', target.effort);
@@ -1616,7 +1694,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 					wtSelector = `path:${target.worktreePath}`;
 				}
 				let args = ['agent', 'launch', '--agent', target.agent, '--prompt', prompt, '--json'];
-				if (shouldPassSurface) args.push('--surface', surfaceVal);
+				if (surfaceOpt) args.push('--surface', surfaceOpt);
 				if (wtSelector) args.push('--worktree', wtSelector);
 				if (target.model) {
 					args.push('--model', target.model);
@@ -1627,20 +1705,35 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				return { args, timeoutMs: 35000 };
 			};
 
+			let desiredSurface = target.surface || 'chat';
 			let res;
-			try {
-				let primary = buildLaunchArgs(true);
-				res = await runOrca(primary.args, { env: target.env, timeoutMs: primary.timeoutMs });
-			}
-			catch (firstErr) {
-				let msg = String(firstErr?.message || '');
-				if (/can't open as a chat|agent_launch_surface_unavailable/i.test(msg)) {
-					Zotero.debug(`[MindOrca] surface=chat unavailable on ${target.env}, retrying with host default surface`);
-					let fallback = buildLaunchArgs(false);
-					res = await runOrca(fallback.args, { env: target.env, timeoutMs: fallback.timeoutMs });
+			if (target.env && target.env !== 'local' && desiredSurface === 'chat') {
+				// Launch via remote host's own deployed Orca CLI so Antigravity opens as a true native Chat Tab
+				// (`outcome.kind === "structured"`) that syncs directly into local 1001 Orca Desktop!
+				try {
+					let chatReq = buildLaunchArgs('chat');
+					res = await runRemoteHostOrca(target.env, chatReq.args, { timeoutMs: chatReq.timeoutMs });
 				}
-				else {
-					throw firstErr;
+				catch (remoteErr) {
+					Zotero.debug(`[MindOrca] remote host chat launch failed (${remoteErr?.message || remoteErr}), falling back to local orca --environment ${target.env}`);
+					let fallbackReq = buildLaunchArgs('');
+					res = await runOrca(fallbackReq.args, { env: target.env, timeoutMs: fallbackReq.timeoutMs });
+				}
+			}
+			else {
+				try {
+					let primary = buildLaunchArgs(desiredSurface);
+					res = await runOrca(primary.args, { env: target.env, timeoutMs: primary.timeoutMs });
+				}
+				catch (firstErr) {
+					let msg = String(firstErr?.message || '');
+					if (/can't open as a chat|agent_launch_surface_unavailable/i.test(msg)) {
+						let fallback = buildLaunchArgs('');
+						res = await runOrca(fallback.args, { env: target.env, timeoutMs: fallback.timeoutMs });
+					}
+					else {
+						throw firstErr;
+					}
 				}
 			}
 
