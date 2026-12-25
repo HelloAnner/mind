@@ -22,6 +22,7 @@ import {
 	applyPlanBatchLocal,
 	archivePlansLocal,
 	attachPlanDocsLocal,
+	auditHumanGateSchedulesLocal,
 	autoLayoutLocal,
 	buildPresetSchedule,
 	createPlanLocal,
@@ -125,6 +126,8 @@ Commands:
                          [--worktree-path p] [--agent id] [--model id] [--effort lvl] [--surface chat|terminal]
   orca unbind <scope> <ref>
                          Remove Orca binding from collection|plan|doc
+  orca bindings          List all configured Orca bindings across collections, docs, presets & Plan nodes
+                         [--scope collection|plan|doc|preset|defaults]
   orca resolve <ref>     Show resolved target, tier (L1-L4) & effective agent/model/effort [--preset p]
   orca trigger <ref>     Launch Orca session [--preset pdf-revise|pdf-to-code|plan-execute|pdf-discuss|pdf-export-feishu]
                          [--env e] [--repo r] [--agent a] [--model m] [--effort lvl] [--title "..."]
@@ -134,10 +137,16 @@ Commands:
                          Send follow-up message to an Orca session [--now]
   orca read <runId>      Read latest messages from an Orca session [--limit 10]
   orca sync              Force immediate status poll [--env 1002] [--runId id]
+  orca relay [status|on|off|history|run <planId>]
+                         Inspect/toggle Auto-Relay or manually trigger/dry-run relay [--dry-run] [--limit N]
+  orca wave [parentRef]  Preview or launch ready parallel Wave tasks [--dry-run] [--note "..."]
+  orca sessions          List 7-day sticky Orca chat sessions
   orca prompt list|get|set [preset]
                          Inspect or update ~/Zotero/mind-orca/prompts/*.md [--file path | --content "..."]
   orca waiting           List unified "等待处理" queue (human gates + Agent waiting/error)
-  orca config            Print ~/Zotero/mind-orca/config.json
+  orca config [get|set]  Print or update ~/Zotero/mind-orca/config.json [--auto-relay on|off] [--max-relay N]
+                         [--notify-gate on|off] [--click-mode popover|instant] [--focus-on-launch on|off]
+                         [--auto-close-hours N] [--stickiness-days N]
 
   ann list [key]         List annotations/highlights (default: active reader)
                          [--color yellow|red|green|blue|purple|magenta|orange|gray|#hex]
@@ -204,12 +213,15 @@ Commands:
   plan dep list <ref>    Inspect prerequisites, blockers & downstream tasks unblocked by <ref>
   plan batch             Atomic multi-step plan transaction [--file ops.json | --stdin | --ops '[...]']
                                                             [--op-id <key>] [--actor <name>]
-  plan done <ref>        Mark plan completed
+  plan done <ref>        Mark plan completed (triggers Auto-Relay unless --no-relay)
   plan undone <ref>      Reopen completed plan (alias: reopen)
-  plan toggle <ref>      Toggle plan done/undone
-  plan status <ref> <S>  Set plan status (todo | in_progress | done | paused)
-  plan schedule <ref>    Set/clear schedule [--date YYYY-MM-DD] [--end-date YYYY-MM-DD] [--start HH:mm] [--end HH:mm]
-                                            [--preset now1h|today|tomorrow|weekend] [--clear] (alias: time)
+  plan toggle <ref>      Toggle plan done/undone [--no-relay]
+  plan status <ref> <S>  Set plan status (todo | in_progress | done | paused) [--no-relay]
+  plan schedule <ref>    Set/clear schedule (enforces humanGate same-day mutual exclusion)
+                         [--date YYYY-MM-DD] [--end-date YYYY-MM-DD] [--start HH:mm] [--end HH:mm]
+                         [--preset now1h|today|tomorrow|weekend] [--clear] [--auto-shift] [--allow-overlap|--force]
+                         [--enforce-daily-cap] (alias: time)
+  plan schedule-check    Audit humanGate schedule overlaps & daily >90m load [--date YYYY-MM-DD] [--cap 90]
   plan move <ref>        Reparent plan [--parent <newParentRef> | --root] [--keep-pos] (alias: reparent)
   plan delete <ref>      Delete plan and subtree [--keep-children] (alias: rm)
   plan doc add <ref> <k1,k2>
@@ -2180,6 +2192,9 @@ async function main() {
 				humanGate,
 				actor: actorName,
 				opId: opIdVal || undefined,
+				allowOverlap: Boolean(flags['allow-overlap'] || flags.force),
+				autoShift: Boolean(flags['auto-shift']),
+				enforceDailyCap: Boolean(flags['enforce-daily-cap']),
 			};
 			if (flags.x !== undefined && flags.x !== true) body.x = Number(flags.x);
 			if (flags.y !== undefined && flags.y !== true) body.y = Number(flags.y);
@@ -2189,6 +2204,12 @@ async function main() {
 			}
 			outputResult(data, asJson, (d) => {
 				console.log(`Created plan: ${formatPlanLine(d.node)}`);
+				if (d.scheduleCheck?.autoShifted) {
+					console.log(`  ↳ Auto-shifted humanGate slot -> ${d.node.schedule.date} ${d.node.schedule.startTime}–${d.node.schedule.endTime}`);
+				}
+				if (d.scheduleCheck?.exceedsDailyCap) {
+					console.log(`  ⚠️ ${d.scheduleCheck.date} 人工门禁累计 ${d.scheduleCheck.dailyTotalMinutes}m（超过每日建议上限 ${d.scheduleCheck.dailyCapMinutes}m）`);
+				}
 			});
 			return;
 		}
@@ -2245,19 +2266,29 @@ async function main() {
 			// Server-side atomic partial schedulePatch (no GET -> POST race!)
 			const schedPatch = buildScheduleUpdateFromFlags();
 			Object.assign(body, schedPatch);
+			if (flags['allow-overlap'] || flags.force) body.allowOverlap = true;
+			if (flags['auto-shift']) body.autoShift = true;
+			if (flags['enforce-daily-cap']) body.enforceDailyCap = true;
+			if (flags['no-relay']) body.noAutoRelay = true;
 
 			let data = await tryBridge('POST', '/mind/plan/update', { body });
 			if (!data) data = updatePlanLocal(ref, body);
 			outputResult(data, asJson, (d) => {
 				console.log(`Updated plan [rev:${d.node.rev || 1}]: ${formatPlanLine(d.node)}`);
+				if (d.scheduleCheck?.autoShifted) {
+					console.log(`  ↳ Auto-shifted humanGate slot -> ${d.node.schedule.date} ${d.node.schedule.startTime}–${d.node.schedule.endTime}`);
+				}
+				if (d.scheduleCheck?.exceedsDailyCap) {
+					console.log(`  ⚠️ ${d.scheduleCheck.date} 人工门禁累计 ${d.scheduleCheck.dailyTotalMinutes}m（超过每日建议上限 ${d.scheduleCheck.dailyCapMinutes}m）`);
+				}
 			});
 			return;
 		}
 
 		if (action === 'done') {
 			const ref = rest[0];
-			if (!ref) throw new Error('Usage: zmind plan done <ref> [--if-rev N]');
-			const body = { ref, status: 'done', actor: actorName, ifRev: ifRevVal };
+			if (!ref) throw new Error('Usage: zmind plan done <ref> [--if-rev N] [--no-relay]');
+			const body = { ref, status: 'done', actor: actorName, ifRev: ifRevVal, noAutoRelay: Boolean(flags['no-relay']) };
 			let data = await tryBridge('POST', '/mind/plan/update', { body });
 			if (!data) data = updatePlanLocal(ref, body);
 			outputResult(data, asJson, (d) => console.log(`Completed: ${formatPlanLine(d.node)}`));
@@ -2276,8 +2307,8 @@ async function main() {
 
 		if (action === 'toggle') {
 			const ref = rest[0];
-			if (!ref) throw new Error('Usage: zmind plan toggle <ref> [--if-rev N]');
-			const body = { ref, actor: actorName, ifRev: ifRevVal };
+			if (!ref) throw new Error('Usage: zmind plan toggle <ref> [--if-rev N] [--no-relay]');
+			const body = { ref, actor: actorName, ifRev: ifRevVal, noAutoRelay: Boolean(flags['no-relay']) };
 			let data = await tryBridge('POST', '/mind/plan/toggle', { body });
 			if (!data) data = togglePlanDoneLocal(ref, body);
 			outputResult(data, asJson, (d) => console.log(`Toggled: ${formatPlanLine(d.node)}`));
@@ -2286,8 +2317,8 @@ async function main() {
 
 		if (action === 'status') {
 			const [ref, nextStatus] = rest;
-			if (!ref || !nextStatus) throw new Error('Usage: zmind plan status <ref> <todo|in_progress|done|paused> [--if-rev N]');
-			const body = { ref, status: nextStatus, actor: actorName, ifRev: ifRevVal };
+			if (!ref || !nextStatus) throw new Error('Usage: zmind plan status <ref> <todo|in_progress|done|paused> [--if-rev N] [--no-relay]');
+			const body = { ref, status: nextStatus, actor: actorName, ifRev: ifRevVal, noAutoRelay: Boolean(flags['no-relay']) };
 			let data = await tryBridge('POST', '/mind/plan/update', { body });
 			if (!data) data = updatePlanLocal(ref, body);
 			outputResult(data, asJson, (d) => console.log(`Updated status: ${formatPlanLine(d.node)}`));
@@ -2296,15 +2327,50 @@ async function main() {
 
 		if (action === 'schedule' || action === 'time') {
 			const ref = rest[0];
-			if (!ref) throw new Error('Usage: zmind plan schedule <ref> [--date YYYY-MM-DD] [--end-date YYYY-MM-DD] [--start HH:mm] [--end HH:mm] [--preset now1h|today|tomorrow|weekend] [--clear] [--if-rev N]');
+			if (!ref) throw new Error('Usage: zmind plan schedule <ref> [--date YYYY-MM-DD] [--end-date YYYY-MM-DD] [--start HH:mm] [--end HH:mm] [--preset now1h|today|tomorrow|weekend] [--clear] [--auto-shift] [--allow-overlap|--force] [--enforce-daily-cap] [--if-rev N]');
 			const schedPatch = buildScheduleUpdateFromFlags();
 			if (!schedPatch.schedule && !schedPatch.schedulePatch) {
 				throw new Error('Provide at least one of --date, --end-date, --start, --end, --preset, or --clear.');
 			}
-			const body = { ref, actor: actorName, ifRev: ifRevVal, ...schedPatch };
+			const body = {
+				ref,
+				actor: actorName,
+				ifRev: ifRevVal,
+				...schedPatch,
+				allowOverlap: Boolean(flags['allow-overlap'] || flags.force),
+				autoShift: Boolean(flags['auto-shift']),
+				enforceDailyCap: Boolean(flags['enforce-daily-cap']),
+			};
 			let data = await tryBridge('POST', '/mind/plan/update', { body });
 			if (!data) data = updatePlanLocal(ref, body);
-			outputResult(data, asJson, (d) => console.log(`Scheduled: ${formatPlanLine(d.node)}`));
+			outputResult(data, asJson, (d) => {
+				console.log(`Scheduled: ${formatPlanLine(d.node)}`);
+				if (d.scheduleCheck?.autoShifted) {
+					console.log(`  ↳ Auto-shifted humanGate slot -> ${d.node.schedule.date} ${d.node.schedule.startTime}–${d.node.schedule.endTime}`);
+				}
+				if (d.scheduleCheck?.exceedsDailyCap) {
+					console.log(`  ⚠️ ${d.scheduleCheck.date} 人工门禁累计 ${d.scheduleCheck.dailyTotalMinutes}m（超过每日建议上限 ${d.scheduleCheck.dailyCapMinutes}m）`);
+				}
+			});
+			return;
+		}
+
+		if (action === 'schedule-check' || action === 'check-schedule' || action === 'conflicts') {
+			const date = flags.date && flags.date !== true ? String(flags.date) : (rest[0] && /^\d{4}-\d{2}-\d{2}$/.test(rest[0]) ? rest[0] : '');
+			const cap = flags.cap && flags.cap !== true ? Number(flags.cap) : 90;
+			let data = await tryBridge('GET', '/mind/plan/schedule-check', {
+				query: { date, dailyCapMinutes: String(cap) },
+			});
+			if (!data) data = auditHumanGateSchedulesLocal({ date, dailyCapMinutes: cap });
+			outputResult(data, asJson, (d) => {
+				console.log(`HumanGate Schedule Audit: ${d.activeCount} active slot(s), ${d.overlapCount} overlap(s), ${d.overloadedDays.length} day(s) > ${d.dailyCapMinutes}m`);
+				for (const o of (d.overlaps || [])) {
+					console.log(`  ❌ [${o.date}] ${o.a.rangeLabel}「${o.a.title}」(${o.a.id})  <-->  ${o.b.rangeLabel}「${o.b.title}」(${o.b.id})`);
+				}
+				for (const day of (d.overloadedDays || [])) {
+					console.log(`  ⚠️ [${day.date}] ${day.count} gates, total ${day.totalMinutes}m (> ${d.dailyCapMinutes}m cap)`);
+				}
+			});
 			return;
 		}
 
@@ -2351,6 +2417,7 @@ async function main() {
 				ops,
 				opId: opIdVal || parsed?.opId || '',
 				actor: actorName || parsed?.actor || 'cli',
+				noAutoRelay: Boolean(flags['no-relay']),
 			};
 			let data = await tryBridge('POST', '/mind/plan/batch', { body });
 			if (!data) data = applyPlanBatchLocal(body);
@@ -2544,8 +2611,147 @@ async function main() {
 		}
 
 		if (action === 'config') {
+			const cAct = (rest[0] || '').toLowerCase();
+			const parseBoolFlag = (v) => {
+				const s = String(v).trim().toLowerCase();
+				return !(s === 'off' || s === 'false' || s === '0' || s === 'no');
+			};
+			const hasSetFlags = flags['auto-relay'] !== undefined
+				|| flags['max-relay'] !== undefined
+				|| flags['notify-gate'] !== undefined
+				|| flags['click-mode'] !== undefined
+				|| flags['focus-on-launch'] !== undefined
+				|| flags['auto-close-hours'] !== undefined
+				|| flags['stickiness-days'] !== undefined;
+			if (cAct === 'set' || hasSetFlags) {
+				const patch = {};
+				const ui = {};
+				const autoRelay = {};
+				if (flags['click-mode'] && flags['click-mode'] !== true) ui.clickMode = String(flags['click-mode']);
+				if (flags['focus-on-launch'] !== undefined) ui.focusOrcaOnLaunch = parseBoolFlag(flags['focus-on-launch']);
+				if (flags['auto-close-hours'] !== undefined && flags['auto-close-hours'] !== true) ui.autoCloseTabHours = Number(flags['auto-close-hours']);
+				if (flags['stickiness-days'] !== undefined && flags['stickiness-days'] !== true) ui.sessionStickinessDays = Number(flags['stickiness-days']);
+				if (Object.keys(ui).length) patch.ui = ui;
+				if (flags['auto-relay'] !== undefined) autoRelay.enabled = parseBoolFlag(flags['auto-relay']);
+				if (flags['max-relay'] !== undefined && flags['max-relay'] !== true) autoRelay.maxConcurrentDispatch = Number(flags['max-relay']);
+				if (flags['notify-gate'] !== undefined) autoRelay.notifyOnHumanGate = parseBoolFlag(flags['notify-gate']);
+				if (Object.keys(autoRelay).length) patch.autoRelay = autoRelay;
+				const data = await apiRequest('POST', '/mind/orca/config', { port, body: patch });
+				outputResult(data, asJson, (d) => console.log(JSON.stringify(d.config, null, 2)));
+				return;
+			}
 			const data = await apiRequest('GET', '/mind/orca/config', { port });
 			outputResult(data, asJson, (d) => console.log(JSON.stringify(d.config, null, 2)));
+			return;
+		}
+
+		if (action === 'bindings') {
+			const scope = (flags.scope && flags.scope !== true) ? String(flags.scope) : (rest[0] || '');
+			const data = await apiRequest('GET', '/mind/orca/bindings', { port, query: { scope } });
+			outputResult(data, asJson, (d) => {
+				if (d.plans) {
+					console.log(`Plan Node Bindings (${d.plans.length}):`);
+					for (const p of d.plans) {
+						console.log(`  [${p.id}] ${p.title} -> ${p.target.env || '-'}/${p.target.repoName || p.target.worktreePath || '-'}${p.target.model ? ` (${p.target.model}/${p.target.effort || '-'})` : ''}`);
+					}
+				}
+				if (d.collections) {
+					const entries = Object.entries(d.collections);
+					console.log(`Collection Bindings (${entries.length}):`);
+					for (const [k, v] of entries) {
+						console.log(`  [${k}] -> ${v.env || '-'}/${v.repoName || v.worktreePath || '-'}${v.model ? ` (${v.model}/${v.effort || '-'})` : ''}`);
+					}
+				}
+				if (d.series && Object.keys(d.series).length) {
+					console.log(`Series Bindings (${Object.keys(d.series).length}):`);
+					for (const [k, v] of Object.entries(d.series)) {
+						console.log(`  [${k}] -> ${v.env || '-'}/${v.repoName || v.worktreePath || '-'}`);
+					}
+				}
+				if (d.items && Object.keys(d.items).length) {
+					console.log(`Item Bindings (${Object.keys(d.items).length}):`);
+					for (const [k, v] of Object.entries(d.items)) {
+						console.log(`  [${k}] -> ${v.env || '-'}/${v.repoName || v.worktreePath || '-'}`);
+					}
+				}
+				if (d.presets) {
+					console.log(`Presets (${Object.keys(d.presets).length}):`);
+					for (const [k, v] of Object.entries(d.presets)) {
+						console.log(`  [${k}] -> agent=${v.agent || 'default'} model=${v.model || 'default'} effort=${v.effort || 'default'}`);
+					}
+				}
+			});
+			return;
+		}
+
+		if (action === 'relay' || action === 'auto-relay') {
+			const rAct = (rest[0] || 'status').toLowerCase();
+			if (rAct === 'on' || rAct === 'enable' || rAct === 'off' || rAct === 'disable') {
+				const enabled = rAct === 'on' || rAct === 'enable';
+				const data = await apiRequest('POST', '/mind/orca/relay', { port, body: { enabled } });
+				outputResult(data, asJson, (d) => console.log(`Auto-Relay: ${d.config?.enabled ? 'ON' : 'OFF'} (maxConcurrentDispatch=${d.config?.maxConcurrentDispatch || 6})`));
+				return;
+			}
+			if (rAct === 'run' || rAct === 'trigger') {
+				const planId = rest[1] || (flags.plan && flags.plan !== true ? String(flags.plan) : '');
+				if (!planId) throw new Error('Usage: zmind orca relay run <planId> [--dry-run]');
+				const data = await apiRequest('POST', '/mind/orca/relay', {
+					port,
+					body: { planId, dryRun: Boolean(flags['dry-run']) },
+				});
+				outputResult(data, asJson, (d) => {
+					console.log(`Auto-Relay (${d.dryRun ? 'dry-run' : d.reason}): dispatched=${d.dispatched?.length || 0}, stoppedAtGates=${d.stoppedAtGates?.length || 0}, skippedConflicts=${d.skippedConflicts?.length || 0}`);
+					for (const x of (d.dispatched || [])) console.log(`  ▶ [${x.planId}] ${x.title}${x.runId ? ` (${x.runId})` : ''}`);
+					for (const g of (d.stoppedAtGates || [])) console.log(`  🚧 [humanGate:${g.humanGate}] [${g.id}] ${g.title}`);
+					for (const c of (d.skippedConflicts || [])) console.log(`  ⚠️ [skipped:${c.reason}] [${c.id}] ${c.title} (${c.worktree || '-'})`);
+				});
+				return;
+			}
+			const limit = flags.limit && flags.limit !== true ? String(flags.limit) : '20';
+			const data = await apiRequest('GET', '/mind/orca/relay', { port, query: { limit } });
+			outputResult(data, asJson, (d) => {
+				console.log(`Auto-Relay: ${d.config?.enabled ? 'ON' : 'OFF'} (maxConcurrent=${d.config?.maxConcurrentDispatch || 6}, notifyGate=${d.config?.notifyOnHumanGate !== false ? 'ON' : 'OFF'})`);
+				if (!d.history?.length) {
+					console.log('  (no relay events yet)');
+					return;
+				}
+				for (const h of d.history) {
+					console.log(`  [${h.ts}] ${h.reason} | trigger=${(h.triggerPlanIds || []).join(',')} | dispatched=${h.dispatched?.length || 0} | gates=${h.stoppedAtGates?.length || 0} | conflicts=${h.skippedConflicts?.length || 0}`);
+				}
+			});
+			return;
+		}
+
+		if (action === 'sessions') {
+			const data = await apiRequest('GET', '/mind/orca/sessions', { port });
+			outputResult(data, asJson, (d) => {
+				const entries = Object.values(d.sessions?.entries || {});
+				console.log(`Sticky Orca Sessions (TTL ${d.sessions?.ttlDays || 7}d): ${entries.length} active`);
+				for (const e of entries) {
+					console.log(`  [${e.bindingKey}] ${e.env}/${e.repoName || '-'} | ${e.title || e.orcaSessionId} (reused ${e.reuseCount || 0}x, exp ${e.expiresAt?.slice(0, 10) || '-'})`);
+				}
+			});
+			return;
+		}
+
+		if (action === 'wave') {
+			const parentId = rest[0] || (flags.parent && flags.parent !== true ? String(flags.parent) : null);
+			const body = {
+				parentId,
+				dryRun: Boolean(flags['dry-run']),
+				note: flags.note && flags.note !== true ? String(flags.note) : '',
+			};
+			const data = await apiRequest('POST', '/mind/orca/wave', { port, body });
+			outputResult(data, asJson, (d) => {
+				if (d.dryRun) {
+					console.log(`Wave Dry-Run: ${d.candidates?.length || 0} ready, ${d.waitingHuman?.length || 0} humanGate, ${d.skippedConflicts?.length || 0} conflict(s)`);
+					for (const c of (d.candidates || [])) console.log(`  ▶ [${c.id}] ${c.title}${c.worktree ? ` (wt:${c.worktree})` : ''}`);
+					for (const g of (d.waitingHuman || [])) console.log(`  🚧 [${g.id}] ${g.title}`);
+					return;
+				}
+				console.log(`Wave Dispatched: ${d.dispatched?.length || 0} launched, ${d.waitingHuman?.length || 0} humanGate, ${d.skippedConflicts?.length || 0} conflict(s)`);
+				for (const x of (d.dispatched || [])) console.log(`  ▶ [${x.planId}] ${x.title} -> ${x.env}/${x.repoName || '-'} (${x.runId})`);
+			});
 			return;
 		}
 
@@ -2775,5 +2981,5 @@ main().catch((err) => {
 	else {
 		console.error(`Error: ${err.message}`);
 	}
-	process.exit(err?.status === 409 || err?.code === 'CONFLICT' ? 2 : 1);
+	process.exit(err?.status === 409 || err?.code === 'CONFLICT' || err?.code === 'SCHEDULE_CONFLICT' ? 2 : 1);
 });

@@ -2524,12 +2524,34 @@
 				origin: 'api',
 				actor: String(body.actor || 'cli'),
 				opId: body.opId || '',
+				allowOverlap: Boolean(body.allowOverlap),
+				autoShift: Boolean(body.autoShift),
+				enforceDailyCap: Boolean(body.enforceDailyCap),
 			});
 			let nowMs = Date.now();
+			let scheduleCheck = null;
+			if (node.humanGate && node.schedule?.date && mp.checkHumanGateScheduleConflicts) {
+				let chk = mp.checkHumanGateScheduleConflicts(store, {
+					schedule: node.schedule,
+					humanGate: node.humanGate,
+					status: node.status,
+					excludeId: node.id,
+				});
+				let autoShifted = Boolean(body.autoShift && body.schedule?.date
+					&& (body.schedule.date !== node.schedule.date || body.schedule.startTime !== node.schedule.startTime || body.schedule.endTime !== node.schedule.endTime));
+				scheduleCheck = {
+					date: node.schedule.date,
+					dailyTotalMinutes: chk.dailyTotalMinutes,
+					dailyCapMinutes: chk.dailyCapMinutes,
+					exceedsDailyCap: chk.exceedsDailyCap,
+					autoShifted: autoShifted ? { from: body.schedule, to: node.schedule } : null,
+				};
+			}
 			return {
 				ok: true,
 				storeRev: store.rev || 1,
 				node: { ...node, time: mp.evaluateNodeTime(node, nowMs), execution: mp.evaluateNodeExecution(node, store), subtreeProgress: mp.getSubtreeProgress(node.id) },
+				...(scheduleCheck ? { scheduleCheck } : {}),
 			};
 		},
 
@@ -2593,17 +2615,70 @@
 			if (body.x !== undefined) patch.x = body.x;
 			if (body.y !== undefined) patch.y = body.y;
 
+			let wasNotDone = target.status !== 'done';
+			let willBecomeDone = wasNotDone && patch.status === 'done';
+			let beforeReadyIds = null;
+			let beforeWaitingHumanIds = null;
+			if (willBecomeDone && mp.getExecutionPlan) {
+				let beforeExec = mp.getExecutionPlan();
+				beforeReadyIds = (beforeExec?.ready || []).map(x => x.id);
+				beforeWaitingHumanIds = (beforeExec?.waitingHuman || []).map(x => x.id);
+			}
+			let requestedSched = patch.schedule || patch.schedulePatch || null;
+			let prevSched = target.schedule ? { ...target.schedule } : null;
+
 			let updated = await mp.updateNode(target.id, patch, {
 				origin: 'api',
 				actor: String(body.actor || 'cli'),
 				ifRev: body.ifRev,
+				allowOverlap: Boolean(body.allowOverlap),
+				autoShift: Boolean(body.autoShift),
+				enforceDailyCap: Boolean(body.enforceDailyCap),
 			});
 			let nowMs = Date.now();
-			return {
+			let scheduleCheck = null;
+			if (updated?.humanGate && updated.schedule?.date && requestedSched && mp.checkHumanGateScheduleConflicts) {
+				let chk = mp.checkHumanGateScheduleConflicts(store, {
+					schedule: updated.schedule,
+					humanGate: updated.humanGate,
+					status: updated.status,
+					excludeId: updated.id,
+				});
+				let reqDate = requestedSched.date || prevSched?.date || '';
+				let reqStart = requestedSched.startTime !== undefined ? requestedSched.startTime : (prevSched?.startTime || '');
+				let reqEnd = requestedSched.endTime !== undefined ? requestedSched.endTime : (prevSched?.endTime || '');
+				let autoShifted = Boolean(body.autoShift
+					&& (reqDate !== updated.schedule.date || reqStart !== updated.schedule.startTime || reqEnd !== updated.schedule.endTime));
+				scheduleCheck = {
+					date: updated.schedule.date,
+					dailyTotalMinutes: chk.dailyTotalMinutes,
+					dailyCapMinutes: chk.dailyCapMinutes,
+					exceedsDailyCap: chk.exceedsDailyCap,
+					autoShifted: autoShifted ? { from: { date: reqDate, startTime: reqStart, endTime: reqEnd }, to: updated.schedule } : null,
+				};
+			}
+			let resp = {
 				ok: true,
 				storeRev: store.rev || 1,
 				node: { ...updated, time: mp.evaluateNodeTime(updated, nowMs), execution: mp.evaluateNodeExecution(updated, store), subtreeProgress: mp.getSubtreeProgress(updated.id) },
+				...(scheduleCheck ? { scheduleCheck } : {}),
 			};
+			if (willBecomeDone && updated?.status === 'done') {
+				Object.defineProperty(resp, '_autoRelayEvent', {
+					enumerable: false,
+					value: {
+						type: 'plan-done',
+						planId: updated.id,
+						newlyDoneIds: [updated.id],
+						beforeReadyIds,
+						beforeWaitingHumanIds,
+						actor: String(body.actor || 'cli'),
+						noAutoRelay: Boolean(body.noAutoRelay),
+					},
+				});
+				resp.autoRelay = { scheduled: !body.noAutoRelay, newlyDoneIds: [updated.id] };
+			}
+			return resp;
 		},
 
 		'POST /mind/plan/dep/add': async (req) => {
@@ -2690,17 +2765,41 @@
 				|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase() === ql); return m.length === 1 ? m[0] : null; })()
 				|| (() => { let m = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql)); if (m.length > 1) throw new Error(`Ambiguous plan reference "${ref}"`); return m[0] || null; })();
 			if (!target) throw new Error(`Plan node not found: "${ref}"`);
+			let wasNotDone = target.status !== 'done';
+			let beforeReadyIds = null;
+			let beforeWaitingHumanIds = null;
+			if (wasNotDone && mp.getExecutionPlan) {
+				let beforeExec = mp.getExecutionPlan();
+				beforeReadyIds = (beforeExec?.ready || []).map(x => x.id);
+				beforeWaitingHumanIds = (beforeExec?.waitingHuman || []).map(x => x.id);
+			}
 			let updated = await mp.toggleDone(target.id, {
 				origin: 'api',
 				actor: String(body.actor || 'cli'),
 				ifRev: body.ifRev,
 			});
 			let nowMs = Date.now();
-			return {
+			let resp = {
 				ok: true,
 				storeRev: store.rev || 1,
 				node: { ...updated, time: mp.evaluateNodeTime(updated, nowMs), execution: mp.evaluateNodeExecution(updated, store), subtreeProgress: mp.getSubtreeProgress(updated.id) },
 			};
+			if (wasNotDone && updated?.status === 'done') {
+				Object.defineProperty(resp, '_autoRelayEvent', {
+					enumerable: false,
+					value: {
+						type: 'plan-done',
+						planId: updated.id,
+						newlyDoneIds: [updated.id],
+						beforeReadyIds,
+						beforeWaitingHumanIds,
+						actor: String(body.actor || 'cli'),
+						noAutoRelay: Boolean(body.noAutoRelay),
+					},
+				});
+				resp.autoRelay = { scheduled: !body.noAutoRelay, newlyDoneIds: [updated.id] };
+			}
+			return resp;
 		},
 
 		'POST /mind/plan/move': async (req) => {
@@ -2830,15 +2929,53 @@
 			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
 			if (!mp) throw new Error('ZoteroMindPlan is not available.');
 			let body = req.data || {};
+			let storeBefore = await mp.getState();
+			let beforeDoneIds = new Set((storeBefore?.nodes || []).filter(n => n.status === 'done').map(n => n.id));
+			let beforeExec = mp.getExecutionPlan ? mp.getExecutionPlan() : null;
+			let beforeReadyIds = (beforeExec?.ready || []).map(x => x.id);
+			let beforeWaitingHumanIds = (beforeExec?.waitingHuman || []).map(x => x.id);
 			let mv = Zotero.getMainWindow()?.ZoteroMindPlanView;
 			let measuredSizes = mv?.isOpen ? mv.measureNodes?.() : null;
-			return await mp.applyBatch({
+			let batchRes = await mp.applyBatch({
 				ops: body.ops,
 				opId: body.opId || '',
 				actor: String(body.actor || 'cli'),
 				origin: 'api',
 				measuredSizes,
 				resolveDocs: resolveZoteroDocs,
+			});
+			let storeAfter = await mp.getState();
+			let newlyDoneIds = (storeAfter?.nodes || [])
+				.filter(n => n.status === 'done' && !beforeDoneIds.has(n.id))
+				.map(n => n.id);
+			if (newlyDoneIds.length && batchRes && typeof batchRes === 'object') {
+				Object.defineProperty(batchRes, '_autoRelayEvent', {
+					enumerable: false,
+					value: {
+						type: 'plan-done',
+						planId: newlyDoneIds[0],
+						newlyDoneIds,
+						beforeReadyIds,
+						beforeWaitingHumanIds,
+						actor: String(body.actor || 'cli'),
+						noAutoRelay: Boolean(body.noAutoRelay),
+					},
+				});
+				batchRes.autoRelay = { scheduled: !body.noAutoRelay, newlyDoneIds };
+			}
+			return batchRes;
+		},
+
+		'GET /mind/plan/schedule-check': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let store = await mp.getState();
+			let date = String(req.searchParams.get('date') || '').trim();
+			let capRaw = req.searchParams.get('dailyCapMinutes');
+			let dailyCapMinutes = capRaw ? Number(capRaw) : 90;
+			return mp.auditHumanGateScheduleConflicts(store, {
+				date,
+				dailyCapMinutes: Number.isFinite(dailyCapMinutes) && dailyCapMinutes > 0 ? dailyCapMinutes : 90,
 			});
 		},
 
@@ -2943,6 +3080,69 @@
 			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
 			if (!mo) throw new Error('ZoteroMindOrca is not available.');
 			return { ok: true, config: await mo.getConfig() };
+		},
+
+		'POST /mind/orca/config': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			return await mo.updateConfig(req.data || {});
+		},
+
+		'GET /mind/orca/bindings': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			let scope = req.searchParams.get('scope') || '';
+			return await mo.listBindings({ scope });
+		},
+
+		'GET /mind/orca/relay': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			let limit = parseInt(req.searchParams.get('limit') || '20', 10) || 20;
+			return await mo.getAutoRelayStatus({ limit });
+		},
+
+		'POST /mind/orca/relay': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			let body = req.data || {};
+			if (body.planId || (Array.isArray(body.newlyDoneIds) && body.newlyDoneIds.length)) {
+				let ids = Array.isArray(body.newlyDoneIds) && body.newlyDoneIds.length
+					? body.newlyDoneIds
+					: [body.planId];
+				return await mo.handlePlanDoneAutoRelay({
+					newlyDoneIds: ids,
+					actor: String(body.actor || 'cli'),
+					dryRun: Boolean(body.dryRun),
+					noAutoRelay: false,
+				});
+			}
+			let relayPatch = {};
+			if (body.enabled !== undefined) relayPatch.enabled = Boolean(body.enabled);
+			if (body.maxConcurrentDispatch !== undefined) relayPatch.maxConcurrentDispatch = Number(body.maxConcurrentDispatch);
+			if (body.notifyOnHumanGate !== undefined) relayPatch.notifyOnHumanGate = Boolean(body.notifyOnHumanGate);
+			if (Object.keys(relayPatch).length) {
+				let updated = await mo.updateConfig({ autoRelay: relayPatch });
+				return { ok: true, config: updated.config?.autoRelay };
+			}
+			return await mo.getAutoRelayStatus();
+		},
+
+		'GET /mind/orca/sessions': async () => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			return { ok: true, sessions: await mo.getStickySessions() };
+		},
+
+		'POST /mind/orca/wave': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			let body = req.data || {};
+			return await mo.dispatchWaveHeadless({
+				parentId: body.parentId || body.parent || null,
+				dryRun: Boolean(body.dryRun),
+				note: String(body.note || ''),
+			});
 		},
 
 		'GET /mind/orca/discovery': async (req) => {
@@ -3140,7 +3340,16 @@
 							try {
 								let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
 								if (mo?.notifyExternalWrite) {
-									void mo.notifyExternalWrite({ type: 'plan-updated', planId: result?.node?.id || '' });
+									let relayEvt = result?._autoRelayEvent || null;
+									// Dispatch completely asynchronously so HTTP response never blocks on Orca subprocesses
+									Promise.resolve().then(() => {
+										if (relayEvt) {
+											return mo.notifyExternalWrite(relayEvt);
+										}
+										return mo.notifyExternalWrite({ type: 'plan-updated', planId: result?.node?.id || '' });
+									}).catch((err) => {
+										try { Zotero.logError(err); } catch (_) {}
+									});
 								}
 							}
 							catch (_) {}
@@ -3149,7 +3358,7 @@
 					}
 					catch (e) {
 						Zotero.logError(e);
-						if (e?.code === 'CONFLICT' || e?.code === 'ACTIVE_RUN_EXISTS' || e?.status === 409) {
+						if (e?.code === 'CONFLICT' || e?.code === 'ACTIVE_RUN_EXISTS' || e?.code === 'SCHEDULE_CONFLICT' || e?.status === 409) {
 							return jsonResponse(409, {
 								ok: false,
 								code: e.code || 'CONFLICT',
@@ -3158,6 +3367,8 @@
 								currentRev: e.currentRev,
 								currentNode: e.currentNode,
 								activeRun: e.activeRun,
+								conflicts: e.conflicts,
+								suggestedSlot: e.suggestedSlot,
 							});
 						}
 						let msg = e?.message || String(e);

@@ -407,6 +407,302 @@ function formatDurationCompact(ms) {
 	return remH > 0 ? `${days}天${remH}h` : `${days}天`;
 }
 
+export const DEFAULT_HUMAN_DAILY_CAP_MINUTES = 90;
+const DEFAULT_HUMAN_SLOT_MINUTES = 45;
+
+function formatLocalTimeHHMM(ms) {
+	const d = new Date(ms);
+	return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+export function formatScheduleBrief(schedule) {
+	const s = normalizeSchedule(schedule);
+	if (!s.date) return '';
+	const endD = s.endDate && s.endDate > s.date ? ` → ${s.endDate}` : '';
+	if (s.startTime && s.endTime) return `${s.date}${endD} ${s.startTime}–${s.endTime}`;
+	if (s.startTime) return `${s.date}${endD} ${s.startTime}+`;
+	if (s.endTime) return `${s.date}${endD} ≤${s.endTime}`;
+	return `${s.date}${endD} 全天`;
+}
+
+export function computeHumanScheduleInterval(schedule) {
+	const s = normalizeSchedule(schedule);
+	if (!s.date) return null;
+	const effEndDate = (s.endDate && s.endDate >= s.date) ? s.endDate : s.date;
+	let startMs = null;
+	let endMs = null;
+	if (s.startTime && s.endTime) {
+		startMs = parseLocalDateTime(s.date, s.startTime, false);
+		endMs = parseLocalDateTime(effEndDate, s.endTime, false);
+		if (startMs === null || endMs === null) return null;
+		if (effEndDate === s.date) {
+			if (endMs < startMs) endMs += 24 * 3600 * 1000;
+			else if (endMs === startMs) endMs += 60000;
+		}
+	}
+	else if (s.startTime) {
+		startMs = parseLocalDateTime(s.date, s.startTime, false);
+		if (startMs === null) return null;
+		endMs = effEndDate > s.date
+			? parseLocalDateTime(effEndDate, '23:59', false) + 60000
+			: startMs + DEFAULT_HUMAN_SLOT_MINUTES * 60000;
+	}
+	else if (s.endTime) {
+		endMs = parseLocalDateTime(effEndDate, s.endTime, false);
+		if (endMs === null) return null;
+		const dayStart = parseLocalDateTime(s.date, '00:00', false);
+		startMs = effEndDate > s.date
+			? dayStart
+			: Math.max(dayStart, endMs - DEFAULT_HUMAN_SLOT_MINUTES * 60000);
+		if (endMs <= startMs) endMs = startMs + 60000;
+	}
+	else {
+		startMs = parseLocalDateTime(s.date, '00:00', false);
+		endMs = parseLocalDateTime(effEndDate, '23:59', false) + 60000;
+		if (startMs === null || endMs === null) return null;
+	}
+	return {
+		date: s.date,
+		endDate: effEndDate,
+		startTime: s.startTime,
+		endTime: s.endTime,
+		startMs,
+		endMs,
+		durationMinutes: Math.max(1, Math.round((endMs - startMs) / 60000)),
+		isAllDay: !s.startTime && !s.endTime,
+	};
+}
+
+function intervalsOverlap(a, b) {
+	return Boolean(a && b && a.startMs < b.endMs && b.startMs < a.endMs);
+}
+
+function getActiveHumanGateIntervalsLocal(store, excludeId = null) {
+	const out = [];
+	for (const n of (store?.nodes || [])) {
+		if (!n || n.id === excludeId) continue;
+		if (n.status === 'done' || n.status === 'paused') continue;
+		const gate = normalizeHumanGate(n.humanGate);
+		if (!gate) continue;
+		const iv = computeHumanScheduleInterval(n.schedule);
+		if (!iv) continue;
+		out.push({ node: n, gate, interval: iv });
+	}
+	return out;
+}
+
+export function findNextAvailableHumanSlotLocal(store, schedule, { excludeId = null, gapMinutes = 0, maxSearchDays = 14 } = {}) {
+	const baseIv = computeHumanScheduleInterval(schedule);
+	if (!baseIv) return null;
+	const durMs = baseIv.isAllDay ? DEFAULT_HUMAN_SLOT_MINUTES * 60000 : Math.min(8 * 3600 * 1000, Math.max(60000, baseIv.endMs - baseIv.startMs));
+	const active = getActiveHumanGateIntervalsLocal(store, excludeId);
+	const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(baseIv.date);
+	if (!dm) return null;
+	const baseYear = parseInt(dm[1], 10);
+	const baseMonth = parseInt(dm[2], 10) - 1;
+	const baseDay = parseInt(dm[3], 10);
+	const origStartHHMM = baseIv.startTime || '09:00';
+
+	for (let offset = 0; offset <= maxSearchDays; offset++) {
+		const dObj = new Date(baseYear, baseMonth, baseDay + offset);
+		const dateStr = formatLocalDate(dObj);
+		const dayStart = parseLocalDateTime(dateStr, offset === 0 ? (baseIv.startTime || '09:00') : origStartHHMM, false);
+		const dayEnd = parseLocalDateTime(dateStr, '23:59', false) + 60000;
+		if (dayStart === null || dayEnd === null) continue;
+		const dayZero = parseLocalDateTime(dateStr, '00:00', false);
+		const dayIntervals = active
+			.filter(x => x.interval.startMs < dayEnd && x.interval.endMs > dayZero)
+			.map(x => x.interval)
+			.sort((a, b) => a.startMs - b.startMs);
+
+		let cursor = dayStart;
+		let guard = 0;
+		while (cursor + durMs <= dayEnd && guard++ < 200) {
+			const cand = { startMs: cursor, endMs: cursor + durMs };
+			const blocker = dayIntervals.find(iv => intervalsOverlap(cand, iv));
+			if (!blocker) {
+				return {
+					date: dateStr,
+					endDate: '',
+					startTime: formatLocalTimeHHMM(cand.startMs),
+					endTime: formatLocalTimeHHMM(cand.endMs),
+				};
+			}
+			cursor = Math.max(cursor + 60000, blocker.endMs + gapMinutes * 60000);
+		}
+	}
+	return null;
+}
+
+export function checkHumanGateScheduleConflictsLocal(store, {
+	schedule = null,
+	humanGate = '',
+	status = 'todo',
+	excludeId = null,
+	dailyCapMinutes = DEFAULT_HUMAN_DAILY_CAP_MINUTES,
+} = {}) {
+	const gate = normalizeHumanGate(humanGate);
+	if (!gate || status === 'done' || status === 'paused') {
+		return { hasConflict: false, conflicts: [], dailyTotalMinutes: 0, dailyCapMinutes, exceedsDailyCap: false, suggestedSlot: null };
+	}
+	const cand = computeHumanScheduleInterval(schedule);
+	if (!cand) {
+		return { hasConflict: false, conflicts: [], dailyTotalMinutes: 0, dailyCapMinutes, exceedsDailyCap: false, suggestedSlot: null };
+	}
+	const active = getActiveHumanGateIntervalsLocal(store, excludeId);
+	const conflicts = [];
+	let dailyTotalMinutes = cand.isAllDay ? 0 : cand.durationMinutes;
+	for (const entry of active) {
+		if (intervalsOverlap(cand, entry.interval)) {
+			conflicts.push({
+				id: entry.node.id,
+				title: entry.node.title || '未命名计划',
+				humanGate: entry.gate,
+				humanGateLabel: humanGateLabel(entry.gate),
+				schedule: entry.node.schedule,
+				rangeLabel: formatScheduleBrief(entry.node.schedule),
+			});
+		}
+		if (entry.interval.date === cand.date && !entry.interval.isAllDay) {
+			dailyTotalMinutes += entry.interval.durationMinutes;
+		}
+	}
+	const suggestedSlot = conflicts.length > 0
+		? findNextAvailableHumanSlotLocal(store, schedule, { excludeId })
+		: null;
+	return {
+		hasConflict: conflicts.length > 0,
+		conflicts,
+		date: cand.date,
+		dailyTotalMinutes,
+		dailyCapMinutes,
+		exceedsDailyCap: dailyTotalMinutes > dailyCapMinutes,
+		suggestedSlot,
+	};
+}
+
+function enforceHumanGateScheduleGuardLocal(store, {
+	schedule = null,
+	humanGate = '',
+	status = 'todo',
+	excludeId = null,
+	allowOverlap = false,
+	autoShift = false,
+	enforceDailyCap = false,
+	dailyCapMinutes = DEFAULT_HUMAN_DAILY_CAP_MINUTES,
+} = {}) {
+	const normSched = normalizeSchedule(schedule);
+	const check = checkHumanGateScheduleConflictsLocal(store, {
+		schedule: normSched,
+		humanGate,
+		status,
+		excludeId,
+		dailyCapMinutes,
+	});
+	if (check.hasConflict && !allowOverlap) {
+		if (autoShift && check.suggestedSlot) {
+			const shifted = normalizeSchedule(check.suggestedSlot);
+			const shiftedCheck = checkHumanGateScheduleConflictsLocal(store, {
+				schedule: shifted,
+				humanGate,
+				status,
+				excludeId,
+				dailyCapMinutes,
+			});
+			if (!shiftedCheck.hasConflict) {
+				return {
+					schedule: shifted,
+					autoShifted: { from: normSched, to: shifted, conflicts: check.conflicts },
+					check: shiftedCheck,
+				};
+			}
+		}
+		const first = check.conflicts[0];
+		const reqLabel = formatScheduleBrief(normSched);
+		const sugText = check.suggestedSlot
+			? ` 建议顺延至 ${formatScheduleBrief(check.suggestedSlot)}（或加 --auto-shift 自动顺延）。`
+			: '';
+		const err = new Error(
+			`人工门禁排期冲突 (${reqLabel})：与 [${first.id}]「${first.title}」(${first.rangeLabel}) 时段重叠（共 ${check.conflicts.length} 项冲突）。${sugText}`
+		);
+		err.code = 'SCHEDULE_CONFLICT';
+		err.status = 409;
+		err.conflicts = check.conflicts;
+		err.suggestedSlot = check.suggestedSlot;
+		err.data = { ok: false, code: 'SCHEDULE_CONFLICT', error: err.message, conflicts: check.conflicts, suggestedSlot: check.suggestedSlot };
+		throw err;
+	}
+	if (enforceDailyCap && check.exceedsDailyCap && !allowOverlap) {
+		const err = new Error(
+			`人工门禁当日总时长超限 (${check.date})：当前累计 ${check.dailyTotalMinutes} 分钟，超过上限 ${dailyCapMinutes} 分钟。`
+		);
+		err.code = 'SCHEDULE_CONFLICT';
+		err.status = 409;
+		err.conflicts = [];
+		err.suggestedSlot = findNextAvailableHumanSlotLocal(store, normSched, { excludeId });
+		err.data = { ok: false, code: 'SCHEDULE_CONFLICT', error: err.message, conflicts: [], suggestedSlot: err.suggestedSlot };
+		throw err;
+	}
+	return { schedule: normSched, autoShifted: null, check };
+}
+
+export function auditHumanGateSchedulesLocal({ date = '', dailyCapMinutes = DEFAULT_HUMAN_DAILY_CAP_MINUTES } = {}) {
+	const store = loadPlanFile();
+	let active = getActiveHumanGateIntervalsLocal(store, null);
+	if (date) {
+		active = active.filter(x => x.interval.date === date || (x.interval.date <= date && x.interval.endDate >= date));
+	}
+	const overlaps = [];
+	for (let i = 0; i < active.length; i++) {
+		for (let j = i + 1; j < active.length; j++) {
+			if (intervalsOverlap(active[i].interval, active[j].interval)) {
+				overlaps.push({
+					date: active[i].interval.date,
+					a: {
+						id: active[i].node.id,
+						title: active[i].node.title,
+						humanGate: active[i].gate,
+						schedule: active[i].node.schedule,
+						rangeLabel: formatScheduleBrief(active[i].node.schedule),
+					},
+					b: {
+						id: active[j].node.id,
+						title: active[j].node.title,
+						humanGate: active[j].gate,
+						schedule: active[j].node.schedule,
+						rangeLabel: formatScheduleBrief(active[j].node.schedule),
+					},
+				});
+			}
+		}
+	}
+	const byDate = {};
+	for (const x of active) {
+		const d = x.interval.date;
+		if (!byDate[d]) byDate[d] = { date: d, count: 0, totalMinutes: 0, exceedsDailyCap: false, nodes: [] };
+		byDate[d].count++;
+		if (!x.interval.isAllDay) byDate[d].totalMinutes += x.interval.durationMinutes;
+		byDate[d].exceedsDailyCap = byDate[d].totalMinutes > dailyCapMinutes;
+		byDate[d].nodes.push({
+			id: x.node.id,
+			title: x.node.title,
+			humanGate: x.gate,
+			schedule: x.node.schedule,
+			rangeLabel: formatScheduleBrief(x.node.schedule),
+		});
+	}
+	const overloadedDays = Object.values(byDate).filter(d => d.exceedsDailyCap).sort((a, b) => a.date.localeCompare(b.date));
+	return {
+		ok: true,
+		activeCount: active.length,
+		overlapCount: overlaps.length,
+		overlaps,
+		dailyCapMinutes,
+		overloadedDays,
+		byDate,
+	};
+}
+
 function formatShortDateLabel(dateStr, nowDate) {
 	if (!dateStr) return '';
 	const todayStr = formatLocalDate(nowDate);
@@ -980,7 +1276,18 @@ function computeNextPosLocal(store, parentId) {
 	return avoidCollisionsLocal(store, Math.round(maxRight + LAYOUT_TREE_H_GAP), baseY);
 }
 
-function createNodeInStoreLocal(store, { title, kind = 'plan', parent = null, note = '', deliverable = '', criteria = '', status = 'todo', schedule = null, docs = [], dependsOn = [], parallelGroup = '', worktree = '', humanGate = '', x = null, y = null, actor = 'cli' }) {
+function createNodeInStoreLocal(store, { title, kind = 'plan', parent = null, note = '', deliverable = '', criteria = '', status = 'todo', schedule = null, docs = [], dependsOn = [], parallelGroup = '', worktree = '', humanGate = '', x = null, y = null, actor = 'cli', allowOverlap = false, autoShift = false, enforceDailyCap = false }) {
+	const cleanStatus = VALID_STATUSES.has(status) ? status : 'todo';
+	const cleanHumanGate = normalizeHumanGate(humanGate);
+	const guarded = enforceHumanGateScheduleGuardLocal(store, {
+		schedule,
+		humanGate: cleanHumanGate,
+		status: cleanStatus,
+		excludeId: null,
+		allowOverlap: Boolean(allowOverlap),
+		autoShift: Boolean(autoShift),
+		enforceDailyCap: Boolean(enforceDailyCap),
+	});
 	const pId = parent ? resolvePlanNodeRef(store, parent).id : null;
 	if (pId) {
 		const pNode = store.nodes.find(n => n.id === pId);
@@ -992,7 +1299,6 @@ function createNodeInStoreLocal(store, { title, kind = 'plan', parent = null, no
 		&& Number.isFinite(Number(x)) && Number.isFinite(Number(y));
 	const pos = hasExplicit ? { x: Math.round(Number(x)), y: Math.round(Number(y)) } : computeNextPosLocal(store, pId);
 	const nowIso = new Date().toISOString();
-	const cleanStatus = VALID_STATUSES.has(status) ? status : 'todo';
 	const newId = makeNodeID();
 	const resolvedDeps = [];
 	for (const rawDep of (Array.isArray(dependsOn) ? dependsOn : [])) {
@@ -1012,12 +1318,12 @@ function createNodeInStoreLocal(store, { title, kind = 'plan', parent = null, no
 		x: pos.x,
 		y: pos.y,
 		collapsed: false,
-		schedule: normalizeSchedule(schedule),
+		schedule: guarded.schedule,
 		docs: normalizeDocs(docs),
 		dependsOn: resolvedDeps,
 		parallelGroup: String(parallelGroup || '').trim(),
 		worktree: String(worktree || '').trim(),
-		humanGate: normalizeHumanGate(humanGate),
+		humanGate: cleanHumanGate,
 		order: nextOrder,
 		rev: 1,
 		updatedBy: String(actor || 'cli'),
@@ -1036,6 +1342,45 @@ function updateNodeInStoreLocal(store, ref, patch = {}) {
 		if (Number(node.rev || 1) !== Number(patch.ifRev)) {
 			throw makeConflictErrorLocal(node, patch.ifRev);
 		}
+	}
+	// Pre-validate humanGate schedule mutual exclusion BEFORE mutating node in-place
+	if (patch.status !== undefined && !VALID_STATUSES.has(patch.status)) {
+		throw new Error(`Invalid status "${patch.status}". Valid: todo, in_progress, done, paused`);
+	}
+	const nextStatusPreview = patch.status !== undefined ? patch.status : node.status;
+	const nextGatePreview = patch.humanGate !== undefined ? normalizeHumanGate(patch.humanGate) : normalizeHumanGate(node.humanGate);
+	let nextSchedulePreview = node.schedule;
+	const touchesScheduleOrGate = patch.schedule !== undefined
+		|| (patch.schedulePatch && typeof patch.schedulePatch === 'object')
+		|| patch.humanGate !== undefined
+		|| (patch.status !== undefined && nextStatusPreview !== 'done' && nextStatusPreview !== 'paused' && (node.status === 'done' || node.status === 'paused'));
+	if (patch.schedule !== undefined) {
+		nextSchedulePreview = normalizeSchedule(patch.schedule);
+	}
+	else if (patch.schedulePatch && typeof patch.schedulePatch === 'object') {
+		const cur = node.schedule || { date: '', endDate: '', startTime: '', endTime: '' };
+		const merged = { ...cur };
+		for (const k of ['date', 'endDate', 'startTime', 'endTime']) {
+			if (patch.schedulePatch[k] !== undefined) {
+				merged[k] = patch.schedulePatch[k] === null ? '' : String(patch.schedulePatch[k]);
+			}
+		}
+		if (!merged.date && (merged.startTime || merged.endTime)) {
+			merged.date = formatLocalDate(new Date());
+		}
+		nextSchedulePreview = normalizeSchedule(merged);
+	}
+	let guardedSchedule = null;
+	if (touchesScheduleOrGate && nextGatePreview && nextStatusPreview !== 'done' && nextStatusPreview !== 'paused' && nextSchedulePreview?.date) {
+		guardedSchedule = enforceHumanGateScheduleGuardLocal(store, {
+			schedule: nextSchedulePreview,
+			humanGate: nextGatePreview,
+			status: nextStatusPreview,
+			excludeId: node.id,
+			allowOverlap: Boolean(patch.allowOverlap),
+			autoShift: Boolean(patch.autoShift),
+			enforceDailyCap: Boolean(patch.enforceDailyCap),
+		});
 	}
 	if (patch.title !== undefined) node.title = String(patch.title).trim() || '未命名计划';
 	if (patch.kind !== undefined) node.kind = normalizeKind(patch.kind);
@@ -1060,21 +1405,14 @@ function updateNodeInStoreLocal(store, ref, patch = {}) {
 		}
 		node.status = patch.status;
 	}
-	if (patch.schedule !== undefined) {
+	if (guardedSchedule) {
+		node.schedule = guardedSchedule.schedule;
+	}
+	else if (patch.schedule !== undefined) {
 		node.schedule = normalizeSchedule(patch.schedule);
 	}
 	else if (patch.schedulePatch && typeof patch.schedulePatch === 'object') {
-		const cur = node.schedule || { date: '', endDate: '', startTime: '', endTime: '' };
-		const merged = { ...cur };
-		for (const k of ['date', 'endDate', 'startTime', 'endTime']) {
-			if (patch.schedulePatch[k] !== undefined) {
-				merged[k] = patch.schedulePatch[k] === null ? '' : String(patch.schedulePatch[k]);
-			}
-		}
-		if (!merged.date && (merged.startTime || merged.endTime)) {
-			merged.date = formatLocalDate(new Date());
-		}
-		node.schedule = normalizeSchedule(merged);
+		node.schedule = nextSchedulePreview;
 	}
 	if (Array.isArray(patch.addDocs) && patch.addDocs.length) {
 		if (!Array.isArray(node.docs)) node.docs = [];
@@ -1401,6 +1739,9 @@ export function applyPlanBatchLocal({ ops = [], actor = 'cli' } = {}) {
 					x: step.x !== undefined ? step.x : null,
 					y: step.y !== undefined ? step.y : null,
 					actor,
+					allowOverlap: Boolean(step.allowOverlap),
+					autoShift: Boolean(step.autoShift),
+					enforceDailyCap: Boolean(step.enforceDailyCap),
 				});
 				if (step.as) aliases[String(step.as).trim()] = node.id;
 				results.push({ index: i, op: 'create', id: node.id, rev: node.rev, title: node.title });
@@ -1408,7 +1749,7 @@ export function applyPlanBatchLocal({ ops = [], actor = 'cli' } = {}) {
 			else if (op === 'update' || op === 'done' || op === 'undone' || op === 'toggle' || op === 'status') {
 				const targetId = resolveRef(step.id || step.ref);
 				const patch = { ...(step.patch || {}), actor, ifRev: step.ifRev };
-				for (const k of ['title', 'kind', 'note', 'appendNote', 'deliverable', 'criteria', 'status', 'schedule', 'schedulePatch', 'addDocs', 'removeDocs', 'parallelGroup', 'worktree', 'humanGate', 'collapsed', 'x', 'y']) {
+				for (const k of ['title', 'kind', 'note', 'appendNote', 'deliverable', 'criteria', 'status', 'schedule', 'schedulePatch', 'addDocs', 'removeDocs', 'parallelGroup', 'worktree', 'humanGate', 'collapsed', 'x', 'y', 'allowOverlap', 'autoShift', 'enforceDailyCap']) {
 					if (step[k] !== undefined) patch[k] = step[k];
 				}
 				if (Array.isArray(step.dependsOn)) patch.dependsOn = step.dependsOn.map(d => resolveRef(d)).filter(Boolean);

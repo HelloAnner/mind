@@ -605,6 +605,316 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		return remH > 0 ? `${days}天${remH}h` : `${days}天`;
 	}
 
+	const DEFAULT_HUMAN_DAILY_CAP_MINUTES = 90;
+	const DEFAULT_HUMAN_SLOT_MINUTES = 45;
+
+	function formatLocalTimeHHMM(ms) {
+		let d = new Date(ms);
+		return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+	}
+
+	function formatScheduleBrief(schedule) {
+		let s = normalizeSchedule(schedule);
+		if (!s.date) return '';
+		let endD = s.endDate && s.endDate > s.date ? ` → ${s.endDate}` : '';
+		if (s.startTime && s.endTime) return `${s.date}${endD} ${s.startTime}–${s.endTime}`;
+		if (s.startTime) return `${s.date}${endD} ${s.startTime}+`;
+		if (s.endTime) return `${s.date}${endD} ≤${s.endTime}`;
+		return `${s.date}${endD} 全天`;
+	}
+
+	function computeHumanScheduleInterval(schedule) {
+		let s = normalizeSchedule(schedule);
+		if (!s.date) return null;
+		let effEndDate = (s.endDate && s.endDate >= s.date) ? s.endDate : s.date;
+		let startMs = null;
+		let endMs = null;
+		if (s.startTime && s.endTime) {
+			startMs = parseLocalDateTime(s.date, s.startTime, false);
+			endMs = parseLocalDateTime(effEndDate, s.endTime, false);
+			if (startMs === null || endMs === null) return null;
+			if (effEndDate === s.date) {
+				if (endMs < startMs) endMs += 24 * 3600 * 1000;
+				else if (endMs === startMs) endMs += 60000;
+			}
+		}
+		else if (s.startTime) {
+			startMs = parseLocalDateTime(s.date, s.startTime, false);
+			if (startMs === null) return null;
+			endMs = effEndDate > s.date
+				? parseLocalDateTime(effEndDate, '23:59', false) + 60000
+				: startMs + DEFAULT_HUMAN_SLOT_MINUTES * 60000;
+		}
+		else if (s.endTime) {
+			endMs = parseLocalDateTime(effEndDate, s.endTime, false);
+			if (endMs === null) return null;
+			let dayStart = parseLocalDateTime(s.date, '00:00', false);
+			startMs = effEndDate > s.date
+				? dayStart
+				: Math.max(dayStart, endMs - DEFAULT_HUMAN_SLOT_MINUTES * 60000);
+			if (endMs <= startMs) endMs = startMs + 60000;
+		}
+		else {
+			startMs = parseLocalDateTime(s.date, '00:00', false);
+			endMs = parseLocalDateTime(effEndDate, '23:59', false) + 60000;
+			if (startMs === null || endMs === null) return null;
+		}
+		return {
+			date: s.date,
+			endDate: effEndDate,
+			startTime: s.startTime,
+			endTime: s.endTime,
+			startMs,
+			endMs,
+			durationMinutes: Math.max(1, Math.round((endMs - startMs) / 60000)),
+			isAllDay: !s.startTime && !s.endTime,
+		};
+	}
+
+	function intervalsOverlap(a, b) {
+		return Boolean(a && b && a.startMs < b.endMs && b.startMs < a.endMs);
+	}
+
+	function getActiveHumanGateIntervals(store, excludeId = null) {
+		let out = [];
+		for (let n of (store?.nodes || [])) {
+			if (!n || n.id === excludeId) continue;
+			if (n.status === 'done' || n.status === 'paused') continue;
+			let gate = normalizeHumanGate(n.humanGate);
+			if (!gate) continue;
+			let iv = computeHumanScheduleInterval(n.schedule);
+			if (!iv) continue;
+			out.push({ node: n, gate, interval: iv });
+		}
+		return out;
+	}
+
+	function findNextAvailableHumanSlot(store, schedule, { excludeId = null, gapMinutes = 0, maxSearchDays = 14 } = {}) {
+		let baseIv = computeHumanScheduleInterval(schedule);
+		if (!baseIv) return null;
+		let durMs = baseIv.isAllDay ? DEFAULT_HUMAN_SLOT_MINUTES * 60000 : Math.min(8 * 3600 * 1000, Math.max(60000, baseIv.endMs - baseIv.startMs));
+		let active = getActiveHumanGateIntervals(store, excludeId);
+		let dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(baseIv.date);
+		if (!dm) return null;
+		let baseYear = parseInt(dm[1], 10);
+		let baseMonth = parseInt(dm[2], 10) - 1;
+		let baseDay = parseInt(dm[3], 10);
+		let origStartHHMM = baseIv.startTime || '09:00';
+
+		for (let offset = 0; offset <= maxSearchDays; offset++) {
+			let dObj = new Date(baseYear, baseMonth, baseDay + offset);
+			let dateStr = formatLocalDate(dObj);
+			let dayStart = parseLocalDateTime(dateStr, offset === 0 ? (baseIv.startTime || '09:00') : origStartHHMM, false);
+			let dayEnd = parseLocalDateTime(dateStr, '23:59', false) + 60000;
+			if (dayStart === null || dayEnd === null) continue;
+			let dayIntervals = active
+				.filter(x => x.interval.startMs < dayEnd && x.interval.endMs > parseLocalDateTime(dateStr, '00:00', false))
+				.map(x => x.interval)
+				.sort((a, b) => a.startMs - b.startMs);
+
+			let cursor = dayStart;
+			let guard = 0;
+			while (cursor + durMs <= dayEnd && guard++ < 200) {
+				let cand = { startMs: cursor, endMs: cursor + durMs };
+				let blocker = dayIntervals.find(iv => intervalsOverlap(cand, iv));
+				if (!blocker) {
+					return {
+						date: dateStr,
+						endDate: '',
+						startTime: formatLocalTimeHHMM(cand.startMs),
+						endTime: formatLocalTimeHHMM(cand.endMs),
+					};
+				}
+				cursor = Math.max(cursor + 60000, blocker.endMs + gapMinutes * 60000);
+			}
+		}
+		return null;
+	}
+
+	function checkHumanGateScheduleConflicts(store, {
+		schedule = null,
+		humanGate = '',
+		status = 'todo',
+		excludeId = null,
+		dailyCapMinutes = DEFAULT_HUMAN_DAILY_CAP_MINUTES,
+	} = {}) {
+		let gate = normalizeHumanGate(humanGate);
+		if (!gate || status === 'done' || status === 'paused') {
+			return {
+				hasConflict: false,
+				conflicts: [],
+				dailyTotalMinutes: 0,
+				dailyCapMinutes,
+				exceedsDailyCap: false,
+				suggestedSlot: null,
+			};
+		}
+		let cand = computeHumanScheduleInterval(schedule);
+		if (!cand) {
+			return {
+				hasConflict: false,
+				conflicts: [],
+				dailyTotalMinutes: 0,
+				dailyCapMinutes,
+				exceedsDailyCap: false,
+				suggestedSlot: null,
+			};
+		}
+		let active = getActiveHumanGateIntervals(store, excludeId);
+		let conflicts = [];
+		let dailyTotalMinutes = cand.isAllDay ? 0 : cand.durationMinutes;
+		for (let entry of active) {
+			if (intervalsOverlap(cand, entry.interval)) {
+				conflicts.push({
+					id: entry.node.id,
+					title: entry.node.title || '未命名计划',
+					humanGate: entry.gate,
+					humanGateLabel: humanGateLabel(entry.gate),
+					schedule: entry.node.schedule,
+					rangeLabel: formatScheduleBrief(entry.node.schedule),
+				});
+			}
+			if (entry.interval.date === cand.date && !entry.interval.isAllDay) {
+				dailyTotalMinutes += entry.interval.durationMinutes;
+			}
+		}
+		let suggestedSlot = conflicts.length > 0
+			? findNextAvailableHumanSlot(store, schedule, { excludeId })
+			: null;
+		return {
+			hasConflict: conflicts.length > 0,
+			conflicts,
+			date: cand.date,
+			dailyTotalMinutes,
+			dailyCapMinutes,
+			exceedsDailyCap: dailyTotalMinutes > dailyCapMinutes,
+			suggestedSlot,
+		};
+	}
+
+	function enforceHumanGateScheduleGuard(store, {
+		schedule = null,
+		humanGate = '',
+		status = 'todo',
+		excludeId = null,
+		allowOverlap = false,
+		autoShift = false,
+		enforceDailyCap = false,
+		dailyCapMinutes = DEFAULT_HUMAN_DAILY_CAP_MINUTES,
+	} = {}) {
+		let normSched = normalizeSchedule(schedule);
+		let check = checkHumanGateScheduleConflicts(store, {
+			schedule: normSched,
+			humanGate,
+			status,
+			excludeId,
+			dailyCapMinutes,
+		});
+		if (check.hasConflict && !allowOverlap) {
+			if (autoShift && check.suggestedSlot) {
+				let shifted = normalizeSchedule(check.suggestedSlot);
+				let shiftedCheck = checkHumanGateScheduleConflicts(store, {
+					schedule: shifted,
+					humanGate,
+					status,
+					excludeId,
+					dailyCapMinutes,
+				});
+				if (!shiftedCheck.hasConflict) {
+					return {
+						schedule: shifted,
+						autoShifted: {
+							from: normSched,
+							to: shifted,
+							conflicts: check.conflicts,
+						},
+						check: shiftedCheck,
+					};
+				}
+			}
+			let first = check.conflicts[0];
+			let reqLabel = formatScheduleBrief(normSched);
+			let sugText = check.suggestedSlot
+				? ` 建议顺延至 ${formatScheduleBrief(check.suggestedSlot)}（或加 --auto-shift 自动顺延）。`
+				: '';
+			let err = new Error(
+				`人工门禁排期冲突 (${reqLabel})：与 [${first.id}]「${first.title}」(${first.rangeLabel}) 时段重叠（共 ${check.conflicts.length} 项冲突）。${sugText}`
+			);
+			err.code = 'SCHEDULE_CONFLICT';
+			err.status = 409;
+			err.conflicts = check.conflicts;
+			err.suggestedSlot = check.suggestedSlot;
+			throw err;
+		}
+		if (enforceDailyCap && check.exceedsDailyCap && !allowOverlap) {
+			let err = new Error(
+				`人工门禁当日总时长超限 (${check.date})：当前累计 ${check.dailyTotalMinutes} 分钟，超过上限 ${dailyCapMinutes} 分钟。`
+			);
+			err.code = 'SCHEDULE_CONFLICT';
+			err.status = 409;
+			err.conflicts = [];
+			err.suggestedSlot = findNextAvailableHumanSlot(store, normSched, { excludeId });
+			throw err;
+		}
+		return { schedule: normSched, autoShifted: null, check };
+	}
+
+	function auditHumanGateScheduleConflicts(store = _store, { date = '', dailyCapMinutes = DEFAULT_HUMAN_DAILY_CAP_MINUTES } = {}) {
+		let active = getActiveHumanGateIntervals(store, null);
+		if (date) {
+			active = active.filter(x => x.interval.date === date || (x.interval.date <= date && x.interval.endDate >= date));
+		}
+		let overlaps = [];
+		for (let i = 0; i < active.length; i++) {
+			for (let j = i + 1; j < active.length; j++) {
+				if (intervalsOverlap(active[i].interval, active[j].interval)) {
+					overlaps.push({
+						date: active[i].interval.date,
+						a: {
+							id: active[i].node.id,
+							title: active[i].node.title,
+							humanGate: active[i].gate,
+							schedule: active[i].node.schedule,
+							rangeLabel: formatScheduleBrief(active[i].node.schedule),
+						},
+						b: {
+							id: active[j].node.id,
+							title: active[j].node.title,
+							humanGate: active[j].gate,
+							schedule: active[j].node.schedule,
+							rangeLabel: formatScheduleBrief(active[j].node.schedule),
+						},
+					});
+				}
+			}
+		}
+		let byDate = {};
+		for (let x of active) {
+			let d = x.interval.date;
+			if (!byDate[d]) byDate[d] = { date: d, count: 0, totalMinutes: 0, exceedsDailyCap: false, nodes: [] };
+			byDate[d].count++;
+			if (!x.interval.isAllDay) byDate[d].totalMinutes += x.interval.durationMinutes;
+			byDate[d].exceedsDailyCap = byDate[d].totalMinutes > dailyCapMinutes;
+			byDate[d].nodes.push({
+				id: x.node.id,
+				title: x.node.title,
+				humanGate: x.gate,
+				schedule: x.node.schedule,
+				rangeLabel: formatScheduleBrief(x.node.schedule),
+			});
+		}
+		let overloadedDays = Object.values(byDate).filter(d => d.exceedsDailyCap).sort((a, b) => a.date.localeCompare(b.date));
+		return {
+			ok: true,
+			activeCount: active.length,
+			overlapCount: overlaps.length,
+			overlaps,
+			dailyCapMinutes,
+			overloadedDays,
+			byDate,
+		};
+	}
+
 	function formatShortDateLabel(dateStr, nowDate) {
 		if (!dateStr) return '';
 		let todayStr = formatLocalDate(nowDate);
@@ -1295,7 +1605,21 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		skipUndo = false,
 		skipPersist = false,
 		silent = false,
+		allowOverlap = false,
+		autoShift = false,
+		enforceDailyCap = false,
 	} = {}) {
+		let cleanStatus = VALID_STATUSES.has(status) ? status : 'todo';
+		let cleanHumanGate = normalizeHumanGate(humanGate);
+		let guarded = enforceHumanGateScheduleGuard(store, {
+			schedule,
+			humanGate: cleanHumanGate,
+			status: cleanStatus,
+			excludeId: null,
+			allowOverlap: Boolean(allowOverlap || origin === 'ui'),
+			autoShift: Boolean(autoShift),
+			enforceDailyCap: Boolean(enforceDailyCap),
+		});
 		if (origin === 'ui' && !skipUndo) recordUndoSnapshot();
 		let pId = parentId && store.nodes.some(n => n.id === parentId) ? parentId : null;
 		let siblings = getChildren(pId);
@@ -1313,7 +1637,6 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		}
 
 		let nowIso = new Date().toISOString();
-		let cleanStatus = VALID_STATUSES.has(status) ? status : 'todo';
 		let cleanKind = normalizeKind(kind);
 		let newId = makeNodeID();
 		let idSet = new Set(store.nodes.map(n => n.id));
@@ -1331,12 +1654,12 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			x: pos.x,
 			y: pos.y,
 			collapsed: false,
-			schedule: normalizeSchedule(schedule),
+			schedule: guarded.schedule,
 			docs: normalizeDocs(docs),
 			dependsOn: cleanDeps,
 			parallelGroup: String(parallelGroup || '').trim(),
 			worktree: String(worktree || '').trim(),
-			humanGate: normalizeHumanGate(humanGate),
+			humanGate: cleanHumanGate,
 			orcaTarget: normalizeOrcaTarget(orcaTarget),
 			orcaRun: normalizeOrcaRun(orcaRun),
 			order: nextOrder,
@@ -1387,6 +1710,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		actor = null,
 		ifRev = undefined,
 		skipPersist = false,
+		allowOverlap = false,
+		autoShift = false,
+		enforceDailyCap = false,
 	} = {}) {
 		if (!_store) return null;
 		let node = _store.nodes.find(n => n.id === id);
@@ -1397,6 +1723,43 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			if (Number(node.rev || 1) !== Number(expectedRev)) {
 				throw makeConflictError(node, expectedRev);
 			}
+		}
+
+		// Pre-validate humanGate schedule mutual exclusion BEFORE mutating node in-place
+		let nextStatusPreview = (patch.status !== undefined && VALID_STATUSES.has(patch.status)) ? patch.status : node.status;
+		let nextGatePreview = patch.humanGate !== undefined ? normalizeHumanGate(patch.humanGate) : normalizeHumanGate(node.humanGate);
+		let nextSchedulePreview = node.schedule;
+		let touchesScheduleOrGate = patch.schedule !== undefined
+			|| (patch.schedulePatch && typeof patch.schedulePatch === 'object')
+			|| patch.humanGate !== undefined
+			|| (patch.status !== undefined && nextStatusPreview !== 'done' && nextStatusPreview !== 'paused' && (node.status === 'done' || node.status === 'paused'));
+		if (patch.schedule !== undefined) {
+			nextSchedulePreview = normalizeSchedule(patch.schedule);
+		}
+		else if (patch.schedulePatch && typeof patch.schedulePatch === 'object') {
+			let cur = node.schedule || { date: '', endDate: '', startTime: '', endTime: '' };
+			let merged = { ...cur };
+			for (let k of ['date', 'endDate', 'startTime', 'endTime']) {
+				if (patch.schedulePatch[k] !== undefined) {
+					merged[k] = patch.schedulePatch[k] === null ? '' : String(patch.schedulePatch[k]);
+				}
+			}
+			if (!merged.date && (merged.startTime || merged.endTime)) {
+				merged.date = formatLocalDate(new Date());
+			}
+			nextSchedulePreview = normalizeSchedule(merged);
+		}
+		let guardedSchedule = null;
+		if (touchesScheduleOrGate && nextGatePreview && nextStatusPreview !== 'done' && nextStatusPreview !== 'paused' && nextSchedulePreview?.date) {
+			guardedSchedule = enforceHumanGateScheduleGuard(_store, {
+				schedule: nextSchedulePreview,
+				humanGate: nextGatePreview,
+				status: nextStatusPreview,
+				excludeId: node.id,
+				allowOverlap: Boolean(allowOverlap || patch.allowOverlap || origin === 'ui'),
+				autoShift: Boolean(autoShift || patch.autoShift),
+				enforceDailyCap: Boolean(enforceDailyCap || patch.enforceDailyCap),
+			});
 		}
 
 		if (patch.title !== undefined) {
@@ -1438,21 +1801,14 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		if (patch.collapsed !== undefined) {
 			node.collapsed = !!patch.collapsed;
 		}
-		if (patch.schedule !== undefined) {
+		if (guardedSchedule) {
+			node.schedule = guardedSchedule.schedule;
+		}
+		else if (patch.schedule !== undefined) {
 			node.schedule = normalizeSchedule(patch.schedule);
 		}
 		else if (patch.schedulePatch && typeof patch.schedulePatch === 'object') {
-			let cur = node.schedule || { date: '', endDate: '', startTime: '', endTime: '' };
-			let merged = { ...cur };
-			for (let k of ['date', 'endDate', 'startTime', 'endTime']) {
-				if (patch.schedulePatch[k] !== undefined) {
-					merged[k] = patch.schedulePatch[k] === null ? '' : String(patch.schedulePatch[k]);
-				}
-			}
-			if (!merged.date && (merged.startTime || merged.endTime)) {
-				merged.date = formatLocalDate(new Date());
-			}
-			node.schedule = normalizeSchedule(merged);
+			node.schedule = nextSchedulePreview;
 		}
 		if (patch.docs !== undefined) {
 			node.docs = normalizeDocs(patch.docs);
@@ -2035,6 +2391,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 							skipUndo: true,
 							skipPersist: true,
 							silent: true,
+							allowOverlap: Boolean(step.allowOverlap),
+							autoShift: Boolean(step.autoShift),
+							enforceDailyCap: Boolean(step.enforceDailyCap),
 						});
 						if (step.as) aliases[String(step.as).trim()] = node.id;
 						results.push({ index: i, op: 'create', id: node.id, rev: node.rev, title: node.title });
@@ -2081,6 +2440,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 							ifRev: step.ifRev,
 							skipPersist: true,
 							silent: true,
+							allowOverlap: Boolean(step.allowOverlap),
+							autoShift: Boolean(step.autoShift),
+							enforceDailyCap: Boolean(step.enforceDailyCap),
 						});
 						results.push({ index: i, op, id: updated.id, rev: updated.rev, status: updated.status });
 					}
@@ -2894,6 +3256,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		evaluateNodeExecution,
 		getExecutionPlan,
 		getReadingQueue,
+		checkHumanGateScheduleConflicts,
+		findNextAvailableHumanSlot,
+		auditHumanGateScheduleConflicts,
 		normalizeHumanGate,
 		humanGateLabel,
 		getChildren,
