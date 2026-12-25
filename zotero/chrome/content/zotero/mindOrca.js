@@ -134,6 +134,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 	let _pollTimer = null;
 	let _pollingInFlight = false;
 	let _initialized = false;
+	let _lastFocusKey = '';
+	let _docMetaCache = new Map(); // docKey -> { seriesId, planId, ts }
 	let _listeners = new Set();
 	let _activeOverlay = null;
 	let _styleInjected = false;
@@ -187,7 +189,6 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			ui: {
 				clickMode: 'popover',
 				focusOrcaOnLaunch: false,
-				autoNextOnDecision: true,
 			},
 			defaults: {
 				agent: 'antigravity',
@@ -249,7 +250,6 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			ui: {
 				clickMode: parsed.ui?.clickMode === 'instant' ? 'instant' : 'popover',
 				focusOrcaOnLaunch: !!parsed.ui?.focusOrcaOnLaunch,
-				autoNextOnDecision: parsed.ui?.autoNextOnDecision !== false,
 			},
 			defaults: {
 				agent: String(parsed.defaults?.agent || base.defaults.agent).trim(),
@@ -1694,11 +1694,67 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		return { ok: true };
 	}
 
-	// ---- Zero-Idle-CPU Coalesced Adaptive Poller ----
+	// ---- View-Scoped Focus Async Status Poller (Zero Full-Scan, Zero Idle CPU) ----
+
+	function getCurrentFocusScope() {
+		try {
+			if (window.ZoteroMindPlanView?.isOpen) {
+				return { view: 'plan', key: 'plan' };
+			}
+			if (window.ZoteroMindGraphView?.isOpen) {
+				return { view: 'other', key: 'other' };
+			}
+			let selID = window.Zotero_Tabs?.selectedID;
+			if (selID && selID !== 'zotero-pane' && Zotero.Reader?.getByTabID) {
+				let reader = Zotero.Reader.getByTabID(selID);
+				let docKey = reader?._item?.key || '';
+				if (docKey) {
+					return { view: 'reader', docKey, key: `reader:${docKey}` };
+				}
+			}
+		}
+		catch (_) {}
+		return { view: 'other', key: 'other' };
+	}
+
+	function getFocusScopedActiveRuns(scope = null) {
+		if (!_runs || !_runs.length) return [];
+		let s = scope || getCurrentFocusScope();
+		if (s.view === 'reader' && s.docKey) {
+			let cached = _docMetaCache.get(s.docKey) || null;
+			let linkedPlanIds = new Set();
+			if (cached?.planId) linkedPlanIds.add(cached.planId);
+			// Also check loaded ZoteroMindPlan store synchronously if available
+			try {
+				let store = window.ZoteroMindPlan?.getCachedState?.();
+				if (store?.nodes) {
+					for (let n of store.nodes) {
+						if (Array.isArray(n.docs) && n.docs.some(d => d.key === s.docKey)) {
+							linkedPlanIds.add(n.id);
+						}
+					}
+				}
+			}
+			catch (_) {}
+			let seriesId = cached?.seriesId || '';
+			return _runs.filter(r => {
+				if (!ACTIVE_STATES.has(r.state)) return false;
+				if (r.docKey === s.docKey || r.attachmentKey === s.docKey) return true;
+				if (seriesId && r.seriesId && r.seriesId === seriesId) return true;
+				if (r.planId && linkedPlanIds.has(r.planId)) return true;
+				return false;
+			});
+		}
+		if (s.view === 'plan') {
+			return _runs.filter(r => ACTIVE_STATES.has(r.state) && (r.kind === 'plan' || Boolean(r.planId)));
+		}
+		// Library root / Graph / other views: do NOT poll!
+		return [];
+	}
 
 	function computeNextPollDelayMs(activeRuns) {
 		if (!activeRuns.length) return 0;
-		if (typeof document !== 'undefined' && document.hidden) return 45000;
+		if (typeof document !== 'undefined' && document.hidden) return 0;
 		if (typeof document !== 'undefined' && typeof document.hasFocus === 'function' && !document.hasFocus()) {
 			return 45000;
 		}
@@ -1722,13 +1778,34 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 
 	function scheduleNextPollIfNeeded() {
 		clearPollTimer();
-		let active = getActiveRuns();
-		if (!active.length) return; // Zero timers, zero CPU when idle!
+		if (typeof document !== 'undefined' && document.hidden) return;
+		let scope = getCurrentFocusScope();
+		let active = getFocusScopedActiveRuns(scope);
+		if (!active.length) return; // Zero timers, zero CPU when current view has no active runs!
 		let delay = computeNextPollDelayMs(active);
+		if (!delay) return;
 		_pollTimer = setTimeout(() => {
 			_pollTimer = null;
-			void syncActiveRuns().finally(() => scheduleNextPollIfNeeded());
+			void syncActiveRuns({ focusOnly: true }).finally(() => scheduleNextPollIfNeeded());
 		}, delay);
+	}
+
+	function onFocusChanged(explicitScope = null) {
+		let scope = explicitScope?.view
+			? { ...explicitScope, key: explicitScope.view === 'reader' ? `reader:${explicitScope.docKey || ''}` : explicitScope.view }
+			: getCurrentFocusScope();
+		let changed = scope.key !== _lastFocusKey;
+		_lastFocusKey = scope.key;
+		clearPollTimer();
+		if (typeof document !== 'undefined' && document.hidden) return;
+		let active = getFocusScopedActiveRuns(scope);
+		if (!active.length) return;
+		if (changed) {
+			void syncActiveRuns({ focusOnly: true }).finally(() => scheduleNextPollIfNeeded());
+		}
+		else {
+			scheduleNextPollIfNeeded();
+		}
 	}
 
 	function inferWaitingInput(lastMsg) {
@@ -1738,65 +1815,88 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		return /[？?]\s*$/.test(tail) && /(请确认|是否|需要你|你更倾向|请选择|哪一种|要不要|等待你)/.test(tail);
 	}
 
-	async function syncActiveRuns({ env = null, runId = null } = {}) {
+	function applyRemoteAgentSnapshot(r, match) {
+		if (!match) {
+			let age = Date.now() - Date.parse(r.updatedAt || r.startedAt || Date.now());
+			if (age > 60000 && r.state !== 'stale') {
+				r.state = 'stale';
+				r.updatedAt = new Date().toISOString();
+				return true;
+			}
+			return false;
+		}
+		let remoteState = String(match.state || '').toLowerCase();
+		let nextState = r.state;
+		if (remoteState === 'working' || remoteState === 'running') {
+			nextState = 'working';
+		}
+		else if (remoteState === 'done' || remoteState === 'idle') {
+			nextState = inferWaitingInput(match.lastAssistantMessage) ? 'waiting_input' : 'done';
+		}
+		else if (remoteState === 'error' || remoteState === 'failed') {
+			nextState = 'error';
+		}
+		let nextMsg = String(match.lastAssistantMessage || '').slice(0, 600);
+		if (nextState !== r.state || nextMsg !== r.lastMessage) {
+			r.state = nextState;
+			r.lastMessage = nextMsg;
+			if (match.title && !r.title) r.title = match.title;
+			r.updatedAt = new Date().toISOString();
+			return true;
+		}
+		return false;
+	}
+
+	async function syncActiveRuns({ env = null, runId = null, focusOnly = false } = {}) {
 		await ensureLoaded();
 		if (_pollingInFlight && !runId) return { ok: true, skipped: true };
 		_pollingInFlight = true;
 		let changed = [];
 		try {
+			let scope = focusOnly ? getCurrentFocusScope() : null;
 			let targets = runId
 				? _runs.filter(r => r.runId === runId || r.orcaSessionId === runId)
-				: getActiveRuns();
+				: (focusOnly ? getFocusScopedActiveRuns(scope) : getActiveRuns());
 			if (env) targets = targets.filter(r => r.env === env);
-			// Group by env -> 1 single `agent list --json` per env!
-			let byEnv = new Map();
-			for (let r of targets) {
-				if (!r.orcaSessionId) continue;
-				if (!byEnv.has(r.env)) byEnv.set(r.env, []);
-				byEnv.get(r.env).push(r);
-			}
+			let withSession = targets.filter(r => !!r.orcaSessionId);
 
-			for (let [envKey, envRuns] of byEnv.entries()) {
+			// Single-target fast path (Reader current doc or 1 running Plan node):
+			// Query ONLY that single session via `agent show` instead of listing every session in the env!
+			if (withSession.length === 1) {
+				let r = withSession[0];
 				try {
-					let res = await runOrca(['agent', 'list', '--json'], { env: envKey, timeoutMs: 12000 });
-					let agents = res?.result?.agents || [];
-					let bySession = new Map(agents.map(a => [a.orcaSessionId, a]));
-
-					for (let r of envRuns) {
-						let match = bySession.get(r.orcaSessionId);
-						if (!match) {
-							// Double check age > 60s before marking stale
-							let age = Date.now() - Date.parse(r.updatedAt || r.startedAt || Date.now());
-							if (age > 60000 && r.state !== 'stale') {
-								r.state = 'stale';
-								r.updatedAt = new Date().toISOString();
-								changed.push(r);
-							}
-							continue;
-						}
-						let remoteState = String(match.state || '').toLowerCase();
-						let nextState = r.state;
-						if (remoteState === 'working' || remoteState === 'running') {
-							nextState = 'working';
-						}
-						else if (remoteState === 'done' || remoteState === 'idle') {
-							nextState = inferWaitingInput(match.lastAssistantMessage) ? 'waiting_input' : 'done';
-						}
-						else if (remoteState === 'error' || remoteState === 'failed') {
-							nextState = 'error';
-						}
-						let nextMsg = String(match.lastAssistantMessage || '').slice(0, 600);
-						if (nextState !== r.state || nextMsg !== r.lastMessage) {
-							r.state = nextState;
-							r.lastMessage = nextMsg;
-							if (match.title && !r.title) r.title = match.title;
-							r.updatedAt = new Date().toISOString();
-							changed.push(r);
-						}
+					let res = await runOrca(['agent', 'show', `orca_session_id:${r.orcaSessionId}`, '--json'], { env: r.env, timeoutMs: 10000 });
+					let places = res?.result?.places || [];
+					let match = places[0] || null;
+					if (applyRemoteAgentSnapshot(r, match)) {
+						changed.push(r);
 					}
 				}
 				catch (e) {
-					Zotero.debug(`[MindOrca] poll env ${envKey} failed: ${e?.message || e}`);
+					Zotero.debug(`[MindOrca] agent show ${r.orcaSessionId} failed: ${e?.message || e}`);
+				}
+			}
+			else if (withSession.length > 1) {
+				// Multiple running nodes in Plan view: 1 coalesced `agent list` per active env (still strictly filtered to targets!)
+				let byEnv = new Map();
+				for (let r of withSession) {
+					if (!byEnv.has(r.env)) byEnv.set(r.env, []);
+					byEnv.get(r.env).push(r);
+				}
+				for (let [envKey, envRuns] of byEnv.entries()) {
+					try {
+						let res = await runOrca(['agent', 'list', '--json'], { env: envKey, timeoutMs: 12000 });
+						let agents = res?.result?.agents || [];
+						let bySession = new Map(agents.map(a => [a.orcaSessionId, a]));
+						for (let r of envRuns) {
+							if (applyRemoteAgentSnapshot(r, bySession.get(r.orcaSessionId) || null)) {
+								changed.push(r);
+							}
+						}
+					}
+					catch (e) {
+						Zotero.debug(`[MindOrca] poll env ${envKey} failed: ${e?.message || e}`);
+					}
 				}
 			}
 
@@ -1805,9 +1905,13 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				for (let r of changed) {
 					await syncRunToPlanNode(r);
 				}
-				emitStateChange({ reason: 'poll', changed });
+				emitStateChange({ reason: 'poll', changed, scope: scope?.key || 'explicit' });
 			}
-			return { ok: true, checked: targets.length, changedCount: changed.length, runs: changed };
+			else if (focusOnly && withSession.length > 0) {
+				// Keep elapsedMin fresh in the currently focused Reader / Plan view
+				emitStateChange({ reason: 'tick', scope: scope?.key || 'focus' });
+			}
+			return { ok: true, checked: withSession.length, changedCount: changed.length, runs: changed };
 		}
 		finally {
 			_pollingInFlight = false;
@@ -1835,7 +1939,15 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		}
 		if (getActiveRuns().length) {
 			let targetRun = planId ? _runs.find(r => r.planId === planId && ACTIVE_STATES.has(r.state)) : null;
-			void syncActiveRuns(targetRun ? { runId: targetRun.runId } : {});
+			if (!targetRun && (oldKey || newKey)) {
+				targetRun = _runs.find(r => ACTIVE_STATES.has(r.state) && (r.docKey === oldKey || r.attachmentKey === oldKey || r.docKey === newKey || r.attachmentKey === newKey)) || null;
+			}
+			if (targetRun) {
+				void syncActiveRuns({ runId: targetRun.runId });
+			}
+			else if (getFocusScopedActiveRuns().length) {
+				void syncActiveRuns({ focusOnly: true });
+			}
 		}
 	}
 
@@ -1976,14 +2088,13 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 	async function handleReaderDecision({ docKey = '', planId = '', decision = 'confirmed', anchorX = null, anchorY = null, openPopover = false } = {}) {
 		await ensureLoaded();
 		let docInfo = docKey ? await inspectDocument(docKey) : null;
-		let excludeDocKeys = [docKey, docInfo?.itemKey, docInfo?.attachmentKey, docInfo?.parentKey].filter(Boolean);
 		let linkedPlans = docKey ? await findLinkedPlanNodesForDoc(docKey, docInfo) : [];
 		let planStore = window.ZoteroMindPlan ? await ZoteroMindPlan.ensureLoaded() : null;
 		let targetPlan = (planId && planStore)
 			? (planStore.nodes.find(n => n.id === planId) || linkedPlans[0] || null)
 			: (linkedPlans[0] || null);
 
-		// Decision 1: 「已批注」 -> 打回更新文档（保持/置 in_progress + 触发 pdf-revise + 自动看下一篇）
+		// Decision 1: 「已批注」 -> 打回更新文档（保持/置 in_progress + 触发 pdf-revise，留在当前文档原地显示 Orca 状态）
 		if (decision === 'annotated') {
 			if (openPopover) {
 				return openTriggerPopover({
@@ -2008,13 +2119,12 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 					preset: 'pdf-revise',
 					note: '用户已完成批注并点击「已批注」将文档打回更新；请逐条修订批注意见、原样式保留认可高亮、覆盖入库并同步更新关联 Plan 状态。',
 				});
-				let movedNext = _config.ui.autoNextOnDecision ? await openNextWaitingDoc(excludeDocKeys, targetPlan?.id || '') : false;
 				showToast(
-					`已打回修订 → ${res.run.env}（${res.run.title}）${movedNext ? ' · 已切到下一篇' : ''}`,
+					`已打回修订 → ${res.run.env}（${res.run.title}），正在后台追踪状态`,
 					'ok',
-					4200
+					3600
 				);
-				return { ok: true, decision, run: res.run, movedNext };
+				return { ok: true, decision, run: res.run };
 			}
 			catch (e) {
 				if (e?.code === 'ACTIVE_RUN_EXISTS' && e.activeRun) {
@@ -2025,7 +2135,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			}
 		}
 
-		// Decision 2 & 3: 「已确认」 / 「已阅读」 -> 标记 Plan 完成 + 自动触发下一轮（携带本文档批注/高亮）+ 切下一篇
+		// Decision 2 & 3: 「已确认」 / 「已阅读」 -> 标记 Plan 完成 + 自动触发下一轮（携带本文档批注/高亮），留在当前文档
 		let decisionLabel = decision === 'read' ? '已阅读' : '已确认';
 		let annotationBrief = formatAnnotationsBriefForDownstream(docInfo, decisionLabel);
 		let unlockedRuns = [];
@@ -2070,11 +2180,9 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			emitStateChange({ reason: 'decision', decision, planId: targetPlan.id, unlockedCount, unlockedRuns });
 		}
 		else if (docInfo?.revisionCount > 0 && decision === 'confirmed') {
-			// Standalone PDF without Plan node, yet user left annotations and clicked Confirmed -> offer code/revise or notify
 			emitStateChange({ reason: 'decision', decision, docKey: docInfo.attachmentKey });
 		}
 
-		let movedNext = _config.ui.autoNextOnDecision ? await openNextWaitingDoc(excludeDocKeys, targetPlan?.id || '') : false;
 		let toastParts = [`已标记「${decisionLabel}」`];
 		if (unlockedRuns.length > 0) {
 			toastParts.push(`已自动触发下一轮 ${unlockedRuns.length} 项 Orca 任务`);
@@ -2082,9 +2190,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		else if (unlockedCount > 0) {
 			toastParts.push(`已解锁 ${unlockedCount} 项下游`);
 		}
-		if (movedNext) toastParts.push('已切到下一篇');
-		showToast(toastParts.join(' · '), 'ok', 4200);
-		return { ok: true, decision, unlockedCount, unlockedRuns, movedNext };
+		showToast(toastParts.join(' · '), 'ok', 3600);
+		return { ok: true, decision, unlockedCount, unlockedRuns };
 	}
 
 	async function completeLinkedPlan(planId) {
@@ -2093,21 +2200,45 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 
 	// ---- Reader Toolbar State Helper ----
 
+	function compactStatusSnippet(raw, maxLen = 28) {
+		let s = String(raw || '')
+			.replace(/```[\s\S]*?```/g, ' ')
+			.replace(/[#>*_`[\]()]/g, ' ')
+			.replace(/\s+/g, ' ')
+			.trim();
+		if (!s) return '';
+		return s.length > maxLen ? `${s.slice(0, maxLen)}…` : s;
+	}
+
 	async function getReaderToolbarState(itemKey) {
 		await ensureLoaded();
 		let resolved = await resolveTarget({ docKey: itemKey, preset: 'pdf-revise' });
 		let docInfo = resolved.docInfo;
 		let lp = resolved.linkedPlanNode;
+		let attKey = docInfo?.attachmentKey || itemKey;
+		// Cache seriesId & linkedPlanId so focus-scoped poller can match this doc synchronously
+		_docMetaCache.set(attKey, {
+			seriesId: docInfo?.seriesId || '',
+			planId: lp?.id || '',
+			ts: Date.now(),
+		});
 		let activeRun = findActiveRunFor({
-			docKey: docInfo?.attachmentKey || itemKey,
+			docKey: attKey,
 			seriesId: docInfo?.seriesId || '',
 			planId: lp?.id || '',
 		});
 		let latestRun = activeRun || getLatestRunFor({
-			docKey: docInfo?.attachmentKey || itemKey,
+			docKey: attKey,
 			seriesId: docInfo?.seriesId || '',
 			planId: lp?.id || '',
 		});
+		// Ensure focus poller picks up this doc immediately if it is currently focused and active
+		if (activeRun) {
+			let scope = getCurrentFocusScope();
+			if (scope.view === 'reader' && scope.docKey === attKey && !_pollTimer) {
+				scheduleNextPollIfNeeded();
+			}
+		}
 		// Fade out done badge after 24h
 		let displayState = latestRun?.state || 'idle';
 		if (displayState === 'done' && latestRun?.updatedAt) {
@@ -2116,7 +2247,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			}
 		}
 		return {
-			itemKey: docInfo?.attachmentKey || itemKey,
+			itemKey: attKey,
 			targetLabel: `${resolved.target.env} · ${resolved.target.repoName || '默认'}`,
 			tier: resolved.tier,
 			revisionCount: docInfo?.revisionCount || 0,
@@ -2129,6 +2260,11 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			state: displayState,
 			activePreset: latestRun?.preset || '',
 			runId: latestRun?.runId || '',
+			runEnv: latestRun?.env || '',
+			runTitle: latestRun?.title || '',
+			lastMessage: latestRun?.lastMessage || '',
+			lastMessageSnippet: compactStatusSnippet(latestRun?.lastMessage || '', 26),
+			runError: latestRun?.error || '',
 			elapsedMin: latestRun?.startedAt ? Math.max(0, Math.floor((Date.now() - Date.parse(latestRun.startedAt)) / 60000)) : 0,
 		};
 	}
@@ -2870,24 +3006,29 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 				if (document.body) {
 					document.body.classList.toggle('zmo-paused-anim', !!document.hidden);
 				}
-				if (!document.hidden && getActiveRuns().length) {
-					void syncActiveRuns();
+				if (!document.hidden) {
+					onFocusChanged();
 				}
 				else {
-					scheduleNextPollIfNeeded();
+					clearPollTimer();
 				}
 			});
 		}
 		if (typeof window !== 'undefined') {
+			window.addEventListener('zotero-tabs-updated', () => {
+				onFocusChanged();
+			});
 			window.addEventListener('focus', () => {
 				if (document.body) document.body.classList.remove('zmo-paused-anim');
-				if (getActiveRuns().length) void syncActiveRuns();
+				if (getFocusScopedActiveRuns().length) {
+					void syncActiveRuns({ focusOnly: true }).finally(() => scheduleNextPollIfNeeded());
+				}
 			});
 			window.addEventListener('blur', () => {
 				scheduleNextPollIfNeeded();
 			});
 		}
-		void ensureLoaded();
+		void ensureLoaded().then(() => onFocusChanged());
 	}
 
 	if (typeof window !== 'undefined') {
@@ -2923,6 +3064,8 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 		sendToRun,
 		readRun,
 		syncActiveRuns,
+		onFocusChanged,
+		getCurrentFocusScope,
 		openInOrca,
 		notifyExternalWrite,
 		getWaitingQueue,

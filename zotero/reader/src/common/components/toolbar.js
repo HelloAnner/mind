@@ -233,31 +233,69 @@ function Toolbar(props) {
 							>新版已入库 · 切换</button>
 						) : null}
 						{orcaState && ['dispatching', 'working', 'waiting_input'].includes(orcaState.state) ? (
-							<button
-								type="button"
-								className={cx('orca-btn', {
-									'is-working': orcaState.state === 'working' || orcaState.state === 'dispatching',
-									'is-error': orcaState.state === 'waiting_input',
-								})}
-								title={`Orca 运行中 (${orcaState.targetLabel || ''}) — 点击查看进度或追加指令`}
-								tabIndex={-1}
-								onClick={(e) => handleOrcaClick('inspect', e)}
-							>
-								<span className="orca-dot"/>
-								<span>
-									{orcaState.state === 'waiting_input'
-										? 'Agent 待回复'
-										: `${orcaState.activePreset === 'pdf-to-code' ? '编码中' : '修订中'}${orcaState.elapsedMin > 0 ? ` · ${orcaState.elapsedMin}m` : ''}`}
-								</span>
-							</button>
+							<Fragment>
+								<button
+									type="button"
+									className={cx('orca-btn orca-status-pill', {
+										'is-working': orcaState.state === 'working' || orcaState.state === 'dispatching',
+										'is-error': orcaState.state === 'waiting_input',
+									})}
+									title={`Orca ${orcaState.runEnv || ''} · ${orcaState.runTitle || orcaState.targetLabel || ''}${orcaState.lastMessage ? `\n最新进展：${orcaState.lastMessage.slice(0, 220)}` : '\n正在后台定时异步追踪当前文档状态（点击查看详情或追加指令）'}`}
+									tabIndex={-1}
+									onClick={(e) => handleOrcaClick('inspect', e)}
+								>
+									<span className="orca-dot"/>
+									<span className="orca-status-label">
+										{orcaState.state === 'waiting_input'
+											? 'Orca 待回复'
+											: orcaState.state === 'dispatching'
+												? 'Orca 派发中'
+												: `Orca ${orcaState.activePreset === 'pdf-to-code' ? '编码中' : '修订中'}${orcaState.elapsedMin > 0 ? ` · ${orcaState.elapsedMin}m` : ''}`}
+									</span>
+									{orcaState.lastMessageSnippet && (
+										<span className="orca-status-snippet">· {orcaState.lastMessageSnippet}</span>
+									)}
+								</button>
+								<button
+									type="button"
+									className="orca-btn"
+									title={`更多动作与模型配置 · ${orcaState?.targetLabel || ''}`}
+									tabIndex={-1}
+									onClick={(e) => handleOrcaClick('more', e)}
+								>
+									<IconOrcaMore20/>
+								</button>
+							</Fragment>
 						) : (
 							<Fragment>
+								{orcaState && ['done', 'error', 'stale'].includes(orcaState.state) && orcaState.runId && (
+									<button
+										type="button"
+										className={cx('orca-btn orca-status-pill', {
+											'is-done': orcaState.state === 'done',
+											'is-error': orcaState.state === 'error' || orcaState.state === 'stale',
+										})}
+										title={orcaState.state === 'done'
+											? `Orca 已完成 (${orcaState.runTitle || orcaState.targetLabel || ''})${orcaState.lastMessage ? `\n${orcaState.lastMessage.slice(0, 220)}` : ''}\n点击查看完整结果`
+											: `Orca ${orcaState.state === 'stale' ? '会话已关闭' : '运行异常'}${orcaState.runError ? `：${orcaState.runError}` : ''}\n点击查看或重试`}
+										tabIndex={-1}
+										onClick={(e) => handleOrcaClick('inspect', e)}
+									>
+										<span>
+											{orcaState.state === 'done'
+												? 'Orca 已完成'
+												: orcaState.state === 'stale'
+													? 'Orca 已关闭'
+													: 'Orca 异常'}
+										</span>
+									</button>
+								)}
 								<button
 									type="button"
 									className={cx('orca-btn', {
 										'is-complete': orcaState?.linkedPlanHumanGate === 'review' || (orcaState?.canCompletePlan && !orcaState?.linkedPlanHumanGate),
 									})}
-									title={`已确认通过${orcaState?.linkedPlanTitle ? `「${orcaState.linkedPlanTitle}」` : ''}：Plan 标完成、携本文档批注自动触发下一轮，并切到下一篇`}
+									title={`已确认通过${orcaState?.linkedPlanTitle ? `「${orcaState.linkedPlanTitle}」` : ''}：Plan 标完成、携本文档批注自动触发下一轮（留在当前文档）`}
 									tabIndex={-1}
 									onClick={(e) => handleOrcaClick('decision-confirmed', e)}
 								>
@@ -269,7 +307,7 @@ function Toolbar(props) {
 									className={cx('orca-btn', {
 										'is-read-focus': orcaState?.linkedPlanHumanGate === 'reading',
 									})}
-									title={`已阅读完毕${orcaState?.linkedPlanTitle ? `「${orcaState.linkedPlanTitle}」` : ''}：Plan 标完成、若解锁下游则携批注触发下一轮，并切到下一篇`}
+									title={`已阅读完毕${orcaState?.linkedPlanTitle ? `「${orcaState.linkedPlanTitle}」` : ''}：Plan 标完成、若解锁下游则携批注触发下一轮（留在当前文档）`}
 									tabIndex={-1}
 									onClick={(e) => handleOrcaClick('decision-read', e)}
 								>
@@ -279,10 +317,8 @@ function Toolbar(props) {
 									type="button"
 									className={cx('orca-btn', {
 										'is-annotate-focus': orcaState?.linkedPlanHumanGate === 'annotate' || (orcaState?.revisionCount || 0) > 0,
-										'is-done': orcaState?.state === 'done',
-										'is-error': orcaState?.state === 'error',
 									})}
-									title={`已批注（打回更新）→ ${orcaState?.targetLabel || '1002'}：保持 Plan 进行中、派发 Orca 按批注修订并自动切下一篇（Option+点击调模型/配置）`}
+									title={`已批注（打回更新）→ ${orcaState?.targetLabel || '1002'}：保持 Plan 进行中、派发 Orca 按批注修订并原地追踪状态（Option+点击调模型/配置）`}
 									tabIndex={-1}
 									onClick={(e) => handleOrcaClick('decision-annotated', e)}
 								>

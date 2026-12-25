@@ -252,10 +252,29 @@
 		.orca-dot {
 			width: 6px;
 			height: 6px;
+			flex-shrink: 0;
 			border-radius: 99px;
 			background: #D97757;
 			animation: orca-toolbar-breathe 2.2s ease-in-out infinite;
 			will-change: transform, opacity;
+		}
+
+		&.orca-status-pill {
+			max-width: 280px;
+			overflow: hidden;
+
+			.orca-status-label {
+				flex-shrink: 0;
+			}
+
+			.orca-status-snippet {
+				font-weight: 500;
+				font-size: 11px;
+				opacity: 0.78;
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
 		}
 	}
 

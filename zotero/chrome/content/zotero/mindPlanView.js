@@ -3129,6 +3129,8 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				}
 			});
 		}
+		// Activate focus-scoped Orca polling ONLY for running Plan nodes while Plan view is open
+		try { window.ZoteroMindOrca?.onFocusChanged?.({ view: 'plan' }); } catch (_) {}
 	}
 
 	function close() {
@@ -3147,6 +3149,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		}
 		if (_rootEl) _rootEl.hidden = true;
 		void ZoteroMindPlan.persistNow(false);
+		try { window.ZoteroMindOrca?.onFocusChanged?.(); } catch (_) {}
 	}
 
 	function toggle() {
