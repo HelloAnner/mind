@@ -1534,6 +1534,9 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			title: sessionTitle,
 			promptPreview: prompt.slice(0, 320),
 			orcaSessionId: '',
+			terminalHandle: '',
+			paneKey: '',
+			outcomeKind: '',
 			operationId: '',
 			state: 'dispatching',
 			lastMessage: '',
@@ -1581,18 +1584,27 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				}
 			}
 
-			let res;
-			if (useWorktreeCreate) {
-				let args = ['worktree', 'create', '--repo', `id:${target.repoId}`, '--name', run.worktreeSlug, '--agent', target.agent, '--surface', target.surface, '--no-parent', '--prompt', prompt, '--json'];
-				if (target.model) {
-					args.push('--model', target.model);
-					if (target.effort) args.push('--effort', target.effort);
+			// Headless remote servers (e.g. 1002/1003 `orca serve`) refuse `--surface chat` for Antigravity
+			// because no Electron GUI runs on the remote host itself. Only pass `--surface chat` explicitly on `local`
+			// (or for `dsh`), and always fall back cleanly without `--surface` if `agent_launch_surface_unavailable` occurs.
+			const buildLaunchArgs = (includeSurface) => {
+				let surfaceVal = target.surface || 'chat';
+				let shouldPassSurface = includeSurface && (
+					surfaceVal === 'terminal'
+					|| target.env === 'local'
+					|| target.agent === 'dsh'
+				);
+				if (useWorktreeCreate) {
+					let args = ['worktree', 'create', '--repo', `id:${target.repoId}`, '--name', run.worktreeSlug, '--agent', target.agent, '--no-parent', '--prompt', prompt, '--json'];
+					if (shouldPassSurface) args.push('--surface', surfaceVal);
+					if (target.model) {
+						args.push('--model', target.model);
+						if (target.effort) args.push('--effort', target.effort);
+					}
+					if (focus) args.push('--activate');
+					if (retryOperationId) args.push('--retry-launch', retryOperationId);
+					return { args, timeoutMs: 45000 };
 				}
-				if (focus) args.push('--activate');
-				if (retryOperationId) args.push('--retry-launch', retryOperationId);
-				res = await runOrca(args, { env: target.env, timeoutMs: 45000 });
-			}
-			else {
 				let wtSelector = '';
 				if (matchedWt?.id) {
 					wtSelector = `id:${matchedWt.id}`;
@@ -1603,7 +1615,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				else if (target.worktreePath) {
 					wtSelector = `path:${target.worktreePath}`;
 				}
-				let args = ['agent', 'launch', '--agent', target.agent, '--surface', target.surface, '--prompt', prompt, '--json'];
+				let args = ['agent', 'launch', '--agent', target.agent, '--prompt', prompt, '--json'];
+				if (shouldPassSurface) args.push('--surface', surfaceVal);
 				if (wtSelector) args.push('--worktree', wtSelector);
 				if (target.model) {
 					args.push('--model', target.model);
@@ -1611,29 +1624,72 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				}
 				if (focus) args.push('--focus');
 				if (retryOperationId) args.push('--retry-launch', retryOperationId);
-				res = await runOrca(args, { env: target.env, timeoutMs: 35000 });
+				return { args, timeoutMs: 35000 };
+			};
+
+			let res;
+			try {
+				let primary = buildLaunchArgs(true);
+				res = await runOrca(primary.args, { env: target.env, timeoutMs: primary.timeoutMs });
+			}
+			catch (firstErr) {
+				let msg = String(firstErr?.message || '');
+				if (/can't open as a chat|agent_launch_surface_unavailable/i.test(msg)) {
+					Zotero.debug(`[MindOrca] surface=chat unavailable on ${target.env}, retrying with host default surface`);
+					let fallback = buildLaunchArgs(false);
+					res = await runOrca(fallback.args, { env: target.env, timeoutMs: fallback.timeoutMs });
+				}
+				else {
+					throw firstErr;
+				}
 			}
 
+			let outcome = res?.result?.outcome || res?.result?.launch?.outcome || {};
+			let outcomeKind = String(outcome.kind || '').toLowerCase();
+			let rawHandle = String(outcome.handle || '').trim();
 			let sessionId = extractSessionIdFromLaunch(res);
 			let cleanSessionId = String(sessionId || '').replace(/^orca_session_id:/, '');
-			run.orcaSessionId = cleanSessionId;
+			let isTerminal = outcomeKind === 'terminal' || rawHandle.startsWith('term_') || cleanSessionId.startsWith('term_');
+
+			if (isTerminal) {
+				run.outcomeKind = 'terminal';
+				run.terminalHandle = rawHandle || cleanSessionId;
+				run.orcaSessionId = '';
+				run.paneKey = String(outcome.paneKey || '');
+			}
+			else {
+				run.outcomeKind = 'chat';
+				run.orcaSessionId = cleanSessionId;
+				run.terminalHandle = '';
+				run.paneKey = String(outcome.paneKey || '');
+			}
+
 			run.worktreeId = res?.result?.worktreeId || matchedWt?.id || (target.repoId && target.worktreePath ? `${target.repoId}::${target.worktreePath}` : '');
 			run.state = 'working';
 			run.error = '';
 			run.updatedAt = new Date().toISOString();
 
 			// Immediately rename Orca tab to the clean human-readable title (matching Plan card title!)
-			if (cleanSessionId && run.title) {
-				void runOrca(['chat', 'rename', '--session', cleanSessionId, '--name', run.title, '--json'], {
-					env: target.env,
-					timeoutMs: 10000,
-				}).catch((e) => Zotero.debug(`[MindOrca] chat rename skipped: ${e?.message || e}`));
+			if (run.title) {
+				if (isTerminal && run.terminalHandle) {
+					void runOrca(['terminal', 'rename', '--terminal', run.terminalHandle, '--title', run.title, '--json'], {
+						env: target.env,
+						timeoutMs: 10000,
+					}).catch((e) => Zotero.debug(`[MindOrca] terminal rename skipped: ${e?.message || e}`));
+				}
+				else if (run.orcaSessionId) {
+					void runOrca(['chat', 'rename', '--session', run.orcaSessionId, '--name', run.title, '--json'], {
+						env: target.env,
+						timeoutMs: 10000,
+					}).catch((e) => Zotero.debug(`[MindOrca] chat rename skipped: ${e?.message || e}`));
+				}
 			}
 
 			await persistRuns();
 			await syncRunToPlanNode(run);
 			emitStateChange({ reason: 'working', run });
 			scheduleNextPollIfNeeded();
+			showToast(`已启动 Orca Tab → ${run.env}（${run.title}）`, 'ok', 3600);
 		}
 		catch (e) {
 			run.state = 'error';
@@ -1644,19 +1700,28 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			await syncRunToPlanNode(run);
 			emitStateChange({ reason: 'error', run });
 			scheduleNextPollIfNeeded();
+			showToast(`Orca 启动失败（${run.env}）：${run.error.slice(0, 120)}`, 'err', 5500);
 		}
 	}
 
 	async function sendToRun(runId, text, { now = false } = {}) {
 		await ensureLoaded();
-		let run = _runs.find(r => r.runId === runId || r.orcaSessionId === runId);
+		let run = _runs.find(r => r.runId === runId || r.orcaSessionId === runId || r.terminalHandle === runId);
 		if (!run) throw new Error(`Run not found: ${runId}`);
-		if (!run.orcaSessionId) throw new Error('This run has no Orca session ID yet.');
 		let msg = String(text || '').trim();
 		if (!msg) throw new Error('Message text is required.');
-		let args = ['agent', 'send', `orca_session_id:${run.orcaSessionId}`, msg, '--json'];
-		if (now) args.push('--now');
-		let res = await runOrca(args, { env: run.env, timeoutMs: 20000 });
+		let res;
+		if (run.orcaSessionId) {
+			let args = ['agent', 'send', `orca_session_id:${run.orcaSessionId}`, msg, '--json'];
+			if (now) args.push('--now');
+			res = await runOrca(args, { env: run.env, timeoutMs: 20000 });
+		}
+		else if (run.terminalHandle) {
+			res = await runOrca(['terminal', 'send', '--terminal', run.terminalHandle, '--text', msg, '--enter', '--json'], { env: run.env, timeoutMs: 20000 });
+		}
+		else {
+			throw new Error('This run has no active Orca session or terminal handle yet.');
+		}
 		run.state = 'working';
 		run.error = '';
 		run.updatedAt = new Date().toISOString();
@@ -1669,14 +1734,23 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 
 	async function readRun(runId, { limit = 10 } = {}) {
 		await ensureLoaded();
-		let run = _runs.find(r => r.runId === runId || r.orcaSessionId === runId);
+		let run = _runs.find(r => r.runId === runId || r.orcaSessionId === runId || r.terminalHandle === runId);
 		if (!run) throw new Error(`Run not found: ${runId}`);
-		if (!run.orcaSessionId) return { ok: true, run, messages: [] };
-		let res = await runOrca(['agent', 'read', `orca_session_id:${run.orcaSessionId}`, '--limit', String(limit || 10), '--json'], {
-			env: run.env,
-			timeoutMs: 15000,
-		});
-		return { ok: true, run, data: res?.result || res };
+		if (run.orcaSessionId) {
+			let res = await runOrca(['agent', 'read', `orca_session_id:${run.orcaSessionId}`, '--limit', String(limit || 10), '--json'], {
+				env: run.env,
+				timeoutMs: 15000,
+			});
+			return { ok: true, run, data: res?.result || res };
+		}
+		if (run.terminalHandle) {
+			let res = await runOrca(['terminal', 'read', '--terminal', run.terminalHandle, '--json'], {
+				env: run.env,
+				timeoutMs: 15000,
+			});
+			return { ok: true, run, data: res?.result || res };
+		}
+		return { ok: true, run, messages: [] };
 	}
 
 	async function openInOrca(runId = null) {
@@ -1686,8 +1760,11 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		}
 		catch (_) {}
 		if (runId) {
-			let run = _runs.find(r => r.runId === runId || r.orcaSessionId === runId);
-			if (run?.worktreeId) {
+			let run = _runs.find(r => r.runId === runId || r.orcaSessionId === runId || r.terminalHandle === runId);
+			if (run?.terminalHandle) {
+				void runOrca(['terminal', 'switch', '--terminal', run.terminalHandle, '--json'], { env: run.env, timeoutMs: 8000 }).catch(() => {});
+			}
+			else if (run?.worktreeId) {
 				void runOrca(['worktree', 'activate', '--worktree', `id:${run.worktreeId}`, '--json'], { env: run.env, timeoutMs: 8000 }).catch(() => {});
 			}
 		}
@@ -1847,6 +1924,47 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		return false;
 	}
 
+	function applyRemoteTerminalSnapshot(r, termObj) {
+		if (!termObj) {
+			let age = Date.now() - Date.parse(r.updatedAt || r.startedAt || Date.now());
+			if (age > 60000 && r.state !== 'stale') {
+				r.state = 'stale';
+				r.updatedAt = new Date().toISOString();
+				return true;
+			}
+			return false;
+		}
+		if (termObj.orcaSessionId && !r.orcaSessionId) {
+			r.orcaSessionId = String(termObj.orcaSessionId).replace(/^orca_session_id:/, '');
+		}
+		let status = String(termObj.status || '').toLowerCase();
+		let agentState = String(termObj.agentState || termObj.agent?.state || '').toLowerCase();
+		let nextState = r.state;
+		if (status === 'exited' || status === 'closed') {
+			nextState = termObj.exitCode && termObj.exitCode !== 0 ? 'error' : 'done';
+		}
+		else if (agentState === 'done' || agentState === 'idle' || agentState === 'waiting_for_input') {
+			nextState = agentState === 'waiting_for_input' ? 'waiting_input' : 'done';
+		}
+		else if (status === 'running' || agentState === 'working' || agentState === 'running') {
+			nextState = 'working';
+		}
+		let tailLines = Array.isArray(termObj.tail) ? termObj.tail : (Array.isArray(termObj.preview) ? termObj.preview : []);
+		let cleanTail = tailLines
+			.map(l => String(l || '').replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').trim())
+			.filter(l => l && !/^[─━═▄▀\s]+$/.test(l))
+			.slice(-4)
+			.join(' ');
+		let nextMsg = String(termObj.lastAssistantMessage || cleanTail || r.lastMessage || '').slice(0, 600);
+		if (nextState !== r.state || nextMsg !== r.lastMessage) {
+			r.state = nextState;
+			r.lastMessage = nextMsg;
+			r.updatedAt = new Date().toISOString();
+			return true;
+		}
+		return false;
+	}
+
 	async function syncActiveRuns({ env = null, runId = null, focusOnly = false } = {}) {
 		await ensureLoaded();
 		if (_pollingInFlight && !runId) return { ok: true, skipped: true };
@@ -1855,13 +1973,32 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		try {
 			let scope = focusOnly ? getCurrentFocusScope() : null;
 			let targets = runId
-				? _runs.filter(r => r.runId === runId || r.orcaSessionId === runId)
+				? _runs.filter(r => r.runId === runId || r.orcaSessionId === runId || r.terminalHandle === runId)
 				: (focusOnly ? getFocusScopedActiveRuns(scope) : getActiveRuns());
 			if (env) targets = targets.filter(r => r.env === env);
 			let withSession = targets.filter(r => !!r.orcaSessionId);
+			let terminalOnly = targets.filter(r => !r.orcaSessionId && !!r.terminalHandle);
 
-			// Single-target fast path (Reader current doc or 1 running Plan node):
-			// Query ONLY that single session via `agent show` instead of listing every session in the env!
+			// 1. Poll terminal-surface runs individually via `terminal show` (1 lightweight call per focused terminal!)
+			for (let r of terminalOnly) {
+				try {
+					let res = await runOrca(['terminal', 'show', '--terminal', r.terminalHandle, '--json'], { env: r.env, timeoutMs: 10000 });
+					let termObj = res?.result?.terminal || res?.result || null;
+					if (applyRemoteTerminalSnapshot(r, termObj)) {
+						changed.push(r);
+					}
+				}
+				catch (e) {
+					if (/not found|unknown terminal/i.test(String(e?.message || ''))) {
+						if (applyRemoteTerminalSnapshot(r, null)) changed.push(r);
+					}
+					else {
+						Zotero.debug(`[MindOrca] terminal show ${r.terminalHandle} failed: ${e?.message || e}`);
+					}
+				}
+			}
+
+			// 2. Single-target fast path for chat runs: query ONLY that single session via `agent show`!
 			if (withSession.length === 1) {
 				let r = withSession[0];
 				try {
@@ -1877,7 +2014,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				}
 			}
 			else if (withSession.length > 1) {
-				// Multiple running nodes in Plan view: 1 coalesced `agent list` per active env (still strictly filtered to targets!)
+				// Multiple running chat nodes in Plan view: 1 coalesced `agent list` per active env
 				let byEnv = new Map();
 				for (let r of withSession) {
 					if (!byEnv.has(r.env)) byEnv.set(r.env, []);
@@ -1900,6 +2037,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				}
 			}
 
+			let totalChecked = withSession.length + terminalOnly.length;
 			if (changed.length) {
 				await persistRuns();
 				for (let r of changed) {
@@ -1907,11 +2045,11 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				}
 				emitStateChange({ reason: 'poll', changed, scope: scope?.key || 'explicit' });
 			}
-			else if (focusOnly && withSession.length > 0) {
+			else if (focusOnly && totalChecked > 0) {
 				// Keep elapsedMin fresh in the currently focused Reader / Plan view
 				emitStateChange({ reason: 'tick', scope: scope?.key || 'focus' });
 			}
-			return { ok: true, checked: withSession.length, changedCount: changed.length, runs: changed };
+			return { ok: true, checked: totalChecked, changedCount: changed.length, runs: changed };
 		}
 		finally {
 			_pollingInFlight = false;
@@ -2120,9 +2258,9 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 					note: '用户已完成批注并点击「已批注」将文档打回更新；请逐条修订批注意见、原样式保留认可高亮、覆盖入库并同步更新关联 Plan 状态。',
 				});
 				showToast(
-					`已打回修订 → ${res.run.env}（${res.run.title}），正在后台追踪状态`,
-					'ok',
-					3600
+					`正在派发至 ${res.run.env}（${res.run.title}）…`,
+					'info',
+					2400
 				);
 				return { ok: true, decision, run: res.run };
 			}
