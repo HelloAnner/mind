@@ -35,11 +35,12 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 	};
 
 	const DEFAULT_PROMPTS = {
-		'pdf-revise': `# 任务：按批注增量修订 PDF 并无缝覆盖入库 1001 Zotero
+		'pdf-revise': `# 任务：用户已批注并打回更新文档，请按批注增量修订 PDF 并无缝覆盖入库 1001 Zotero
 {{#if user.note}}## 用户最高优先级附言
 {{user.note}}
 
-{{/if}}## 文档锚点
+{{/if}}## 文档锚点与状态说明
+- 触发动作：用户点击了「已批注（打回更新）」，关联 Plan 节点已自动保持 \`in_progress\`
 - Zotero Key: \`{{doc.itemKey}}\`（附件 \`{{doc.attachmentKey}}\`）| 分类：\`{{doc.collectionPath}}\`
 - 原干净标题（含不可变首次创建日期前缀）：\`{{doc.title}}\`
 - 归档源码：\`{{doc.seriesId}}\` -> \`1001:{{doc.absSourceDir}}\`（主文件 \`{{doc.mainTex}}\`）
@@ -57,11 +58,11 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 3. 沿用原首次创建日期前缀与原干净标题/文件名（绝不加 v2/v3），经 \`--based-on {{doc.itemKey}} --source-dir\` 导入 1001。
 4. 保留类标注必须按原 \`type\`（highlight/image/underline/note）、原 \`color\` 与新版精确 PDF 坐标重建，严禁降级为普通便签。
 5. 用 \`ann list <newKey>\` 核验无误后，迁移 \`mind-plan\` 与 \`mind-graph\` 引用到 \`<newKey>\`，再执行 \`zmind item delete {{doc.itemKey}}\`。
-6. {{#if plan.autoCloseGate}}修订并核验完成后，将关联门禁节点 \`{{plan.id}}\` 标为 \`done\` 并更新产物 Key。{{else}}若关联节点含 \`humanGate\`，仅更新文档 Key 与修订备注，保持 \`waitingHuman\` 等人工复读放行。{{/if}}
+6. {{#if plan.autoCloseGate}}修订并核验完成后，将关联门禁节点 \`{{plan.id}}\` 标为 \`done\` 并更新产物 Key。{{else}}修订入库后将关联 Plan 节点 \`{{plan.id}}\` 挂上新文档 Key、追加修订备注，并确保其 \`humanGate\` 设为 \`review\`（待我确认）等待人工复读放行。{{/if}}
 7. 交付汇报三项：(1) 新旧 Key 与源码版本；(2) 每条修改意见的改法；(3) 保留类标注重建核验结果。
 `,
 		'plan-execute': `# 任务：执行 Mind Plan 卡片 [{{plan.id}}] {{plan.title}}
-{{#if user.note}}## 用户补充指令
+{{#if user.note}}## 触发上下文与用户补充指令（重要：含已确认/已阅读文档中的批注与高亮）
 {{user.note}}
 
 {{/if}}## 计划上下文
@@ -73,8 +74,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 {{/if}}{{#if plan.unblocks}}- 完工后将解锁下游：{{plan.unblocksList}}
 {{/if}}
 ## 执行约束与回写规范
-1. 当前工作目录：\`{{target.worktreePath}}\`（环境 \`{{target.env}}\`）。开工前核对节点已为 \`in_progress\`（\`--actor orca-{{plan.id}}\`）。
-2. 先通读挂载支撑文档与 1-hop 图谱上下文，严格逐条满足上方验收标准后再收口。
+1. 当前工作目录：\`{{target.worktreePath}}\`（环境 \`{{target.env}}\`）。节点已自动置为 \`in_progress\`（\`--actor orca-{{plan.id}}\`）。
+2. 先通读挂载支撑文档、用户在前置已确认/已阅读文档中留下的全部批注与重点高亮、以及 1-hop 图谱上下文，把批注意见作为硬约束一并落实。
 3. 若本卡为全局架构或关键子专题设计，必须输出 Warm-Stone 矢量 PDF 连同原生源码归档至 1001 并挂到本卡，严禁越过未关闭的 \`humanGate\` 门禁推进下游。
 4. 完工第一时间通过 \`ssh 1001 '~/bin/zmind plan update {{plan.id}} --deliverable "<真实 commit SHA / PR / URL / Zotero Key>" --append-note "<验证结论>"'\` 回写并标 \`done\`（门禁卡除外）。
 `,
@@ -186,6 +187,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			ui: {
 				clickMode: 'popover',
 				focusOrcaOnLaunch: false,
+				autoNextOnDecision: true,
 			},
 			defaults: {
 				agent: 'antigravity',
@@ -247,6 +249,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			ui: {
 				clickMode: parsed.ui?.clickMode === 'instant' ? 'instant' : 'popover',
 				focusOrcaOnLaunch: !!parsed.ui?.focusOrcaOnLaunch,
+				autoNextOnDecision: parsed.ui?.autoNextOnDecision !== false,
 			},
 			defaults: {
 				agent: String(parsed.defaults?.agent || base.defaults.agent).trim(),
@@ -639,14 +642,20 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		if (!(await IOUtils.exists(idxPath))) return null;
 		try {
 			let idx = JSON.parse(await IOUtils.readUTF8(idxPath));
-			let records = idx?.records && typeof idx.records === 'object' ? Object.values(idx.records) : [];
+			let recordsMap = idx?.records && typeof idx.records === 'object' ? idx.records : {};
+			let byKey = idx?.byKey && typeof idx.byKey === 'object' ? idx.byKey : {};
 			let keys = [itemKey, parentKey].filter(Boolean);
 			for (let k of keys) {
-				let rec = records.find(r => r.itemKey === k || r.attachmentKey === k || r.parentItemKey === k);
+				let recId = byKey[k];
+				let rec = recId ? recordsMap[recId] : null;
+				if (!rec) {
+					rec = Object.values(recordsMap).find(r => r.itemKey === k || r.attachmentKey === k || r.parentItemKey === k);
+				}
 				if (rec) {
+					let segs = rec.sourceDir ? String(rec.sourceDir).split('/').filter(Boolean) : [];
 					return {
 						...rec,
-						absSourceDir: rec.sourceDir ? PathUtils.join(Zotero.DataDirectory.dir, 'mind-sources', rec.sourceDir) : '',
+						absSourceDir: segs.length ? PathUtils.join(Zotero.DataDirectory.dir, 'mind-sources', ...segs) : '',
 					};
 				}
 			}
@@ -740,14 +749,36 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		if (!window.ZoteroMindPlan) return [];
 		let store = await ZoteroMindPlan.ensureLoaded();
 		let keys = new Set([docKey, docInfo?.itemKey, docInfo?.attachmentKey, docInfo?.parentKey].filter(Boolean));
+		let doneIds = new Set((store.nodes || []).filter(n => n.status === 'done').map(n => n.id));
+		let isBlocked = (n) => Array.isArray(n.dependsOn) && n.dependsOn.some(d => !doneIds.has(d));
 		let matches = (store.nodes || []).filter(n =>
 			Array.isArray(n.docs) && n.docs.some(d => keys.has(d.key))
 		);
-		// Prefer active non-done nodes, then most recently updated
+		// Prefer:
+		// 1. active non-done nodes
+		// 2. humanGate nodes
+		// 3. actionable (non-blocked) nodes ahead of future blocked nodes
+		// 4. dedicated single-doc nodes ahead of multi-doc summary nodes
+		// 5. earlier scheduled date
+		// 6. most recently updated
 		matches.sort((a, b) => {
 			let aDone = a.status === 'done' ? 1 : 0;
 			let bDone = b.status === 'done' ? 1 : 0;
 			if (aDone !== bDone) return aDone - bDone;
+			let aGate = a.humanGate ? 0 : 1;
+			let bGate = b.humanGate ? 0 : 1;
+			if (aGate !== bGate) return aGate - bGate;
+			let aBlk = isBlocked(a) ? 1 : 0;
+			let bBlk = isBlocked(b) ? 1 : 0;
+			if (aBlk !== bBlk) return aBlk - bBlk;
+			let aDocs = Array.isArray(a.docs) ? a.docs.length : 99;
+			let bDocs = Array.isArray(b.docs) ? b.docs.length : 99;
+			if ((aDocs <= 2 ? 0 : 1) !== (bDocs <= 2 ? 0 : 1)) {
+				return (aDocs <= 2 ? 0 : 1) - (bDocs <= 2 ? 0 : 1);
+			}
+			let aDate = a.schedule?.date || '9999-99-99';
+			let bDate = b.schedule?.date || '9999-99-99';
+			if (aDate !== bDate) return aDate.localeCompare(bDate);
 			return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
 		});
 		return matches;
@@ -1888,23 +1919,176 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		return { ok: true, counts, items };
 	}
 
+	function formatAnnotationsBriefForDownstream(docInfo, decisionLabel) {
+		if (!docInfo) return '';
+		let anns = docInfo.annotations || [];
+		if (!anns.length) {
+			return `前置文档《${docInfo.title}》（${docInfo.itemKey}）已由用户标记为「${decisionLabel}」，无额外批注。`;
+		}
+		let rev = anns.filter(a => a.isRevision);
+		let keep = anns.filter(a => !a.isRevision);
+		let lines = [
+			`前置文档《${docInfo.title}》（${docInfo.itemKey}）已由用户标记为「${decisionLabel}」。`,
+			`注意：用户虽已点击「${decisionLabel}」，但仍在文档中留下了 ${anns.length} 条批注/高亮（含 ${rev.length} 条批注意见、${keep.length} 条重点高亮），请务必在本次执行中一并消化并落实（可用 \`zmind --json ann list ${docInfo.itemKey}\` 查看完整上下文）：`,
+		];
+		for (let a of [...rev, ...keep].slice(0, 20)) {
+			let tag = a.isRevision ? '批注意见' : '认可高亮';
+			let quote = a.text ? `「${a.text.slice(0, 90)}」` : `(${a.type})`;
+			let cmt = a.comment ? ` -> ${a.comment.slice(0, 180)}` : '';
+			lines.push(`  - [p.${a.pageLabel} · ${tag}] ${quote}${cmt}`);
+		}
+		return lines.join('\n');
+	}
+
+	async function openNextWaitingDoc(excludeDocKeys = [], excludePlanId = '') {
+		try {
+			let excludeSet = new Set(
+				(Array.isArray(excludeDocKeys) ? excludeDocKeys : [excludeDocKeys]).filter(Boolean)
+			);
+			let wq = await getWaitingQueue();
+			let libID = Zotero.Libraries.userLibraryID;
+			let nextItem = (wq?.items || []).find(item => {
+				if (excludePlanId && item.planId && item.planId === excludePlanId) return false;
+				let keys = [
+					item.docKey,
+					...(Array.isArray(item.docs) ? item.docs.map(d => d?.key) : []),
+				].filter(Boolean);
+				if (!keys.length) return false;
+				if (keys.some(k => excludeSet.has(k))) return false;
+				return true;
+			});
+			if (!nextItem) return false;
+			let nextKey = nextItem.docs?.[0]?.key || nextItem.docKey;
+			let zItem = await Zotero.Items.getByLibraryAndKeyAsync(libID, nextKey);
+			if (!zItem || zItem.deleted) return false;
+			let openID = zItem.isAttachment() ? zItem.id : (await zItem.getBestAttachment?.())?.id || zItem.id;
+			if (openID) {
+				await Zotero.Reader.open(openID);
+				return true;
+			}
+		}
+		catch (e) {
+			Zotero.logError(e);
+		}
+		return false;
+	}
+
+	async function handleReaderDecision({ docKey = '', planId = '', decision = 'confirmed', anchorX = null, anchorY = null, openPopover = false } = {}) {
+		await ensureLoaded();
+		let docInfo = docKey ? await inspectDocument(docKey) : null;
+		let excludeDocKeys = [docKey, docInfo?.itemKey, docInfo?.attachmentKey, docInfo?.parentKey].filter(Boolean);
+		let linkedPlans = docKey ? await findLinkedPlanNodesForDoc(docKey, docInfo) : [];
+		let planStore = window.ZoteroMindPlan ? await ZoteroMindPlan.ensureLoaded() : null;
+		let targetPlan = (planId && planStore)
+			? (planStore.nodes.find(n => n.id === planId) || linkedPlans[0] || null)
+			: (linkedPlans[0] || null);
+
+		// Decision 1: 「已批注」 -> 打回更新文档（保持/置 in_progress + 触发 pdf-revise + 自动看下一篇）
+		if (decision === 'annotated') {
+			if (openPopover) {
+				return openTriggerPopover({
+					docKey: docInfo?.attachmentKey || docKey,
+					planId: targetPlan?.id || '',
+					preset: 'pdf-revise',
+					anchorX,
+					anchorY,
+				});
+			}
+			try {
+				if (targetPlan && targetPlan.status !== 'done') {
+					await ZoteroMindPlan.updateNode(targetPlan.id, {
+						status: 'in_progress',
+						appendNote: `[${new Date().toISOString().slice(0, 16).replace('T', ' ')}] 用户点击「已批注」，已派发 Orca 修订文档`,
+					}, { origin: 'ui', actor: 'mind-orca', immediatePersist: true });
+				}
+				let res = await trigger({
+					kind: 'doc',
+					docKey: docInfo?.attachmentKey || docKey,
+					planId: targetPlan?.id || '',
+					preset: 'pdf-revise',
+					note: '用户已完成批注并点击「已批注」将文档打回更新；请逐条修订批注意见、原样式保留认可高亮、覆盖入库并同步更新关联 Plan 状态。',
+				});
+				let movedNext = _config.ui.autoNextOnDecision ? await openNextWaitingDoc(excludeDocKeys, targetPlan?.id || '') : false;
+				showToast(
+					`已打回修订 → ${res.run.env}（${res.run.title}）${movedNext ? ' · 已切到下一篇' : ''}`,
+					'ok',
+					4200
+				);
+				return { ok: true, decision, run: res.run, movedNext };
+			}
+			catch (e) {
+				if (e?.code === 'ACTIVE_RUN_EXISTS' && e.activeRun) {
+					return openRunInspector(e.activeRun.runId, { anchorX, anchorY });
+				}
+				showToast(`派发修订失败：${e?.message || e}`, 'err', 4500);
+				return { ok: false, error: e?.message || String(e) };
+			}
+		}
+
+		// Decision 2 & 3: 「已确认」 / 「已阅读」 -> 标记 Plan 完成 + 自动触发下一轮（携带本文档批注/高亮）+ 切下一篇
+		let decisionLabel = decision === 'read' ? '已阅读' : '已确认';
+		let annotationBrief = formatAnnotationsBriefForDownstream(docInfo, decisionLabel);
+		let unlockedRuns = [];
+		let unlockedCount = 0;
+
+		if (targetPlan && window.ZoteroMindPlan) {
+			let beforeReady = new Set((ZoteroMindPlan.getExecutionPlan()?.ready || []).map(x => x.id));
+			let noteLine = `[${new Date().toISOString().slice(0, 16).replace('T', ' ')}] 用户点击「${decisionLabel}」放行`
+				+ (docInfo?.annotations?.length ? `（附 ${docInfo.annotations.length} 条批注/高亮）` : '');
+			await ZoteroMindPlan.updateNode(targetPlan.id, {
+				status: 'done',
+				appendNote: noteLine,
+			}, { origin: 'ui', actor: 'mind-orca', immediatePersist: true });
+
+			// Find newly unlocked non-humanGate downstream tasks -> auto-launch next round!
+			let afterExec = ZoteroMindPlan.getExecutionPlan();
+			let newlyUnlocked = (afterExec?.ready || []).filter(n =>
+				!beforeReady.has(n.id) && !n.humanGate && !n.execution?.isWaitingHuman
+			);
+			unlockedCount = newlyUnlocked.length;
+			let seenWt = new Set();
+			for (let nextNode of newlyUnlocked) {
+				if (nextNode.worktree) {
+					let wk = nextNode.worktree.toLowerCase();
+					if (seenWt.has(wk)) continue;
+					seenWt.add(wk);
+				}
+				try {
+					let res = await trigger({
+						kind: 'plan',
+						planId: nextNode.id,
+						docKey: docInfo?.attachmentKey || docKey,
+						preset: 'plan-execute',
+						note: annotationBrief,
+					});
+					unlockedRuns.push(res.run);
+				}
+				catch (err) {
+					Zotero.debug(`[MindOrca] auto-launch next round ${nextNode.id} skipped: ${err?.message || err}`);
+				}
+			}
+			emitStateChange({ reason: 'decision', decision, planId: targetPlan.id, unlockedCount, unlockedRuns });
+		}
+		else if (docInfo?.revisionCount > 0 && decision === 'confirmed') {
+			// Standalone PDF without Plan node, yet user left annotations and clicked Confirmed -> offer code/revise or notify
+			emitStateChange({ reason: 'decision', decision, docKey: docInfo.attachmentKey });
+		}
+
+		let movedNext = _config.ui.autoNextOnDecision ? await openNextWaitingDoc(excludeDocKeys, targetPlan?.id || '') : false;
+		let toastParts = [`已标记「${decisionLabel}」`];
+		if (unlockedRuns.length > 0) {
+			toastParts.push(`已自动触发下一轮 ${unlockedRuns.length} 项 Orca 任务`);
+		}
+		else if (unlockedCount > 0) {
+			toastParts.push(`已解锁 ${unlockedCount} 项下游`);
+		}
+		if (movedNext) toastParts.push('已切到下一篇');
+		showToast(toastParts.join(' · '), 'ok', 4200);
+		return { ok: true, decision, unlockedCount, unlockedRuns, movedNext };
+	}
+
 	async function completeLinkedPlan(planId) {
-		if (!planId || !window.ZoteroMindPlan) return { ok: false };
-		let store = await ZoteroMindPlan.ensureLoaded();
-		let node = store.nodes.find(n => n.id === planId);
-		if (!node) return { ok: false };
-		let beforeReady = new Set((ZoteroMindPlan.getExecutionPlan()?.ready || []).map(x => x.id));
-		await ZoteroMindPlan.updateNode(node.id, { status: 'done' }, { origin: 'ui', actor: 'mind-orca', immediatePersist: true });
-		let afterReady = (ZoteroMindPlan.getExecutionPlan()?.ready || []).filter(x => !beforeReady.has(x.id));
-		emitStateChange({ reason: 'plan-completed', planId: node.id, unlockedCount: afterReady.length });
-		showToast(
-			afterReady.length > 0
-				? `已完成「${node.title.slice(0, 26)}」，已解锁 ${afterReady.length} 项下游任务`
-				: `已完成「${node.title.slice(0, 30)}」`,
-			'ok',
-			3600
-		);
-		return { ok: true, planId: node.id, title: node.title, unlockedCount: afterReady.length };
+		return handleReaderDecision({ planId, decision: 'confirmed' });
 	}
 
 	// ---- Reader Toolbar State Helper ----
@@ -2743,6 +2927,8 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 		notifyExternalWrite,
 		getWaitingQueue,
 		completeLinkedPlan,
+		handleReaderDecision,
+		openNextWaitingDoc,
 		getReaderToolbarState,
 		getLatestRunFor,
 		findActiveRunFor,

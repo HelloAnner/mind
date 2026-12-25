@@ -3,7 +3,7 @@ import { Localized, useLocalization } from "@fluent/react";
 import cx from 'classnames';
 import CustomSections from './common/custom-sections';
 import { ReaderContext } from '../reader';
-import { IconColor20, IconCopyFile20, IconCopyTitle20, IconCheck20, IconOrcaRevise20, IconOrcaCode20, IconOrcaMore20 } from './common/icons';
+import { IconColor20, IconCopyFile20, IconCopyTitle20, IconCheck20, IconOrcaRevise20, IconOrcaMore20 } from './common/icons';
 
 import IconSidebar from '../../../res/icons/20/sidebar.svg';
 import IconSidebarBottom from '../../../res/icons/20/sidebar-bottom.svg';
@@ -72,6 +72,7 @@ function Toolbar(props) {
 			clientX: rect ? rect.left + rect.width / 2 : 0,
 			clientY: rect ? rect.bottom + 8 : 44,
 			shiftKey: !!e?.shiftKey,
+			altKey: !!e?.altKey,
 			runId: orcaState?.runId || '',
 			planId: orcaState?.linkedPlanId || '',
 			newKey: hotSwapInfo?.newKey || '',
@@ -231,18 +232,6 @@ function Toolbar(props) {
 								onClick={(e) => handleOrcaClick('hotswap', e)}
 							>新版已入库 · 切换</button>
 						) : null}
-						{orcaState?.canCompletePlan && orcaState?.linkedPlanId ? (
-							<button
-								type="button"
-								className="orca-btn is-complete"
-								title={`标记关联 Plan「${orcaState.linkedPlanTitle}」已完成，并同步从等待处理移除`}
-								tabIndex={-1}
-								onClick={(e) => handleOrcaClick('complete-plan', e)}
-							>
-								<IconCheck20/>
-								<span>{orcaState.linkedPlanHumanGate ? '放行' : '完成'}</span>
-							</button>
-						) : null}
 						{orcaState && ['dispatching', 'working', 'waiting_input'].includes(orcaState.state) ? (
 							<button
 								type="button"
@@ -266,35 +255,47 @@ function Toolbar(props) {
 								<button
 									type="button"
 									className={cx('orca-btn', {
+										'is-complete': orcaState?.linkedPlanHumanGate === 'review' || (orcaState?.canCompletePlan && !orcaState?.linkedPlanHumanGate),
+									})}
+									title={`已确认通过${orcaState?.linkedPlanTitle ? `「${orcaState.linkedPlanTitle}」` : ''}：Plan 标完成、携本文档批注自动触发下一轮，并切到下一篇`}
+									tabIndex={-1}
+									onClick={(e) => handleOrcaClick('decision-confirmed', e)}
+								>
+									<IconCheck20/>
+									<span>已确认</span>
+								</button>
+								<button
+									type="button"
+									className={cx('orca-btn', {
+										'is-read-focus': orcaState?.linkedPlanHumanGate === 'reading',
+									})}
+									title={`已阅读完毕${orcaState?.linkedPlanTitle ? `「${orcaState.linkedPlanTitle}」` : ''}：Plan 标完成、若解锁下游则携批注触发下一轮，并切到下一篇`}
+									tabIndex={-1}
+									onClick={(e) => handleOrcaClick('decision-read', e)}
+								>
+									<span>已阅读</span>
+								</button>
+								<button
+									type="button"
+									className={cx('orca-btn', {
+										'is-annotate-focus': orcaState?.linkedPlanHumanGate === 'annotate' || (orcaState?.revisionCount || 0) > 0,
 										'is-done': orcaState?.state === 'done',
 										'is-error': orcaState?.state === 'error',
 									})}
-									title={`按批注修订 PDF → ${orcaState?.targetLabel || 'Orca'}（Shift+点击静默直发）`}
+									title={`已批注（打回更新）→ ${orcaState?.targetLabel || '1002'}：保持 Plan 进行中、派发 Orca 按批注修订并自动切下一篇（Option+点击调模型/配置）`}
 									tabIndex={-1}
-									onClick={(e) => handleOrcaClick('pdf-revise', e)}
+									onClick={(e) => handleOrcaClick('decision-annotated', e)}
 								>
 									<IconOrcaRevise20/>
-									<span>修订</span>
+									<span>已批注</span>
 									{(orcaState?.revisionCount || 0) > 0 && (
 										<span className="orca-badge">{orcaState.revisionCount}</span>
 									)}
 								</button>
 								<button
 									type="button"
-									className="orca-btn is-code"
-									title={orcaState?.linkedPlanTitle
-										? `转代码并同步推进 Plan「${orcaState.linkedPlanTitle}」→ ${orcaState.targetLabel || 'Orca'}`
-										: `转代码 / 推 Plan → ${orcaState?.targetLabel || 'Orca'}`}
-									tabIndex={-1}
-									onClick={(e) => handleOrcaClick('pdf-to-code', e)}
-								>
-									<IconOrcaCode20/>
-									<span>转代码</span>
-								</button>
-								<button
-									type="button"
 									className="orca-btn"
-									title={`更多 Orca 动作（讨论 / 导飞书 / 模型与思考强度）· ${orcaState?.targetLabel || ''}`}
+									title={`更多动作（转代码 / 讨论 / 导飞书）与模型配置 · ${orcaState?.targetLabel || ''}`}
 									tabIndex={-1}
 									onClick={(e) => handleOrcaClick('more', e)}
 								>

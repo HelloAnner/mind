@@ -214,12 +214,24 @@
 
 		&.is-complete {
 			color: #3B6147;
-			background: rgba(94, 138, 106, 0.12);
-			border-color: rgba(94, 138, 106, 0.35);
+			background: rgba(94, 138, 106, 0.14);
+			border-color: rgba(94, 138, 106, 0.38);
 
 			&:hover {
-				background: rgba(94, 138, 106, 0.22);
+				background: rgba(94, 138, 106, 0.24);
 			}
+		}
+
+		&.is-read-focus {
+			color: #2463AE;
+			background: rgba(57, 135, 229, 0.12);
+			border-color: rgba(57, 135, 229, 0.36);
+		}
+
+		&.is-annotate-focus {
+			color: #B85233;
+			background: rgba(217, 119, 87, 0.13);
+			border-color: rgba(217, 119, 87, 0.38);
 		}
 
 		.orca-badge {

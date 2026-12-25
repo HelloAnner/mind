@@ -709,18 +709,16 @@ class ReaderInstance {
 				try {
 					let payload = data ? JSON.parse(data) : {};
 					if (topic === 'zotero-mind-orca-state') {
-						let ev = new this._iframeWindow.CustomEvent('zotero-mind-orca-toolbar-update', {
-							detail: this._iframeWindow.JSON.parse(JSON.stringify(payload)),
-						});
+						let detail = Components.utils.cloneInto(payload, this._iframeWindow);
+						let ev = new this._iframeWindow.CustomEvent('zotero-mind-orca-toolbar-update', { detail });
 						this._iframeWindow.dispatchEvent(ev);
 					}
 					else if (topic === 'zotero-mind-item-replaced' && payload.oldKey && payload.newKey) {
 						let myKey = this._item?.key;
 						let myParentKey = this._item?.parentItem?.key;
 						if (payload.oldKey === myKey || payload.oldKey === myParentKey) {
-							let ev = new this._iframeWindow.CustomEvent('zotero-mind-item-replaced-banner', {
-								detail: this._iframeWindow.JSON.parse(JSON.stringify(payload)),
-							});
+							let detail = Components.utils.cloneInto(payload, this._iframeWindow);
+							let ev = new this._iframeWindow.CustomEvent('zotero-mind-item-replaced-banner', { detail });
 							this._iframeWindow.dispatchEvent(ev);
 						}
 					}
@@ -737,7 +735,8 @@ class ReaderInstance {
 		this._mindPlanUpdatedHandler = () => {
 			if (!this._iframeWindow || Components.utils.isDeadWrapper(this._iframeWindow)) return;
 			try {
-				let ev = new this._iframeWindow.CustomEvent('zotero-mind-orca-toolbar-update', { detail: { reason: 'plan-updated' } });
+				let detail = Components.utils.cloneInto({ reason: 'plan-updated' }, this._iframeWindow);
+				let ev = new this._iframeWindow.CustomEvent('zotero-mind-orca-toolbar-update', { detail });
 				this._iframeWindow.dispatchEvent(ev);
 			}
 			catch (_) {}
@@ -883,6 +882,12 @@ class ReaderInstance {
 					// promise, therefore using callback to inform when saving finishes
 					callback();
 					await Zotero.Notifier.commit(notifierQueue);
+					try {
+						if (this._iframeWindow && !Components.utils.isDeadWrapper(this._iframeWindow)) {
+							this._iframeWindow.dispatchEvent(new this._iframeWindow.CustomEvent('zotero-mind-orca-toolbar-update'));
+						}
+					}
+					catch (_) {}
 				}
 			},
 			onDeleteAnnotations: async (ids) => {
@@ -906,6 +911,12 @@ class ReaderInstance {
 				}
 				finally {
 					await Zotero.Notifier.commit(notifierQueue);
+					try {
+						if (this._iframeWindow && !Components.utils.isDeadWrapper(this._iframeWindow)) {
+							this._iframeWindow.dispatchEvent(new this._iframeWindow.CustomEvent('zotero-mind-orca-toolbar-update'));
+						}
+					}
+					catch (_) {}
 				}
 			},
 			onChangeViewState: async (state, primary) => {
@@ -1250,7 +1261,7 @@ class ReaderInstance {
 					}
 					if (!Components.utils.isDeadWrapper(targetWindow)) {
 						try {
-							resolve(res ? targetWindow.JSON.parse(JSON.stringify(res)) : null);
+							resolve(res ? Components.utils.cloneInto(res, targetWindow) : null);
 						}
 						catch (_) {
 							resolve(null);
@@ -1279,6 +1290,18 @@ class ReaderInstance {
 										ok = true;
 									}
 								}
+							}
+							else if (action === 'decision-annotated' || action === 'decision-confirmed' || action === 'decision-read') {
+								let decision = action.replace('decision-', '');
+								let res = await mo.handleReaderDecision({
+									docKey: this._item.key,
+									planId: payload?.planId || '',
+									decision,
+									anchorX,
+									anchorY,
+									openPopover: !!payload?.altKey,
+								});
+								ok = !!res?.ok;
 							}
 							else if (action === 'complete-plan' && payload?.planId) {
 								let res = await mo.completeLinkedPlan(payload.planId);
