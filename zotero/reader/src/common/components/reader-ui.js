@@ -155,6 +155,8 @@ const ReaderUI = React.forwardRef((props, ref) => {
 						onToggleFind={props.onToggleFind}
 						onCopyTitle={props.onCopyTitle}
 						onCopyFile={props.onCopyFile}
+						getOrcaState={props.getOrcaState}
+						onOrcaAction={props.onOrcaAction}
 						onToggleContextPane={props.onToggleContextPane}
 					/>
 					<div>

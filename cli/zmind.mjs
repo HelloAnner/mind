@@ -117,6 +117,28 @@ Commands:
                          (--source-dir <dir> | --tex <file.tex>) [--based-on <oldKey>] [--note "..."]
   source remove <key>    Remove source index entry [--delete-files]
 
+  orca envs              Check Orca CLI health & paired environments (local / 1002 / 1003)
+  orca projects          List repos, worktrees & agents [--env 1002] [--refresh]
+  orca models            List cached or live models & reasoning efforts [--env 1002] [--agent id] [--refresh]
+  orca bind <scope> <ref>
+                         Bind collection|plan|doc|preset|defaults [--env 1002] [--repo name|id]
+                         [--worktree-path p] [--agent id] [--model id] [--effort lvl] [--surface chat|terminal]
+  orca unbind <scope> <ref>
+                         Remove Orca binding from collection|plan|doc
+  orca resolve <ref>     Show resolved target, tier (L1-L4) & effective agent/model/effort [--preset p]
+  orca trigger <ref>     Launch Orca session [--preset pdf-revise|pdf-to-code|plan-execute|pdf-discuss|pdf-export-feishu]
+                         [--env e] [--repo r] [--agent a] [--model m] [--effort lvl] [--title "..."]
+                         [--note "..."] [--plan id] [--focus] [--force] [--auto-close-gate]
+  orca status [runId]    List active or inspect specific Orca run [--all] [--limit 20]
+  orca send <runId> <msg>
+                         Send follow-up message to an Orca session [--now]
+  orca read <runId>      Read latest messages from an Orca session [--limit 10]
+  orca sync              Force immediate status poll [--env 1002] [--runId id]
+  orca prompt list|get|set [preset]
+                         Inspect or update ~/Zotero/mind-orca/prompts/*.md [--file path | --content "..."]
+  orca waiting           List unified "等待处理" queue (human gates + Agent waiting/error)
+  orca config            Print ~/Zotero/mind-orca/config.json
+
   ann list [key]         List annotations/highlights (default: active reader)
                          [--color yellow|red|green|blue|purple|magenta|orange|gray|#hex]
                          [--page <N>] [--tag <t>] [--type highlight|note|underline|image]
@@ -1127,6 +1149,7 @@ async function main() {
 					title: flags.title || null,
 					tags: splitCsv(flags.tags),
 					parentKey: flags.parent || null,
+					basedOn: basedOnFlag || null,
 				},
 			});
 
@@ -2488,6 +2511,252 @@ async function main() {
 		}
 
 		throw new Error(`Unknown plan subcommand: ${action}`);
+	}
+
+	if (cmd === 'orca') {
+		const action = (sub || 'status').toLowerCase();
+		const buildTargetFromFlags = () => {
+			const t = {};
+			if (flags.env && flags.env !== true) t.env = String(flags.env);
+			if (flags['repo-id'] && flags['repo-id'] !== true) t.repoId = String(flags['repo-id']);
+			if (flags.repo && flags.repo !== true) {
+				const rv = String(flags.repo);
+				if (/^[0-9a-f-]{20,}$/i.test(rv)) t.repoId = rv;
+				else t.repoName = rv;
+			}
+			if (flags['worktree-path'] && flags['worktree-path'] !== true) t.worktreePath = String(flags['worktree-path']);
+			if (flags.agent && flags.agent !== true) t.agent = String(flags.agent);
+			if (flags.model !== undefined && flags.model !== true) t.model = String(flags.model);
+			if (flags.effort !== undefined && flags.effort !== true) t.effort = String(flags.effort);
+			if (flags.surface && flags.surface !== true) t.surface = String(flags.surface);
+			return t;
+		};
+
+		if (action === 'envs' || action === 'health') {
+			const data = await apiRequest('GET', '/mind/orca/health', { port });
+			outputResult(data, asJson, (d) => {
+				console.log(`Orca CLI: ${d.orcaBin} (${d.ok ? `OK, ${d.latencyMs}ms` : `ERR: ${d.error}`})`);
+				for (const e of (d.environments || [])) {
+					console.log(`  - [${e.name}] ${e.kind} ${e.endpoint || ''}`);
+				}
+			});
+			return;
+		}
+
+		if (action === 'config') {
+			const data = await apiRequest('GET', '/mind/orca/config', { port });
+			outputResult(data, asJson, (d) => console.log(JSON.stringify(d.config, null, 2)));
+			return;
+		}
+
+		if (action === 'projects' || action === 'repos' || action === 'discover') {
+			const env = (flags.env && flags.env !== true) ? String(flags.env) : (rest[0] || '1002');
+			const data = await apiRequest('GET', '/mind/orca/discovery', {
+				port,
+				query: { env, refresh: flags.refresh ? '1' : '' },
+			});
+			outputResult(data, asJson, (d) => {
+				console.log(`Orca Environment [${d.env}] — ${(d.repos || []).length} repos, ${(d.worktrees || []).length} worktrees, ${(d.agents || []).length} agents:`);
+				for (const r of (d.repos || [])) {
+					console.log(`  [repo] ${r.name} (${r.kind})  ${r.path}  id=${r.id}`);
+				}
+				if (d.agents?.length) {
+					console.log(`  Agents: ${d.agents.map(a => a.id).join(', ')}`);
+				}
+			});
+			return;
+		}
+
+		if (action === 'models') {
+			const env = (flags.env && flags.env !== true) ? String(flags.env) : (rest[0] || '1002');
+			const agent = (flags.agent && flags.agent !== true) ? String(flags.agent) : '';
+			const data = await apiRequest('GET', '/mind/orca/models', {
+				port,
+				query: { env, agent, refresh: flags.refresh ? '1' : '' },
+			});
+			outputResult(data, asJson, (d) => {
+				console.log(`Orca Models [${d.env}] (${d.cached ? 'cached' : 'live'}, fetched ${d.fetchedAt || 'now'}):`);
+				for (const a of (d.agents || [])) {
+					if (a.error) {
+						console.log(`  ${a.agent}: (error: ${a.error})`);
+						continue;
+					}
+					console.log(`  ${a.agent}:`);
+					for (const m of (a.models || [])) {
+						const efs = (m.efforts || []).map(x => x.value).join('/');
+						console.log(`    - ${m.id}${m.isDefault ? ' [default]' : ''} (${m.label})${efs ? `  efforts: ${efs}` : ''}`);
+					}
+				}
+			});
+			return;
+		}
+
+		if (action === 'bind') {
+			const scope = rest[0];
+			const ref = rest[1] || '';
+			if (!scope) throw new Error('Usage: zmind orca bind <collection|plan|doc|preset|defaults> [ref] [--env 1002] [--repo name] [--agent a] [--model m] [--effort lvl]');
+			const target = buildTargetFromFlags();
+			const data = await apiRequest('POST', '/mind/orca/bind', { port, body: { scope, ref, target } });
+			outputResult(data, asJson, (d) => {
+				console.log(`Bound [${d.scope}] ${d.ref || 'defaults'} -> ${JSON.stringify(d.target || d.defaults)}`);
+			});
+			return;
+		}
+
+		if (action === 'unbind') {
+			const scope = rest[0];
+			const ref = rest[1] || '';
+			if (!scope || !ref) throw new Error('Usage: zmind orca unbind <collection|plan|doc> <ref>');
+			const data = await apiRequest('POST', '/mind/orca/unbind', { port, body: { scope, ref } });
+			outputResult(data, asJson, (d) => console.log(`Unbound [${d.scope}] ${d.ref}`));
+			return;
+		}
+
+		if (action === 'resolve') {
+			const ref = rest[0] || '';
+			const isPlan = Boolean(flags.plan) || /^plan_/i.test(ref);
+			const query = {
+				docKey: isPlan ? '' : (flags.doc && flags.doc !== true ? String(flags.doc) : ref),
+				planId: isPlan ? (flags.plan && flags.plan !== true ? String(flags.plan) : ref) : '',
+				preset: flags.preset && flags.preset !== true ? String(flags.preset) : '',
+			};
+			const data = await apiRequest('GET', '/mind/orca/resolve', { port, query });
+			outputResult(data, asJson, (d) => {
+				console.log(`Resolved [${d.tier}] ${d.reason}`);
+				console.log(`  Target : ${d.target.env} / ${d.target.repoName || d.target.worktreePath} (repoId=${d.target.repoId || '-'})`);
+				console.log(`  Runtime: agent=${d.target.agent} surface=${d.target.surface} model=${d.target.model || 'default'} effort=${d.target.effort || 'default'}`);
+				if (d.linkedPlan) console.log(`  Plan   : [${d.linkedPlan.id}] ${d.linkedPlan.title}`);
+			});
+			return;
+		}
+
+		if (action === 'trigger' || action === 'run' || action === 'launch') {
+			const ref = rest[0] || '';
+			const isPlan = Boolean(flags.plan && flags.plan === true) || /^plan_/i.test(ref);
+			const docKey = !isPlan ? (flags.doc && flags.doc !== true ? String(flags.doc) : ref) : (flags.doc && flags.doc !== true ? String(flags.doc) : '');
+			const planId = isPlan ? ref : (flags.plan && flags.plan !== true ? String(flags.plan) : '');
+			const preset = flags.preset && flags.preset !== true ? String(flags.preset) : (planId && !docKey ? 'plan-execute' : 'pdf-revise');
+			const body = {
+				kind: planId && !docKey ? 'plan' : 'doc',
+				docKey,
+				planId,
+				preset,
+				target: buildTargetFromFlags(),
+				title: flags.title && flags.title !== true ? String(flags.title) : '',
+				note: flags.note && flags.note !== true ? String(flags.note) : '',
+				focus: Boolean(flags.focus),
+				forceNew: Boolean(flags.force),
+				autoCloseGate: Boolean(flags['auto-close-gate']),
+			};
+			const data = await apiRequest('POST', '/mind/orca/trigger', { port, body });
+			outputResult(data, asJson, (d) => {
+				const r = d.run;
+				console.log(`Triggered [${r.runId}] -> ${r.env} / ${r.repoName || r.worktreePath}`);
+				console.log(`  Title  : ${r.title}`);
+				console.log(`  Runtime: ${r.agent} · ${r.model || 'default'} (${r.effort || 'default'}) · preset=${r.preset}`);
+			});
+			return;
+		}
+
+		if (action === 'status' || action === 'runs' || action === 'list') {
+			const ref = rest[0] || (flags.ref && flags.ref !== true ? String(flags.ref) : '');
+			const activeOnly = !ref && !flags.all && action === 'status';
+			const limit = flags.limit && flags.limit !== true ? String(flags.limit) : '30';
+			const data = await apiRequest('GET', '/mind/orca/runs', {
+				port,
+				query: { activeOnly: activeOnly ? '1' : '', ref, limit },
+			});
+			outputResult(data, asJson, (d) => {
+				if (!d.runs?.length) {
+					console.log(activeOnly ? 'No active Orca runs.' : 'No Orca runs recorded.');
+					return;
+				}
+				for (const r of d.runs) {
+					console.log(`[${r.state}] ${r.runId} | ${r.env}/${r.repoName || '-'} | ${r.title} (${r.preset}${r.model ? `, ${r.model}/${r.effort || '-'}` : ''})`);
+					if (r.error) console.log(`    error: ${r.error}`);
+					else if (r.lastMessage) console.log(`    last : ${r.lastMessage.replace(/\s+/g, ' ').slice(0, 120)}`);
+				}
+			});
+			return;
+		}
+
+		if (action === 'send') {
+			const runId = rest[0];
+			const text = rest.slice(1).join(' ').trim() || (flags.text && flags.text !== true ? String(flags.text) : '');
+			if (!runId || !text) throw new Error('Usage: zmind orca send <runId> "<message>" [--now]');
+			const data = await apiRequest('POST', '/mind/orca/send', { port, body: { runId, text, now: Boolean(flags.now) } });
+			outputResult(data, asJson, (d) => console.log(`Sent message to [${d.run.runId}] (${d.run.state})`));
+			return;
+		}
+
+		if (action === 'read') {
+			const runId = rest[0];
+			if (!runId) throw new Error('Usage: zmind orca read <runId> [--limit 10]');
+			const limit = flags.limit && flags.limit !== true ? String(flags.limit) : '10';
+			const data = await apiRequest('GET', '/mind/orca/read', { port, query: { runId, limit } });
+			outputResult(data, asJson, (d) => console.log(JSON.stringify(d.data, null, 2)));
+			return;
+		}
+
+		if (action === 'sync') {
+			const body = {
+				env: flags.env && flags.env !== true ? String(flags.env) : null,
+				runId: rest[0] || (flags.runId && flags.runId !== true ? String(flags.runId) : null),
+			};
+			const data = await apiRequest('POST', '/mind/orca/sync', { port, body });
+			outputResult(data, asJson, (d) => console.log(`Synced ${d.checked} run(s), ${d.changedCount} changed.`));
+			return;
+		}
+
+		if (action === 'prompt' || action === 'prompts') {
+			const pAct = (rest[0] || 'list').toLowerCase();
+			if (pAct === 'list') {
+				const data = await apiRequest('GET', '/mind/orca/prompts', { port });
+				outputResult(data, asJson, (d) => {
+					for (const p of (d.prompts || [])) {
+						console.log(`  - ${p.id} (${p.label})${p.modified ? ' [customized]' : ''}  ${p.path}`);
+					}
+				});
+				return;
+			}
+			if (pAct === 'get') {
+				const id = rest[1] || 'pdf-revise';
+				const data = await apiRequest('GET', '/mind/orca/prompts', { port, query: { id } });
+				outputResult(data, asJson, (d) => console.log(d.content));
+				return;
+			}
+			if (pAct === 'set') {
+				const id = rest[1];
+				if (!id) throw new Error('Usage: zmind orca prompt set <presetId> (--file <path> | --content "...")');
+				let content = '';
+				if (flags.file && flags.file !== true) {
+					content = fs.readFileSync(path.resolve(String(flags.file)), 'utf8');
+				}
+				else if (flags.content && flags.content !== true) {
+					content = String(flags.content);
+				}
+				else {
+					throw new Error('Provide --file <path> or --content "..."');
+				}
+				const data = await apiRequest('POST', '/mind/orca/prompts', { port, body: { id, content } });
+				outputResult(data, asJson, (d) => console.log(`Updated prompt [${d.id}] -> ${d.path} (${d.length} chars)`));
+				return;
+			}
+			throw new Error(`Unknown prompt subcommand: ${pAct}`);
+		}
+
+		if (action === 'waiting') {
+			const data = await apiRequest('GET', '/mind/orca/waiting', { port });
+			outputResult(data, asJson, (d) => {
+				console.log(`等待处理队列：共 ${d.counts.total} 项（批注 ${d.counts.annotate} · 阅读 ${d.counts.reading} · 确认 ${d.counts.review} · Agent ${d.counts.agent}）`);
+				for (const item of (d.items || [])) {
+					console.log(`  [${item.bucketLabel}] ${item.title}${item.scheduleLabel ? ` — ${item.scheduleLabel}` : ''}`);
+				}
+			});
+			return;
+		}
+
+		throw new Error(`Unknown orca subcommand: ${action}. Run "zmind --help" for usage.`);
 	}
 
 	throw new Error(`Unknown command: ${cmd}. Run "zmind --help" for usage.`);

@@ -699,6 +699,51 @@ class ReaderInstance {
 		};
 		this._iframeWindow.addEventListener('zotero-mind-graph-open-item', this._graphOpenItemHandler);
 
+		if (this._mindOrcaObs) {
+			try { Services.obs.removeObserver(this._mindOrcaObs, 'zotero-mind-orca-state'); } catch {}
+			try { Services.obs.removeObserver(this._mindOrcaObs, 'zotero-mind-item-replaced'); } catch {}
+		}
+		this._mindOrcaObs = {
+			observe: (subject, topic, data) => {
+				if (!this._iframeWindow || Components.utils.isDeadWrapper(this._iframeWindow)) return;
+				try {
+					let payload = data ? JSON.parse(data) : {};
+					if (topic === 'zotero-mind-orca-state') {
+						let ev = new this._iframeWindow.CustomEvent('zotero-mind-orca-toolbar-update', {
+							detail: this._iframeWindow.JSON.parse(JSON.stringify(payload)),
+						});
+						this._iframeWindow.dispatchEvent(ev);
+					}
+					else if (topic === 'zotero-mind-item-replaced' && payload.oldKey && payload.newKey) {
+						let myKey = this._item?.key;
+						let myParentKey = this._item?.parentItem?.key;
+						if (payload.oldKey === myKey || payload.oldKey === myParentKey) {
+							let ev = new this._iframeWindow.CustomEvent('zotero-mind-item-replaced-banner', {
+								detail: this._iframeWindow.JSON.parse(JSON.stringify(payload)),
+							});
+							this._iframeWindow.dispatchEvent(ev);
+						}
+					}
+				}
+				catch (_) {}
+			},
+		};
+		Services.obs.addObserver(this._mindOrcaObs, 'zotero-mind-orca-state');
+		Services.obs.addObserver(this._mindOrcaObs, 'zotero-mind-item-replaced');
+
+		if (this._mindPlanUpdatedHandler && this._window) {
+			try { this._window.removeEventListener('zotero-mind-plan-updated', this._mindPlanUpdatedHandler); } catch {}
+		}
+		this._mindPlanUpdatedHandler = () => {
+			if (!this._iframeWindow || Components.utils.isDeadWrapper(this._iframeWindow)) return;
+			try {
+				let ev = new this._iframeWindow.CustomEvent('zotero-mind-orca-toolbar-update', { detail: { reason: 'plan-updated' } });
+				this._iframeWindow.dispatchEvent(ev);
+			}
+			catch (_) {}
+		};
+		this._window?.addEventListener?.('zotero-mind-plan-updated', this._mindPlanUpdatedHandler);
+
 		this._blockingObserver = new BlockingObserver({
 			shouldBlock(uri) {
 				return uri.scheme === 'http' || uri.scheme === 'https';
@@ -1190,6 +1235,98 @@ class ReaderInstance {
 					}
 				});
 			},
+			getOrcaState: () => {
+				let targetWindow = this._iframeWindow;
+				return new targetWindow.Promise(async (resolve) => {
+					let res = null;
+					try {
+						let mo = this._window?.ZoteroMindOrca;
+						if (mo && this._item?.key) {
+							res = await mo.getReaderToolbarState(this._item.key);
+						}
+					}
+					catch (e) {
+						Zotero.logError(e);
+					}
+					if (!Components.utils.isDeadWrapper(targetWindow)) {
+						try {
+							resolve(res ? targetWindow.JSON.parse(JSON.stringify(res)) : null);
+						}
+						catch (_) {
+							resolve(null);
+						}
+					}
+				});
+			},
+			onOrcaAction: (action, payload) => {
+				let targetWindow = this._iframeWindow;
+				return new targetWindow.Promise(async (resolve) => {
+					let ok = false;
+					try {
+						let mo = this._window?.ZoteroMindOrca;
+						if (mo && this._item?.key) {
+							let rect = this._iframe?.getBoundingClientRect?.() || { left: 0, top: 0, width: 1000 };
+							let anchorX = rect.left + (payload?.clientX || rect.width - 140);
+							let anchorY = rect.top + (payload?.clientY || 44);
+							if (action === 'hotswap' && payload?.newKey) {
+								let libID = Zotero.Libraries.userLibraryID;
+								let nextItem = await Zotero.Items.getByLibraryAndKeyAsync(libID, String(payload.newKey));
+								if (nextItem) {
+									let targetID = nextItem.isAttachment() ? nextItem.id : (await nextItem.getBestAttachment?.())?.id || nextItem.id;
+									if (targetID) {
+										let location = typeof payload.pageIndex === 'number' ? { pageIndex: payload.pageIndex } : undefined;
+										await Zotero.Reader.open(targetID, location);
+										ok = true;
+									}
+								}
+							}
+							else if (action === 'complete-plan' && payload?.planId) {
+								let res = await mo.completeLinkedPlan(payload.planId);
+								ok = !!res?.ok;
+							}
+							else if (action === 'inspect' && payload?.runId) {
+								await mo.openRunInspector(payload.runId, { anchorX, anchorY });
+								ok = true;
+							}
+							else if (action === 'revise' || action === 'pdf-revise') {
+								await mo.openTriggerPopover({
+									docKey: this._item.key,
+									preset: 'pdf-revise',
+									anchorX,
+									anchorY,
+									instant: !!payload?.shiftKey,
+								});
+								ok = true;
+							}
+							else if (action === 'code' || action === 'pdf-to-code') {
+								await mo.openTriggerPopover({
+									docKey: this._item.key,
+									preset: 'pdf-to-code',
+									anchorX,
+									anchorY,
+									instant: !!payload?.shiftKey,
+								});
+								ok = true;
+							}
+							else {
+								await mo.openTriggerPopover({
+									docKey: this._item.key,
+									preset: action && action !== 'more' ? action : 'pdf-revise',
+									anchorX,
+									anchorY,
+								});
+								ok = true;
+							}
+						}
+					}
+					catch (e) {
+						Zotero.logError(e);
+					}
+					if (!Components.utils.isDeadWrapper(targetWindow)) {
+						resolve(ok);
+					}
+				});
+			},
 			onToolbarShiftTab: () => {
 				// Shift-tab from the toolbar focuses the sync button (if reader instance is opened in a tab)
 				if (!this.tabID) return;
@@ -1478,6 +1615,15 @@ class ReaderInstance {
 			}
 			catch {}
 			this._graphOpenItemHandler = null;
+		}
+		if (this._mindOrcaObs) {
+			try { Services.obs.removeObserver(this._mindOrcaObs, 'zotero-mind-orca-state'); } catch {}
+			try { Services.obs.removeObserver(this._mindOrcaObs, 'zotero-mind-item-replaced'); } catch {}
+			this._mindOrcaObs = null;
+		}
+		if (this._mindPlanUpdatedHandler && this._window) {
+			try { this._window.removeEventListener('zotero-mind-plan-updated', this._mindPlanUpdatedHandler); } catch {}
+			this._mindPlanUpdatedHandler = null;
 		}
 		if (this._iframe) {
 			this._iframe.removeEventListener('contextmenu', this._handleReaderTextboxContextMenuOpen);

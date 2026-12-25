@@ -161,6 +161,116 @@
 	}
 }
 
+.orca-toolbar-cluster {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	margin-right: 4px;
+	padding: 2px 4px;
+	border-radius: 7px;
+	background: color-mix(in srgb, var(--fill-quinary) 70%, transparent);
+
+	.orca-btn {
+		position: relative;
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		height: 24px;
+		padding: 0 7px;
+		border: 1px solid transparent;
+		border-radius: 5px;
+		background: transparent;
+		color: inherit;
+		font-size: 11.5px;
+		font-weight: 600;
+		cursor: pointer;
+		white-space: nowrap;
+		transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+
+		&:hover {
+			background: var(--fill-quinary);
+		}
+
+		&.is-working {
+			color: #B85233;
+			border-color: rgba(217, 119, 87, 0.45);
+			background: rgba(217, 119, 87, 0.12);
+		}
+
+		&.is-done {
+			color: #3B6147;
+			border-color: rgba(94, 138, 106, 0.45);
+			background: rgba(94, 138, 106, 0.12);
+		}
+
+		&.is-error {
+			color: #B85233;
+			border-color: rgba(184, 82, 51, 0.5);
+		}
+
+		&.is-code {
+			color: #2463AE;
+		}
+
+		&.is-complete {
+			color: #3B6147;
+			background: rgba(94, 138, 106, 0.12);
+			border-color: rgba(94, 138, 106, 0.35);
+
+			&:hover {
+				background: rgba(94, 138, 106, 0.22);
+			}
+		}
+
+		.orca-badge {
+			display: inline-flex;
+			align-items: center;
+			justify-content: center;
+			min-width: 15px;
+			height: 15px;
+			padding: 0 4px;
+			border-radius: 99px;
+			background: #D97757;
+			color: #FAF9F5;
+			font-size: 10px;
+			font-weight: 700;
+			line-height: 1;
+		}
+
+		.orca-dot {
+			width: 6px;
+			height: 6px;
+			border-radius: 99px;
+			background: #D97757;
+			animation: orca-toolbar-breathe 2.2s ease-in-out infinite;
+			will-change: transform, opacity;
+		}
+	}
+
+	.orca-hotswap-btn {
+		height: 24px;
+		padding: 0 8px;
+		border: 1px solid rgba(94, 138, 106, 0.55);
+		border-radius: 5px;
+		background: #EDF3EE;
+		color: #3B6147;
+		font-size: 11.5px;
+		font-weight: 700;
+		cursor: pointer;
+	}
+}
+
+@keyframes orca-toolbar-breathe {
+	0%, 100% { transform: scale(1); opacity: 0.92; }
+	50% { transform: scale(1.45); opacity: 0.3; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.orca-toolbar-cluster .orca-dot {
+		animation: none;
+	}
+}
+
 .toolbar-dropdown-button {
 	gap: 4px;
 	width: 40px;

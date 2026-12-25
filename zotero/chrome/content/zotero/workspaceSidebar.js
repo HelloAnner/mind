@@ -32,7 +32,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	const DEFAULT_WIDTH = 296;
 	const MIN_WIDTH = 196;
 	const MAX_WIDTH = 520;
-	const PANEL_ORDER = ['reading', 'siblings', 'added'];
+	const PANEL_ORDER = ['waiting', 'reading', 'siblings', 'added'];
 
 	const SVG_SPECS = {
 		search: {
@@ -172,6 +172,15 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				['path', { d: 'M10 6.8v6.4M6.8 10h6.4' }],
 			],
 		},
+		waiting: {
+			viewBox: '0 0 20 20',
+			strokeWidth: '1.6',
+			shapes: [
+				['rect', { x: '3.2', y: '3.8', width: '13.6', height: '12.4', rx: '2.6' }],
+				['path', { d: 'M3.5 11.4h3.7l1.3 1.8h3l1.3-1.8h3.7' }],
+				['path', { d: 'M7.2 7.6h5.6' }],
+			],
+		},
 	};
 
 	let _initialized = false;
@@ -186,7 +195,10 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	let _widthsByDisplay = {};
 	let _activeDisplayKey = '';
 	let _displaySyncTimer = null;
-	let _activePanel = 'reading'; // 'reading' | 'siblings' | 'outline' | 'added'
+	let _activePanel = 'reading'; // 'reading' | 'waiting' | 'siblings' | 'outline' | 'added'
+	let _waitingFilter = 'all'; // 'all' | 'annotate' | 'reading' | 'review' | 'agent'
+	let _waitingData = { counts: { total: 0, annotate: 0, reading: 0, review: 0, agent: 0 }, items: [] };
+	let _waitingRefreshInFlight = false;
 	let _selectedSiblingColID = null;
 	let _browseColID = null; // null (auto-follow) | '__root__' (library root) | collection.id
 	let _browseLibraryID = null;
@@ -366,7 +378,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			_width = resolveWidthForDisplay(getDisplayMetrics());
 			_collapsed = window.localStorage?.getItem(LS_COLLAPSED) === 'true';
 			let savedPanel = window.localStorage?.getItem(LS_ACTIVE_PANEL);
-			if (savedPanel === 'reading' || savedPanel === 'siblings' || savedPanel === 'added') {
+			if (savedPanel === 'waiting' || savedPanel === 'reading' || savedPanel === 'siblings' || savedPanel === 'added') {
 				_activePanel = savedPanel;
 			}
 			else if (savedPanel === 'outline') {
@@ -1403,6 +1415,26 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			h('div', { className: 'zws-nav-divider' }),
 			h('button', {
 				type: 'button',
+				className: `zws-nav-item${_activePanel === 'waiting' ? ' is-active' : ''}`,
+				title: '统一查看待批注、待阅读、待确认与 Agent 待回复的文档',
+				dataset: { action: 'panel', panel: 'waiting' },
+			},
+				h('span', { className: 'zws-nav-icon' }, createSvgIcon('waiting')),
+				h('span', { className: 'zws-nav-label' }, '等待处理'),
+				(() => {
+					let docCount = (_waitingData?.items || []).filter(item =>
+						(item.docs && item.docs.length > 0) || item.bucket === 'waiting_input' || item.bucket === 'error'
+					).length;
+					return docCount > 0
+						? h('span', {
+							className: 'zws-nav-badge',
+							style: { background: '#F7EDE8', color: '#B85233', fontWeight: '700' },
+						}, docCount)
+						: null;
+				})()
+			),
+			h('button', {
+				type: 'button',
 				className: `zws-nav-item${_activePanel === 'reading' ? ' is-active' : ''}`,
 				title: readingHints ? `查看并切换当前正在阅读的文档（${readingHints}）` : '查看并切换当前正在阅读的文档',
 				dataset: { action: 'panel', panel: 'reading' },
@@ -1795,6 +1827,176 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		}
 	}
 
+	async function refreshWaitingQueueData(rerender = true) {
+		if (_waitingRefreshInFlight || !window.ZoteroMindOrca) return;
+		_waitingRefreshInFlight = true;
+		try {
+			let res = await window.ZoteroMindOrca.getWaitingQueue();
+			if (res && res.counts) {
+				_waitingData = res;
+				if (rerender) scheduleRender(40);
+			}
+		}
+		catch (e) {
+			Zotero.logError(e);
+		}
+		finally {
+			_waitingRefreshInFlight = false;
+		}
+	}
+
+	function renderWaitingPanel(entries = []) {
+		let allItems = _waitingData?.items || [];
+		// Focus on items that have a readable document (or active Agent waiting/error)
+		let docItems = allItems.filter(item =>
+			(item.docs && item.docs.length > 0) || item.bucket === 'waiting_input' || item.bucket === 'error'
+		);
+		let counts = {
+			total: docItems.length,
+			annotate: docItems.filter(x => x.bucket === 'annotate').length,
+			reading: docItems.filter(x => x.bucket === 'reading').length,
+			review: docItems.filter(x => x.bucket === 'review').length,
+			agent: docItems.filter(x => x.bucket === 'waiting_input' || x.bucket === 'error').length,
+		};
+		let filters = [
+			{ id: 'all', label: `全部 ${counts.total}` },
+			{ id: 'annotate', label: `批注 ${counts.annotate}` },
+			{ id: 'reading', label: `阅读 ${counts.reading}` },
+			{ id: 'review', label: `确认 ${counts.review}` },
+			{ id: 'agent', label: `Agent ${counts.agent}` },
+		];
+		let filtered = docItems.filter(item => {
+			if (_waitingFilter === 'all') return true;
+			if (_waitingFilter === 'agent') return item.bucket === 'waiting_input' || item.bucket === 'error';
+			return item.bucket === _waitingFilter;
+		});
+
+		let filterBar = h('div', {
+			style: {
+				display: 'flex',
+				flexWrap: 'wrap',
+				gap: '4px',
+				padding: '6px 10px 8px',
+				borderBottom: '1px solid var(--material-border-quinary, rgba(0,0,0,0.06))',
+			},
+		}, filters.map(f => {
+			let active = _waitingFilter === f.id;
+			let btn = h('button', {
+				type: 'button',
+				style: {
+					border: active ? '1px solid #D97757' : '1px solid rgba(0,0,0,0.08)',
+					background: active ? '#F7EDE8' : 'transparent',
+					color: active ? '#B85233' : 'inherit',
+					borderRadius: '99px',
+					padding: '2px 7px',
+					fontSize: '11px',
+					fontWeight: active ? '700' : '500',
+					cursor: 'pointer',
+				},
+			}, f.label);
+			btn.addEventListener('click', () => {
+				_waitingFilter = f.id;
+				renderWaitingPanel(entries);
+			});
+			return btn;
+		}));
+
+		if (!filtered.length) {
+			_panelBodyEl.replaceChildren(
+				filterBar,
+				h('div', { className: 'zws-empty-state' },
+					h('div', { className: 'zws-empty-title' }, '暂无待处理文档'),
+					h('div', { className: 'zws-empty-sub' }, 'Plan 中的待批注 / 待阅读 / 待确认 PDF 会自动汇集于此，打开后可在文档顶部直接操作')
+				)
+			);
+			return;
+		}
+
+		let libID = Zotero.Libraries.userLibraryID;
+		let activeEntry = (entries || []).find(e => e.active) || null;
+		let openByItemID = new Map((entries || []).map(e => [e.itemID, e]));
+		let list = h('div', { className: 'zws-reading-list' });
+
+		for (let item of filtered) {
+			let primaryDoc = item.docs?.[0] || null;
+			let zItem = primaryDoc?.key ? Zotero.Items.getByLibraryAndKey(libID, primaryDoc.key) : null;
+			let att = zItem && !zItem.deleted
+				? (zItem.isAttachment() ? zItem : null)
+				: null;
+			let itemID = att?.id || zItem?.id || null;
+			let isEpub = att?.attachmentContentType === 'application/epub+zip';
+			let formatCls = isEpub ? 'is-epub' : 'is-pdf';
+			let isActive = Boolean(itemID && activeEntry && (activeEntry.itemID === itemID || activeEntry.parentItemID === itemID));
+			let openTab = itemID ? openByItemID.get(itemID) : null;
+
+			let displayTitle = primaryDoc?.title || item.docTitle || item.title;
+			let metaNodes = [];
+			if (isActive) {
+				metaNodes.push(h('span', { className: 'zws-pin-tag' }, '当前'));
+			}
+			else if (openTab) {
+				metaNodes.push(h('span', { className: 'zws-open-tag' }, '正在阅读'));
+			}
+			if (item.orcaRun && ['dispatching', 'working', 'waiting_input'].includes(item.orcaRun.state)) {
+				metaNodes.push(
+					h('span', {
+						style: {
+							display: 'inline-flex',
+							alignItems: 'center',
+							gap: '3px',
+							color: '#B85233',
+							fontWeight: '700',
+						},
+					},
+						h('span', {
+							className: item.orcaRun.state === 'working' ? 'zmo-dot-working' : 'zmo-dot-waiting',
+							style: { width: '5.5px', height: '5.5px', borderRadius: '99px', background: '#D97757', display: 'inline-block' },
+						}),
+						item.orcaRun.state === 'working' ? `${item.orcaRun.env} 运行中` : '待回复'
+					)
+				);
+			}
+			let infoParts = [item.bucketLabel];
+			if (item.badgeText) infoParts.push(item.badgeText);
+			metaNodes.push(h('span', null, infoParts.join(' · ')));
+
+			let row = h('div', {
+				className: 'zws-doc-row',
+				title: `${displayTitle}${item.title && item.title !== displayTitle ? `\nPlan：${item.title}` : ''}`,
+			},
+				h('span', { className: `zws-doc-icon ${formatCls}` }, createSvgIcon(isEpub ? 'epub' : 'pdf')),
+				h('div', { className: 'zws-doc-body' },
+					h('div', { className: 'zws-doc-title' }, displayTitle),
+					h('div', { className: 'zws-doc-meta' }, ...metaNodes)
+				)
+			);
+			row.addEventListener('click', async () => {
+				if (primaryDoc?.key) {
+					let target = await Zotero.Items.getByLibraryAndKeyAsync(libID, primaryDoc.key);
+					if (target && !target.deleted) {
+						let openID = target.isAttachment() ? target.id : (await target.getBestAttachment?.())?.id || target.id;
+						if (openID) {
+							await Zotero.Reader.open(openID);
+							return;
+						}
+					}
+				}
+				if (item.orcaRun?.runId) {
+					let rect = row.getBoundingClientRect();
+					void window.ZoteroMindOrca?.openRunInspector(item.orcaRun.runId, { anchorX: rect.right + 180, anchorY: rect.top });
+				}
+				else if (item.planId) {
+					void window.ZoteroMindPlanView?.open?.();
+				}
+			});
+
+			list.appendChild(
+				h('div', { className: `zws-doc-card${isActive ? ' is-active' : ''}` }, row)
+			);
+		}
+		_panelBodyEl.replaceChildren(filterBar, list);
+	}
+
 	function renderAddedPanel(addedDocs) {
 		if (!addedDocs.length) {
 			_panelBodyEl.replaceChildren(
@@ -1921,7 +2123,10 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		}
 
 		try {
-			if (_activePanel === 'siblings') {
+			if (_activePanel === 'waiting') {
+				renderWaitingPanel(entries);
+			}
+			else if (_activePanel === 'siblings') {
 				renderSiblingsPanel(siblingCtx);
 			}
 			else if (_activePanel === 'added') {
@@ -1988,7 +2193,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	}
 
 	function setActivePanel(nextPanel) {
-		if (nextPanel !== 'reading' && nextPanel !== 'siblings' && nextPanel !== 'outline' && nextPanel !== 'added') {
+		if (nextPanel !== 'waiting' && nextPanel !== 'reading' && nextPanel !== 'siblings' && nextPanel !== 'outline' && nextPanel !== 'added') {
 			return false;
 		}
 		_activePanel = nextPanel;
@@ -1996,6 +2201,9 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		if (_panelBodyEl) _panelBodyEl.scrollTop = 0;
 		if (nextPanel === 'added') {
 			scheduleLibraryRefresh(0);
+		}
+		else if (nextPanel === 'waiting') {
+			void refreshWaitingQueueData(true);
 		}
 		scheduleRender(0);
 		return true;
@@ -2034,7 +2242,25 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		let activeItemID = active?.itemID || _lastActiveDocItemID || null;
 		let list = [];
 
-		if (_activePanel === 'siblings') {
+		if (_activePanel === 'waiting') {
+			let libID = Zotero.Libraries.userLibraryID;
+			let waitingItems = (_waitingData?.items || []).filter(item => {
+				if (_waitingFilter === 'all') return true;
+				if (_waitingFilter === 'agent') return item.bucket === 'waiting_input' || item.bucket === 'error';
+				return item.bucket === _waitingFilter;
+			});
+			for (let wi of waitingItems) {
+				let docKey = wi.docs?.[0]?.key;
+				if (!docKey) continue;
+				let zItem = Zotero.Items.getByLibraryAndKey(libID, docKey);
+				if (!zItem || zItem.deleted) continue;
+				let att = zItem.isAttachment() ? zItem : (await zItem.getBestAttachment?.());
+				if (att?.id) {
+					list.push({ itemID: att.id, tabID: entries.find(e => e.itemID === att.id)?.tabID || null });
+				}
+			}
+		}
+		else if (_activePanel === 'siblings') {
 			let ctx = getSiblingContext(entries);
 			list = ctx?.docs || [];
 		}
@@ -2937,7 +3163,16 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				markActiveReaderTabActivity();
 				scheduleRender(80);
 			});
-			window.addEventListener('zotero-mind-plan-updated', () => scheduleRender(120));
+			window.addEventListener('zotero-mind-plan-updated', () => {
+				void refreshWaitingQueueData(true);
+				scheduleRender(120);
+			});
+			if (window.ZoteroMindOrca?.subscribe) {
+				window.ZoteroMindOrca.subscribe(() => {
+					void refreshWaitingQueueData(true);
+				});
+			}
+			setTimeout(() => void refreshWaitingQueueData(true), 900);
 
 			let lastActBump = 0;
 			const bumpActivity = () => {

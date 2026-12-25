@@ -3,7 +3,7 @@ import { Localized, useLocalization } from "@fluent/react";
 import cx from 'classnames';
 import CustomSections from './common/custom-sections';
 import { ReaderContext } from '../reader';
-import { IconColor20, IconCopyFile20, IconCopyTitle20, IconCheck20 } from './common/icons';
+import { IconColor20, IconCopyFile20, IconCopyTitle20, IconCheck20, IconOrcaRevise20, IconOrcaCode20, IconOrcaMore20 } from './common/icons';
 
 import IconSidebar from '../../../res/icons/20/sidebar.svg';
 import IconSidebarBottom from '../../../res/icons/20/sidebar-bottom.svg';
@@ -26,12 +26,36 @@ function Toolbar(props) {
 	const [copiedFile, setCopiedFile] = useState(false);
 	const [copyingFile, setCopyingFile] = useState(false);
 	const [copiedTitle, setCopiedTitle] = useState(false);
+	const [orcaState, setOrcaState] = useState(null);
+	const [hotSwapInfo, setHotSwapInfo] = useState(null);
 	const { platform } = useContext(ReaderContext);
 
 	const { l10n } = useLocalization();
 
 	useEffect(() => {
+		let cancelled = false;
+		const refreshOrcaState = async () => {
+			if (!props.getOrcaState) return;
+			try {
+				let st = await props.getOrcaState();
+				if (!cancelled && st) setOrcaState(st);
+			}
+			catch (_) {}
+		};
+		void refreshOrcaState();
+		const onOrcaUpdate = () => { void refreshOrcaState(); };
+		const onReplaced = (ev) => {
+			let d = ev?.detail;
+			if (!cancelled && d?.newKey) {
+				setHotSwapInfo({ newKey: d.newKey, pageIndex: props.pageIndex || 0 });
+			}
+		};
+		window.addEventListener('zotero-mind-orca-toolbar-update', onOrcaUpdate);
+		window.addEventListener('zotero-mind-item-replaced-banner', onReplaced);
 		return () => {
+			cancelled = true;
+			window.removeEventListener('zotero-mind-orca-toolbar-update', onOrcaUpdate);
+			window.removeEventListener('zotero-mind-item-replaced-banner', onReplaced);
 			if (copyResetTimerRef.current) {
 				clearTimeout(copyResetTimerRef.current);
 			}
@@ -39,7 +63,21 @@ function Toolbar(props) {
 				clearTimeout(copyTitleResetTimerRef.current);
 			}
 		};
-	}, []);
+	}, [props.getOrcaState]);
+
+	function handleOrcaClick(action, e) {
+		if (!props.onOrcaAction) return;
+		let rect = e?.currentTarget?.getBoundingClientRect?.();
+		void props.onOrcaAction(action, {
+			clientX: rect ? rect.left + rect.width / 2 : 0,
+			clientY: rect ? rect.bottom + 8 : 44,
+			shiftKey: !!e?.shiftKey,
+			runId: orcaState?.runId || '',
+			planId: orcaState?.linkedPlanId || '',
+			newKey: hotSwapInfo?.newKey || '',
+			pageIndex: hotSwapInfo ? hotSwapInfo.pageIndex : (props.pageIndex || 0),
+		});
+	}
 
 	async function handleCopyTitleClick() {
 		if (!props.onCopyTitle) {
@@ -182,6 +220,90 @@ function Toolbar(props) {
 				</button>
 			</div>
 			<div className="end">
+				{platform === 'zotero' && props.onOrcaAction && (
+					<div className="orca-toolbar-cluster">
+						{hotSwapInfo?.newKey ? (
+							<button
+								type="button"
+								className="orca-hotswap-btn"
+								title={`新版 PDF (${hotSwapInfo.newKey}) 已入库，点击切换并恢复第 ${(hotSwapInfo.pageIndex || 0) + 1} 页`}
+								tabIndex={-1}
+								onClick={(e) => handleOrcaClick('hotswap', e)}
+							>新版已入库 · 切换</button>
+						) : null}
+						{orcaState?.canCompletePlan && orcaState?.linkedPlanId ? (
+							<button
+								type="button"
+								className="orca-btn is-complete"
+								title={`标记关联 Plan「${orcaState.linkedPlanTitle}」已完成，并同步从等待处理移除`}
+								tabIndex={-1}
+								onClick={(e) => handleOrcaClick('complete-plan', e)}
+							>
+								<IconCheck20/>
+								<span>{orcaState.linkedPlanHumanGate ? '放行' : '完成'}</span>
+							</button>
+						) : null}
+						{orcaState && ['dispatching', 'working', 'waiting_input'].includes(orcaState.state) ? (
+							<button
+								type="button"
+								className={cx('orca-btn', {
+									'is-working': orcaState.state === 'working' || orcaState.state === 'dispatching',
+									'is-error': orcaState.state === 'waiting_input',
+								})}
+								title={`Orca 运行中 (${orcaState.targetLabel || ''}) — 点击查看进度或追加指令`}
+								tabIndex={-1}
+								onClick={(e) => handleOrcaClick('inspect', e)}
+							>
+								<span className="orca-dot"/>
+								<span>
+									{orcaState.state === 'waiting_input'
+										? 'Agent 待回复'
+										: `${orcaState.activePreset === 'pdf-to-code' ? '编码中' : '修订中'}${orcaState.elapsedMin > 0 ? ` · ${orcaState.elapsedMin}m` : ''}`}
+								</span>
+							</button>
+						) : (
+							<Fragment>
+								<button
+									type="button"
+									className={cx('orca-btn', {
+										'is-done': orcaState?.state === 'done',
+										'is-error': orcaState?.state === 'error',
+									})}
+									title={`按批注修订 PDF → ${orcaState?.targetLabel || 'Orca'}（Shift+点击静默直发）`}
+									tabIndex={-1}
+									onClick={(e) => handleOrcaClick('pdf-revise', e)}
+								>
+									<IconOrcaRevise20/>
+									<span>修订</span>
+									{(orcaState?.revisionCount || 0) > 0 && (
+										<span className="orca-badge">{orcaState.revisionCount}</span>
+									)}
+								</button>
+								<button
+									type="button"
+									className="orca-btn is-code"
+									title={orcaState?.linkedPlanTitle
+										? `转代码并同步推进 Plan「${orcaState.linkedPlanTitle}」→ ${orcaState.targetLabel || 'Orca'}`
+										: `转代码 / 推 Plan → ${orcaState?.targetLabel || 'Orca'}`}
+									tabIndex={-1}
+									onClick={(e) => handleOrcaClick('pdf-to-code', e)}
+								>
+									<IconOrcaCode20/>
+									<span>转代码</span>
+								</button>
+								<button
+									type="button"
+									className="orca-btn"
+									title={`更多 Orca 动作（讨论 / 导飞书 / 模型与思考强度）· ${orcaState?.targetLabel || ''}`}
+									tabIndex={-1}
+									onClick={(e) => handleOrcaClick('more', e)}
+								>
+									<IconOrcaMore20/>
+								</button>
+							</Fragment>
+						)}
+					</div>
+				)}
 				<CustomSections type="Toolbar"/>
 				{platform === 'zotero' && props.onCopyTitle && (
 					<button

@@ -332,6 +332,8 @@ export function loadPlanFile() {
 					parallelGroup: String(n.parallelGroup ?? '').trim(),
 					worktree: String(n.worktree ?? '').trim(),
 					humanGate: normalizeHumanGate(n.humanGate),
+					orcaTarget: n.orcaTarget && typeof n.orcaTarget === 'object' ? n.orcaTarget : null,
+					orcaRun: n.orcaRun && typeof n.orcaRun === 'object' ? n.orcaRun : null,
 					rev: Number.isFinite(Number(n.rev)) && Number(n.rev) >= 1 ? Math.round(Number(n.rev)) : 1,
 					updatedBy: String(n.updatedBy || 'ui'),
 				}))

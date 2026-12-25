@@ -1757,7 +1757,7 @@
 		},
 
 		'POST /mind/items/import': async (req) => {
-			let { filePath, collection = null, title = null, tags = [], parentKey = null } = req.data || {};
+			let { filePath, collection = null, title = null, tags = [], parentKey = null, basedOn = null } = req.data || {};
 			if (!filePath) throw new Error('filePath is required.');
 			if (!(await IOUtils.exists(filePath))) {
 				throw new Error(`File does not exist: ${filePath}`);
@@ -1790,6 +1790,16 @@
 					if (t && String(t).trim()) att.addTag(String(t).trim());
 				}
 				await att.saveTx();
+			}
+
+			if (basedOn) {
+				try {
+					let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+					if (mo?.notifyExternalWrite) {
+						void mo.notifyExternalWrite({ type: 'item-replaced', oldKey: String(basedOn).trim(), newKey: att.key });
+					}
+				}
+				catch (_) {}
 			}
 
 			return {
@@ -1874,7 +1884,7 @@
 				: Math.max(0, (parseInt(page, 10) || 1) - 1);
 			let resolvedPageLabel = pageLabel ? String(pageLabel) : String(resolvedPageIndex + 1);
 			let resolvedColor = resolveColor(color);
-			let resolvedType = ['highlight', 'underline', 'note', 'text'].includes(type) ? type : 'note';
+			let resolvedType = ['highlight', 'underline', 'note', 'text', 'image'].includes(type) ? type : 'note';
 
 			let resolvedPosition = position;
 			if (!resolvedPosition) {
@@ -2921,6 +2931,146 @@
 			return { ok: true, open: false };
 		},
 
+		// ---- Mind Orca Control Plane (/mind/orca/*) ----
+
+		'GET /mind/orca/health': async () => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			return await mo.getHealth();
+		},
+
+		'GET /mind/orca/config': async () => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			return { ok: true, config: await mo.getConfig() };
+		},
+
+		'GET /mind/orca/discovery': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			let env = req.searchParams.get('env') || '1002';
+			let refresh = req.searchParams.get('refresh') === '1' || req.searchParams.get('refresh') === 'true';
+			let data = await mo.discover(env, { refresh });
+			return { ok: true, ...data };
+		},
+
+		'GET /mind/orca/models': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			let env = req.searchParams.get('env') || '1002';
+			let agent = req.searchParams.get('agent') || '';
+			let refresh = req.searchParams.get('refresh') === '1' || req.searchParams.get('refresh') === 'true';
+			let data = await mo.getModels(env, { agent, refresh });
+			return { ok: true, ...data };
+		},
+
+		'GET /mind/orca/resolve': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			let docKey = req.searchParams.get('docKey') || '';
+			let planId = req.searchParams.get('planId') || '';
+			let preset = req.searchParams.get('preset') || '';
+			let data = await mo.resolveTarget({ docKey, planId, preset });
+			return {
+				ok: true,
+				tier: data.tier,
+				reason: data.reason,
+				trace: data.trace,
+				target: data.target,
+				doc: data.docInfo ? {
+					itemKey: data.docInfo.itemKey,
+					attachmentKey: data.docInfo.attachmentKey,
+					title: data.docInfo.title,
+					collectionPath: data.docInfo.collectionPath,
+					seriesId: data.docInfo.seriesId,
+					revisionCount: data.docInfo.revisionCount,
+					keepCount: data.docInfo.keepCount,
+				} : null,
+				linkedPlan: data.linkedPlanNode ? {
+					id: data.linkedPlanNode.id,
+					title: data.linkedPlanNode.title,
+					status: data.linkedPlanNode.status,
+					humanGate: data.linkedPlanNode.humanGate || '',
+					worktree: data.linkedPlanNode.worktree || '',
+				} : null,
+			};
+		},
+
+		'POST /mind/orca/bind': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			return await mo.bindTarget(req.data || {});
+		},
+
+		'POST /mind/orca/unbind': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			return await mo.unbindTarget(req.data || {});
+		},
+
+		'POST /mind/orca/trigger': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			return await mo.trigger(req.data || {});
+		},
+
+		'GET /mind/orca/runs': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			let activeOnly = req.searchParams.get('activeOnly') === '1' || req.searchParams.get('activeOnly') === 'true';
+			let ref = req.searchParams.get('ref') || '';
+			let limit = parseInt(req.searchParams.get('limit') || '50', 10) || 50;
+			let runs = await mo.getRuns({ activeOnly, ref, limit });
+			return { ok: true, count: runs.length, runs };
+		},
+
+		'POST /mind/orca/send': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			let { runId, text, now = false } = req.data || {};
+			return await mo.sendToRun(runId, text, { now: !!now });
+		},
+
+		'GET /mind/orca/read': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			let runId = req.searchParams.get('runId') || '';
+			let limit = parseInt(req.searchParams.get('limit') || '10', 10) || 10;
+			return await mo.readRun(runId, { limit });
+		},
+
+		'POST /mind/orca/sync': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			let { env = null, runId = null } = req.data || {};
+			return await mo.syncActiveRuns({ env, runId });
+		},
+
+		'GET /mind/orca/prompts': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			let id = req.searchParams.get('id') || '';
+			if (id) {
+				let content = await mo.getPromptTemplate(id);
+				return { ok: true, id, content };
+			}
+			let prompts = await mo.listPrompts();
+			return { ok: true, prompts };
+		},
+
+		'POST /mind/orca/prompts': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			let { id, content } = req.data || {};
+			return await mo.setPromptTemplate(id, content);
+		},
+
+		'GET /mind/orca/waiting': async () => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			return await mo.getWaitingQueue();
+		},
+
 		'GET /mind/debug/status': async () => {
 			let win = Zotero.getMainWindow();
 			let doc = win?.document;
@@ -2981,22 +3131,33 @@
 						let isLibraryWrite = request.method === 'POST'
 							&& !routePath.startsWith('/mind/plan/')
 							&& !routePath.startsWith('/mind/graph/')
-							&& !routePath.startsWith('/mind/reader/');
+							&& !routePath.startsWith('/mind/reader/')
+							&& !routePath.startsWith('/mind/orca/');
 						let result = isLibraryWrite
 							? await withLibraryWriteLock(() => handler(request))
 							: await handler(request);
+						if (request.method === 'POST' && routePath.startsWith('/mind/plan/') && routePath !== '/mind/plan/open' && routePath !== '/mind/plan/close') {
+							try {
+								let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+								if (mo?.notifyExternalWrite) {
+									void mo.notifyExternalWrite({ type: 'plan-updated', planId: result?.node?.id || '' });
+								}
+							}
+							catch (_) {}
+						}
 						return jsonResponse(200, result);
 					}
 					catch (e) {
 						Zotero.logError(e);
-						if (e?.code === 'CONFLICT' || e?.status === 409) {
+						if (e?.code === 'CONFLICT' || e?.code === 'ACTIVE_RUN_EXISTS' || e?.status === 409) {
 							return jsonResponse(409, {
 								ok: false,
-								code: 'CONFLICT',
-								error: e.message || 'Version conflict',
+								code: e.code || 'CONFLICT',
+								error: e.message || 'Conflict',
 								expectedRev: e.expectedRev,
 								currentRev: e.currentRev,
 								currentNode: e.currentNode,
+								activeRun: e.activeRun,
 							});
 						}
 						let msg = e?.message || String(e);

@@ -1,0 +1,2756 @@
+/* global Zotero, ZoteroPane, ZoteroMindPlan, ZoteroMindGraph, Services, IOUtils, PathUtils, ChromeUtils, Components */
+'use strict';
+
+/**
+ * ZoteroMindOrca — Mind-to-Orca Collaborative Control Plane
+ *
+ * Stored under ~/Zotero/mind-orca/ (sibling to mind-plan/, mind-sources/, mind-graph/):
+ *   - config.json       : defaults, presets, annotation classification rules, L1/L3/L4 bindings
+ *   - runs.json         : rolling history & active run ledger (7-state FSM)
+ *   - models-cache.json : per-env model & effort catalog cache (30-min TTL, non-blocking UI)
+ *   - prompts/*.md      : 5 editable scenario prompt templates
+ *
+ * Zero-idle-CPU architecture:
+ *   - Zero timers / zero subprocesses when no runs are active.
+ *   - Coalesces polling per active environment (1 `orca --environment <env> agent list --json` per tick).
+ *   - Adaptive cadence: 5s (0-30s) -> 10s (30s-3m) -> 20s (>3m) -> 45s (blurred/hidden).
+ *   - Instant wake-up when remote `ssh 1001 zmind` writes back PDFs or Plan updates.
+ */
+var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
+	const SCHEMA_VERSION = 1;
+	const MAX_RUNS = 500;
+	const DISCOVERY_TTL_MS = 60 * 1000;
+	const MODELS_TTL_MS = 30 * 60 * 1000;
+	const ACTIVE_STATES = new Set(['dispatching', 'working', 'waiting_input']);
+	const VALID_STATES = new Set(['idle', 'dispatching', 'working', 'waiting_input', 'done', 'error', 'stale']);
+	const DEFAULT_ORCA_BIN = '/Applications/Orca.app/Contents/Resources/bin/orca';
+	const EXTRA_PATH = '/Applications/Orca.app/Contents/Resources/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin';
+
+	const PRESET_META = {
+		'pdf-revise': { id: 'pdf-revise', label: '修订 PDF', shortLabel: '修订', desc: '按批注增量修订原生源码并覆盖入库' },
+		'pdf-to-code': { id: 'pdf-to-code', label: '转代码 / 推 Plan', shortLabel: '转代码', desc: '结合关联 Plan 节点在代码仓实现并同步状态' },
+		'plan-execute': { id: 'plan-execute', label: '执行 Plan 卡片', shortLabel: '执行', desc: '按验收标准推进当前 Plan 卡片并回写产物' },
+		'pdf-discuss': { id: 'pdf-discuss', label: '只读讨论', shortLabel: '讨论', desc: '基于文档、批注与图谱只读探讨查证' },
+		'pdf-export-feishu': { id: 'pdf-export-feishu', label: '导飞书文档', shortLabel: '导飞书', desc: '带高清图表与批注导出为飞书云文档' },
+	};
+
+	const DEFAULT_PROMPTS = {
+		'pdf-revise': `# 任务：按批注增量修订 PDF 并无缝覆盖入库 1001 Zotero
+{{#if user.note}}## 用户最高优先级附言
+{{user.note}}
+
+{{/if}}## 文档锚点
+- Zotero Key: \`{{doc.itemKey}}\`（附件 \`{{doc.attachmentKey}}\`）| 分类：\`{{doc.collectionPath}}\`
+- 原干净标题（含不可变首次创建日期前缀）：\`{{doc.title}}\`
+- 归档源码：\`{{doc.seriesId}}\` -> \`1001:{{doc.absSourceDir}}\`（主文件 \`{{doc.mainTex}}\`）
+{{#if graph.count}}- 关联图谱（1-hop）：{{graph.summaryList}}
+{{/if}}{{#if plan.id}}- 关联 Plan 节点：\`{{plan.id}}\`（{{plan.ancestorPath}} > {{plan.title}}，humanGate={{plan.humanGate}}）
+{{/if}}
+## 待处理批注预分类（仍须执行 \`zmind --json ann list {{doc.itemKey}}\` 获取完整精确坐标）
+- 修改反馈类（{{annotations.revisionCount}} 条，须逐条修正且解决后不迁入新版）：
+{{annotations.revisionMarkdownList}}
+- 认可保留类（{{annotations.keepCount}} 条高亮/划框，须完整保留核心论点并原样式重建）
+
+## 执行铁律
+1. 在本算力机（{{target.env}}）完成全部源码拉取、增量编辑、SVG/LaTeX 编译与逐页视觉核验，严禁在 1001 执行编译渲染。
+2. 先查 1-hop 图谱与 \`source get\`，增量改原 \`.tex\` 与 \`figures/*.svg\`，严禁丢弃原版重写。
+3. 沿用原首次创建日期前缀与原干净标题/文件名（绝不加 v2/v3），经 \`--based-on {{doc.itemKey}} --source-dir\` 导入 1001。
+4. 保留类标注必须按原 \`type\`（highlight/image/underline/note）、原 \`color\` 与新版精确 PDF 坐标重建，严禁降级为普通便签。
+5. 用 \`ann list <newKey>\` 核验无误后，迁移 \`mind-plan\` 与 \`mind-graph\` 引用到 \`<newKey>\`，再执行 \`zmind item delete {{doc.itemKey}}\`。
+6. {{#if plan.autoCloseGate}}修订并核验完成后，将关联门禁节点 \`{{plan.id}}\` 标为 \`done\` 并更新产物 Key。{{else}}若关联节点含 \`humanGate\`，仅更新文档 Key 与修订备注，保持 \`waitingHuman\` 等人工复读放行。{{/if}}
+7. 交付汇报三项：(1) 新旧 Key 与源码版本；(2) 每条修改意见的改法；(3) 保留类标注重建核验结果。
+`,
+		'plan-execute': `# 任务：执行 Mind Plan 卡片 [{{plan.id}}] {{plan.title}}
+{{#if user.note}}## 用户补充指令
+{{user.note}}
+
+{{/if}}## 计划上下文
+- 节点路径：{{plan.ancestorPath}} > **{{plan.title}}**（rev={{plan.rev}}，worktree=\`{{plan.worktree}}\`）
+- 预期交付物：{{plan.deliverable}}
+- 验收标准（DoD）：{{plan.criteria}}
+{{#if plan.prereqDeliverables}}- 前置已完成产物：{{plan.prereqDeliverables}}
+{{/if}}{{#if plan.docs}}- 挂载支撑文档：{{plan.docsList}}
+{{/if}}{{#if plan.unblocks}}- 完工后将解锁下游：{{plan.unblocksList}}
+{{/if}}
+## 执行约束与回写规范
+1. 当前工作目录：\`{{target.worktreePath}}\`（环境 \`{{target.env}}\`）。开工前核对节点已为 \`in_progress\`（\`--actor orca-{{plan.id}}\`）。
+2. 先通读挂载支撑文档与 1-hop 图谱上下文，严格逐条满足上方验收标准后再收口。
+3. 若本卡为全局架构或关键子专题设计，必须输出 Warm-Stone 矢量 PDF 连同原生源码归档至 1001 并挂到本卡，严禁越过未关闭的 \`humanGate\` 门禁推进下游。
+4. 完工第一时间通过 \`ssh 1001 '~/bin/zmind plan update {{plan.id}} --deliverable "<真实 commit SHA / PR / URL / Zotero Key>" --append-note "<验证结论>"'\` 回写并标 \`done\`（门禁卡除外）。
+`,
+		'pdf-to-code': `# 任务：依据设计文档与批注在 {{target.repoName}} 中实现代码改动并同步更新 Plan
+{{#if user.note}}## 用户补充指令
+{{user.note}}
+
+{{/if}}## 文档、批注与关联 Plan 节点
+- 参考设计文档：\`{{doc.title}}\`（\`{{doc.itemKey}}\`，可用 \`zmind item text\` / \`source get\` 读原文）
+- 代码工作区：\`{{target.env}}\` · \`{{target.worktreePath}}\`（worktree=\`{{plan.worktree}}\`）
+{{#if plan.id}}- 关联执行 Plan 节点：\`{{plan.id}}\`（{{plan.ancestorPath}} > **{{plan.title}}**，已自动置为 \`in_progress\`）
+- 节点验收标准（DoD）：{{plan.criteria}}
+{{/if}}- 文档批注指令（{{annotations.revisionCount}} 条）：
+{{annotations.revisionMarkdownList}}
+
+## 执行与 Plan 同步要求
+1. 逐条核对批注对应的代码模块，先定位现有实现再动手改动，不修改原 PDF。
+2. 补齐对应单测/静态检查并实跑通过，给出真实测试输出与 \`git diff --stat\`。
+3. 提交代码后，第一时间经 \`ssh 1001 '~/bin/zmind plan update {{plan.id}} --deliverable "<Git commit SHA / PR / 测试结果>" --append-note "<改动摘要>"'\` 同步回写并标 \`done\`（若当前卡带未关闭的 \`humanGate\` 则仅更新备注）。
+`,
+		'pdf-discuss': `# 任务：基于文档与批注进行深度探讨（只读模式，严禁写库或改文件）
+{{#if user.note}}## 本次讨论焦点
+{{user.note}}
+
+{{/if}}## 阅读现场
+- 文档：\`{{doc.title}}\`（\`{{doc.itemKey}}\`，分类 \`{{doc.collectionPath}}\`）
+- 当前批注摘录（共 {{annotations.totalCount}} 条）：
+{{annotations.revisionMarkdownList}}
+{{#if graph.count}}- 关联图谱（1-hop）：{{graph.summaryList}}
+{{/if}}
+## 约束
+1. 仅作分析、查证代码/资料与方案推演，严禁修改源代码、严禁改动 Zotero 条目或覆盖 PDF。
+2. 若需要结合本仓库（\`{{target.repoName}}\`）源码印证文档论点，直接给出精确文件路径与行号。
+`,
+		'pdf-export-feishu': `# 任务：将 Zotero PDF（含矢量图与批注）导出为飞书云文档
+{{#if user.note}}## 额外要求
+{{user.note}}
+
+{{/if}}## 目标文档
+- Zotero Key：\`{{doc.itemKey}}\` | 标题：\`{{doc.title}}\`
+- 归档源码：\`1001:{{doc.absSourceDir}}\`（优先使用原生 \`.tex\` 与 \`.svg\` 高清渲染）
+
+## 执行步骤
+1. 严格遵循 \`zotero\` skill 中的 \`references/pdf-to-feishu-doc.md\` 规范，在本算力机（{{target.env}}）完成图文渲染与临时 HTTPS 图床上传。
+2. 通过 \`feishu-doc\` MCP 创建或更新飞书云文档，保留日期前缀与规范层级标题。
+3. 完成后清理临时图床与中转文件，回复最终飞书文档 URL 并回写至关联 Plan 卡片（若有）。
+`,
+	};
+
+	let _config = null;
+	let _runs = null;
+	let _modelsCache = null;
+	let _discoveryCache = new Map(); // env -> { ts, data }
+	let _loadPromise = null;
+	let _persistChain = Promise.resolve();
+	let _pollTimer = null;
+	let _pollingInFlight = false;
+	let _initialized = false;
+	let _listeners = new Set();
+	let _activeOverlay = null;
+	let _styleInjected = false;
+	let _subprocessMod = null;
+
+	function getSubprocess() {
+		if (_subprocessMod) return _subprocessMod;
+		try {
+			_subprocessMod = ChromeUtils.importESModule('resource://gre/modules/Subprocess.sys.mjs').Subprocess;
+			return _subprocessMod;
+		}
+		catch (_) {}
+		try {
+			_subprocessMod = ChromeUtils.import('resource://gre/modules/Subprocess.jsm').Subprocess;
+			return _subprocessMod;
+		}
+		catch (e) {
+			Zotero.logError(e);
+			throw new Error('Subprocess module is unavailable in this Zotero runtime.');
+		}
+	}
+
+	function getOrcaDir() {
+		return PathUtils.join(Zotero.DataDirectory.dir, 'mind-orca');
+	}
+
+	function getConfigPath() {
+		return PathUtils.join(getOrcaDir(), 'config.json');
+	}
+
+	function getRunsPath() {
+		return PathUtils.join(getOrcaDir(), 'runs.json');
+	}
+
+	function getModelsCachePath() {
+		return PathUtils.join(getOrcaDir(), 'models-cache.json');
+	}
+
+	function getPromptsDir() {
+		return PathUtils.join(getOrcaDir(), 'prompts');
+	}
+
+	function getSourcesIndexPath() {
+		return PathUtils.join(Zotero.DataDirectory.dir, 'mind-sources', 'index.json');
+	}
+
+	function defaultConfig() {
+		return {
+			version: SCHEMA_VERSION,
+			orcaBin: DEFAULT_ORCA_BIN,
+			ui: {
+				clickMode: 'popover',
+				focusOrcaOnLaunch: false,
+			},
+			defaults: {
+				agent: 'antigravity',
+				surface: 'chat',
+				model: 'gemini-4-neon',
+				effort: 'high',
+				fallbackTarget: {
+					env: '1002',
+					repoId: '202ebe8b-dee3-40d1-bb66-f2cbef643963',
+					repoName: '1002 用户目录',
+					worktreePath: '/Users/anner',
+				},
+			},
+			presets: {
+				'pdf-revise': { model: 'gemini-4-neon', effort: 'high' },
+				'plan-execute': { model: 'gemini-4-neon', effort: 'xhigh' },
+				'pdf-discuss': { model: 'gemini-4-neon', effort: 'medium' },
+				'pdf-to-code': { agent: 'antigravity', model: 'gemini-4-neon', effort: 'high' },
+				'pdf-export-feishu': { model: 'gemini-4-carbon', effort: 'medium' },
+			},
+			annotationRules: {
+				revisionColors: ['#ff6666', '#a28ae5'],
+				commentImpliesRevision: true,
+			},
+			bindings: {
+				collections: {
+					mind: { env: 'local', repoId: '51d665e7-5f69-4bbd-95c7-ac687449c419', repoName: 'mind', worktreePath: '/Users/anner/mind' },
+					'职场/帆软/wufan': { env: '1002', repoId: '29bebbde-a1c9-4dbf-9101-ccda024507ca', repoName: 'wufan', worktreePath: '/Users/anner/fanruan/wufan' },
+					'职场/项目/cnpc': { env: '1002', repoId: '0e027914-905f-4ebd-bdfb-d6f8e1f62a54', repoName: 'cnpc', worktreePath: '/Users/anner/cnpc' },
+					'职场/副业': { env: '1002', repoId: '1f4f92ae-2c84-413c-a7a4-e2e2da97cc14', repoName: 'AI-Foreign-Trade-Assistant', worktreePath: '/Users/anner/AI-Foreign-Trade-Assistant' },
+				},
+				series: {},
+				items: {},
+			},
+		};
+	}
+
+	function cleanTarget(raw) {
+		if (!raw || typeof raw !== 'object') return null;
+		let out = {};
+		for (let k of ['env', 'repoId', 'repoName', 'worktreePath', 'agent', 'model', 'effort', 'surface']) {
+			let v = raw[k];
+			if (v !== undefined && v !== null && String(v).trim()) {
+				out[k] = String(v).trim();
+			}
+		}
+		if (out.surface && out.surface !== 'chat' && out.surface !== 'terminal') {
+			delete out.surface;
+		}
+		return Object.keys(out).length ? out : null;
+	}
+
+	function normalizeConfig(parsed) {
+		let base = defaultConfig();
+		if (!parsed || typeof parsed !== 'object') return base;
+		return {
+			version: SCHEMA_VERSION,
+			orcaBin: String(parsed.orcaBin || base.orcaBin).trim(),
+			ui: {
+				clickMode: parsed.ui?.clickMode === 'instant' ? 'instant' : 'popover',
+				focusOrcaOnLaunch: !!parsed.ui?.focusOrcaOnLaunch,
+			},
+			defaults: {
+				agent: String(parsed.defaults?.agent || base.defaults.agent).trim(),
+				surface: parsed.defaults?.surface === 'terminal' ? 'terminal' : 'chat',
+				model: String(parsed.defaults?.model ?? base.defaults.model).trim(),
+				effort: String(parsed.defaults?.effort ?? base.defaults.effort).trim(),
+				fallbackTarget: cleanTarget(parsed.defaults?.fallbackTarget) || base.defaults.fallbackTarget,
+			},
+			presets: {
+				...base.presets,
+				...(parsed.presets && typeof parsed.presets === 'object' ? parsed.presets : {}),
+			},
+			annotationRules: {
+				revisionColors: Array.isArray(parsed.annotationRules?.revisionColors)
+					? parsed.annotationRules.revisionColors.map(c => String(c || '').trim().toLowerCase()).filter(Boolean)
+					: base.annotationRules.revisionColors,
+				commentImpliesRevision: parsed.annotationRules?.commentImpliesRevision !== false,
+			},
+			bindings: {
+				collections: (parsed.bindings?.collections && typeof parsed.bindings.collections === 'object')
+					? parsed.bindings.collections
+					: base.bindings.collections,
+				series: (parsed.bindings?.series && typeof parsed.bindings.series === 'object')
+					? parsed.bindings.series
+					: {},
+				items: (parsed.bindings?.items && typeof parsed.bindings.items === 'object')
+					? parsed.bindings.items
+					: {},
+			},
+		};
+	}
+
+	async function writeJsonAtomic(filePath, data) {
+		let dir = PathUtils.parent(filePath);
+		await IOUtils.makeDirectory(dir, { ignoreExisting: true, createAncestors: true });
+		let tmp = `${filePath}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 7)}.tmp`;
+		await IOUtils.writeUTF8(tmp, JSON.stringify(data, null, 2));
+		await IOUtils.move(tmp, filePath);
+	}
+
+	function queuePersist(fn) {
+		let next = _persistChain.then(() => fn()).catch((e) => Zotero.logError(e));
+		_persistChain = next;
+		return next;
+	}
+
+	async function materializeDefaultPrompts() {
+		let dir = getPromptsDir();
+		await IOUtils.makeDirectory(dir, { ignoreExisting: true, createAncestors: true });
+		for (let [name, content] of Object.entries(DEFAULT_PROMPTS)) {
+			let p = PathUtils.join(dir, `${name}.md`);
+			if (!(await IOUtils.exists(p))) {
+				await IOUtils.writeUTF8(p, content);
+			}
+		}
+	}
+
+	async function ensureLoaded() {
+		if (_config && _runs && _modelsCache) return { config: _config, runs: _runs, modelsCache: _modelsCache };
+		if (_loadPromise) return _loadPromise;
+		_loadPromise = (async () => {
+			await IOUtils.makeDirectory(getOrcaDir(), { ignoreExisting: true, createAncestors: true });
+			await materializeDefaultPrompts();
+
+			// config.json
+			let cfgPath = getConfigPath();
+			if (await IOUtils.exists(cfgPath)) {
+				try {
+					_config = normalizeConfig(JSON.parse(await IOUtils.readUTF8(cfgPath)));
+				}
+				catch (e) {
+					Zotero.logError(e);
+					_config = defaultConfig();
+				}
+			}
+			else {
+				_config = defaultConfig();
+				await writeJsonAtomic(cfgPath, _config);
+			}
+
+			// runs.json
+			let runsPath = getRunsPath();
+			if (await IOUtils.exists(runsPath)) {
+				try {
+					let parsed = JSON.parse(await IOUtils.readUTF8(runsPath));
+					_runs = Array.isArray(parsed?.runs) ? parsed.runs : [];
+				}
+				catch (e) {
+					Zotero.logError(e);
+					_runs = [];
+				}
+			}
+			else {
+				_runs = [];
+			}
+
+			// models-cache.json
+			let mcPath = getModelsCachePath();
+			if (await IOUtils.exists(mcPath)) {
+				try {
+					let parsed = JSON.parse(await IOUtils.readUTF8(mcPath));
+					_modelsCache = (parsed && typeof parsed === 'object') ? parsed : {};
+				}
+				catch (_) {
+					_modelsCache = {};
+				}
+			}
+			else {
+				_modelsCache = {};
+			}
+
+			_loadPromise = null;
+			scheduleNextPollIfNeeded();
+			return { config: _config, runs: _runs, modelsCache: _modelsCache };
+		})();
+		return _loadPromise;
+	}
+
+	function persistConfig() {
+		let snap = JSON.parse(JSON.stringify(_config));
+		return queuePersist(() => writeJsonAtomic(getConfigPath(), snap));
+	}
+
+	function persistRuns() {
+		if (_runs.length > MAX_RUNS) {
+			_runs = _runs.slice(0, MAX_RUNS);
+		}
+		let snap = { version: SCHEMA_VERSION, updatedAt: new Date().toISOString(), runs: JSON.parse(JSON.stringify(_runs)) };
+		return queuePersist(() => writeJsonAtomic(getRunsPath(), snap));
+	}
+
+	function persistModelsCache() {
+		let snap = JSON.parse(JSON.stringify(_modelsCache));
+		return queuePersist(() => writeJsonAtomic(getModelsCachePath(), snap));
+	}
+
+	function emitStateChange(detail = {}) {
+		for (let fn of Array.from(_listeners)) {
+			try { fn(detail); } catch (e) { Zotero.logError(e); }
+		}
+		try {
+			Services.obs.notifyObservers(null, 'zotero-mind-orca-state', JSON.stringify(detail));
+		}
+		catch (_) {}
+	}
+
+	function subscribe(fn) {
+		if (typeof fn === 'function') _listeners.add(fn);
+		return () => _listeners.delete(fn);
+	}
+
+	// ---- Orca CLI Subprocess Bridge ----
+
+	async function runOrca(args = [], { env = null, timeoutMs = 25000 } = {}) {
+		await ensureLoaded();
+		let bin = _config.orcaBin || DEFAULT_ORCA_BIN;
+		if (!(await IOUtils.exists(bin))) {
+			throw new Error(`Orca CLI binary not found at ${bin}`);
+		}
+		let fullArgs = [];
+		if (env && env !== 'default') {
+			fullArgs.push('--environment', String(env));
+		}
+		fullArgs.push(...args.map(a => String(a)));
+
+		let Subprocess = getSubprocess();
+		let curPath = '';
+		try {
+			let envSvc = Components.classes['@mozilla.org/process/environment;1']
+				.getService(Components.interfaces.nsIEnvironment);
+			curPath = envSvc.get('PATH') || '';
+		}
+		catch (_) {}
+		let mergedPath = curPath ? `${EXTRA_PATH}:${curPath}` : EXTRA_PATH;
+
+		let proc = await Subprocess.call({
+			command: bin,
+			arguments: fullArgs,
+			environmentAppend: { PATH: mergedPath },
+			stderr: 'pipe',
+		});
+
+		async function readAll(pipe) {
+			let chunks = [];
+			let chunk;
+			while ((chunk = await pipe.readString())) {
+				chunks.push(chunk);
+			}
+			return chunks.join('');
+		}
+
+		let timer = null;
+		let timedOut = false;
+		if (timeoutMs > 0) {
+			timer = setTimeout(() => {
+				timedOut = true;
+				try { proc.kill(); } catch (_) {}
+			}, timeoutMs);
+		}
+
+		try {
+			let [stdout, stderr, exitInfo] = await Promise.all([
+				readAll(proc.stdout),
+				readAll(proc.stderr),
+				proc.wait(),
+			]);
+			if (timer) clearTimeout(timer);
+			if (timedOut) {
+				let err = new Error(`orca ${args.slice(0, 2).join(' ')} timed out after ${timeoutMs}ms`);
+				err.code = 'TIMEOUT';
+				throw err;
+			}
+			let trimmed = stdout.trim();
+			let parsed = null;
+			if (trimmed) {
+				try {
+					parsed = JSON.parse(trimmed);
+				}
+				catch (_) {
+					// Attempt to parse trailing JSON object if warnings preceded stdout
+					let idx = trimmed.indexOf('{');
+					if (idx >= 0) {
+						try { parsed = JSON.parse(trimmed.slice(idx)); } catch (__) {}
+					}
+				}
+			}
+			if (exitInfo.exitCode !== 0 || (parsed && parsed.ok === false)) {
+				let msg = parsed?.error?.message || parsed?.error || stderr.trim() || trimmed || `orca exited with code ${exitInfo.exitCode}`;
+				let err = new Error(String(msg));
+				err.exitCode = exitInfo.exitCode;
+				err.operationId = parsed?.error?.operationId || parsed?.operationId || null;
+				err.raw = parsed || { stdout: trimmed, stderr: stderr.trim() };
+				throw err;
+			}
+			return parsed !== null ? parsed : { ok: true, result: trimmed };
+		}
+		finally {
+			if (timer) clearTimeout(timer);
+		}
+	}
+
+	async function getHealth() {
+		await ensureLoaded();
+		let bin = _config.orcaBin || DEFAULT_ORCA_BIN;
+		let binExists = await IOUtils.exists(bin);
+		if (!binExists) {
+			return { ok: false, orcaBin: bin, error: 'Orca CLI binary not found', environments: [] };
+		}
+		let t0 = Date.now();
+		try {
+			let envRes = await runOrca(['environment', 'list', '--json'], { timeoutMs: 8000 });
+			let envs = [
+				{ id: 'local', name: 'local', kind: 'local', connected: true, endpoint: 'local' },
+			];
+			for (let e of (envRes?.result?.environments || [])) {
+				envs.push({
+					id: e.id,
+					name: e.name,
+					kind: 'environment',
+					connected: true,
+					endpoint: e.endpoints?.[0]?.endpoint || '',
+					localPort: e.orcadDeployment?.localPort || null,
+				});
+			}
+			return {
+				ok: true,
+				orcaBin: bin,
+				latencyMs: Date.now() - t0,
+				environments: envs,
+				activeRuns: getActiveRuns().length,
+			};
+		}
+		catch (e) {
+			return {
+				ok: false,
+				orcaBin: bin,
+				latencyMs: Date.now() - t0,
+				error: e?.message || String(e),
+				environments: [],
+			};
+		}
+	}
+
+	async function discover(env = '1002', { refresh = false } = {}) {
+		await ensureLoaded();
+		let envKey = String(env || 'local').trim();
+		let cached = _discoveryCache.get(envKey);
+		if (!refresh && cached && (Date.now() - cached.ts) < DISCOVERY_TTL_MS) {
+			return cached.data;
+		}
+		let [repoRes, wtRes, agentRes] = await Promise.all([
+			runOrca(['repo', 'list', '--json'], { env: envKey, timeoutMs: 12000 }),
+			runOrca(['worktree', 'list', '--json'], { env: envKey, timeoutMs: 12000 }),
+			runOrca(['agent', 'installed', '--json'], { env: envKey, timeoutMs: 12000 }).catch(() => ({ result: { agents: [] } })),
+		]);
+		let repos = (repoRes?.result?.repos || []).map(r => ({
+			id: r.id,
+			name: r.displayName || r.name || PathUtils.filename(r.path || '') || r.id,
+			path: r.path || '',
+			kind: r.kind || 'folder',
+		}));
+		let worktrees = (wtRes?.result?.worktrees || wtRes?.result?.workspaces || []).map(w => ({
+			id: w.id,
+			name: w.displayName || w.name || '',
+			path: w.path || '',
+			repoId: w.repoId || '',
+			branch: w.branch || '',
+		}));
+		let agents = (agentRes?.result?.agents || []).map(a => ({
+			id: a.id,
+			name: a.name || a.id,
+			default: !!a.default,
+		}));
+		let data = { env: envKey, fetchedAt: new Date().toISOString(), repos, worktrees, agents };
+		_discoveryCache.set(envKey, { ts: Date.now(), data });
+		return data;
+	}
+
+	async function getModels(env = '1002', { agent = '', refresh = false, backgroundRefresh = true } = {}) {
+		await ensureLoaded();
+		let envKey = String(env || 'local').trim();
+		let entry = _modelsCache[envKey] || null;
+		let isFresh = entry && entry.fetchedAt && (Date.now() - Date.parse(entry.fetchedAt)) < MODELS_TTL_MS;
+
+		const filterByAgent = (list) => {
+			if (!agent) return list;
+			let al = String(agent).trim().toLowerCase();
+			return list.filter(x => String(x.agent || '').toLowerCase() === al);
+		};
+
+		if (entry && !refresh) {
+			if (!isFresh && backgroundRefresh) {
+				void refreshModelsInBackground(envKey);
+			}
+			return {
+				env: envKey,
+				cached: true,
+				stale: !isFresh,
+				fetchedAt: entry.fetchedAt,
+				agents: filterByAgent(entry.agents || []),
+			};
+		}
+
+		// Cold or forced refresh
+		let res = await runOrca(['agent', 'models', '--json'], { env: envKey, timeoutMs: 45000 });
+		let list = Array.isArray(res?.result) ? res.result : (res?.result?.agents || []);
+		let normalized = list.map(item => ({
+			agent: item.agent,
+			error: item.error || null,
+			models: Array.isArray(item.models)
+				? item.models.map(m => ({
+					id: m.id,
+					label: m.label || m.id,
+					isDefault: !!m.isDefault,
+					defaultEffort: m.defaultEffort || m.declaredDefaultEffort || '',
+					efforts: Array.isArray(m.efforts)
+						? m.efforts.map(ef => typeof ef === 'string' ? { value: ef, label: ef } : { value: ef.value, label: ef.label || ef.value })
+						: [],
+				}))
+				: [],
+		}));
+		_modelsCache[envKey] = { fetchedAt: new Date().toISOString(), agents: normalized };
+		void persistModelsCache();
+		return {
+			env: envKey,
+			cached: false,
+			stale: false,
+			fetchedAt: _modelsCache[envKey].fetchedAt,
+			agents: filterByAgent(normalized),
+		};
+	}
+
+	let _bgModelRefreshing = new Set();
+	async function refreshModelsInBackground(envKey) {
+		if (_bgModelRefreshing.has(envKey)) return;
+		_bgModelRefreshing.add(envKey);
+		try {
+			await getModels(envKey, { refresh: true, backgroundRefresh: false });
+		}
+		catch (_) {}
+		finally {
+			_bgModelRefreshing.delete(envKey);
+		}
+	}
+
+	// ---- Provenance, Collection, Doc, Plan & Graph Context Helpers ----
+
+	async function lookupSourceForItem(itemKey, parentKey = null) {
+		let idxPath = getSourcesIndexPath();
+		if (!(await IOUtils.exists(idxPath))) return null;
+		try {
+			let idx = JSON.parse(await IOUtils.readUTF8(idxPath));
+			let records = idx?.records && typeof idx.records === 'object' ? Object.values(idx.records) : [];
+			let keys = [itemKey, parentKey].filter(Boolean);
+			for (let k of keys) {
+				let rec = records.find(r => r.itemKey === k || r.attachmentKey === k || r.parentItemKey === k);
+				if (rec) {
+					return {
+						...rec,
+						absSourceDir: rec.sourceDir ? PathUtils.join(Zotero.DataDirectory.dir, 'mind-sources', rec.sourceDir) : '',
+					};
+				}
+			}
+		}
+		catch (_) {}
+		return null;
+	}
+
+	function getCollectionFullPath(colID) {
+		let parts = [];
+		let seen = new Set();
+		let cur = Zotero.Collections.get(colID);
+		while (cur && !seen.has(cur.id)) {
+			seen.add(cur.id);
+			parts.unshift(cur.name);
+			cur = cur.parentID ? Zotero.Collections.get(cur.parentID) : null;
+		}
+		return parts.join('/');
+	}
+
+	async function inspectDocument(docKey) {
+		if (!docKey) return null;
+		let libID = Zotero.Libraries.userLibraryID;
+		let item = await Zotero.Items.getByLibraryAndKeyAsync(libID, String(docKey).trim());
+		if (!item || item.deleted) return null;
+
+		let att = item;
+		let parent = null;
+		if (item.isAttachment()) {
+			parent = item.parentItem && !item.parentItem.deleted ? item.parentItem : null;
+		}
+		else {
+			parent = item;
+			let best = await item.getBestAttachment?.();
+			if (best && !best.deleted) att = best;
+		}
+
+		let colIds = (parent ? parent.getCollections() : item.getCollections()) || [];
+		let collectionPaths = colIds.map(id => getCollectionFullPath(id)).filter(Boolean);
+		let title = String(
+			parent?.getField?.('title')
+			|| att?.getField?.('title')
+			|| item?.getField?.('title')
+			|| ''
+		).trim();
+		let source = await lookupSourceForItem(att.key, parent?.key || null);
+
+		// Collect annotations & pre-classify
+		let rawAnns = att.isAttachment?.() ? (att.getAnnotations?.() || []).filter(a => !a.deleted) : [];
+		let revColors = new Set((_config?.annotationRules?.revisionColors || ['#ff6666', '#a28ae5']).map(c => c.toLowerCase()));
+		let commentImplies = _config?.annotationRules?.commentImpliesRevision !== false;
+
+		let allAnnotations = rawAnns.map(a => {
+			let pos = null;
+			try { pos = a.annotationPosition ? JSON.parse(a.annotationPosition) : null; } catch (_) {}
+			let pageIndex = typeof pos?.pageIndex === 'number' ? pos.pageIndex : 0;
+			let color = String(a.annotationColor || '').toLowerCase();
+			let comment = String(a.annotationComment || '').trim();
+			let text = String(a.annotationText || '').trim();
+			let isRevision = (commentImplies && !!comment) || revColors.has(color);
+			return {
+				key: a.key,
+				type: a.annotationType || 'highlight',
+				color: a.annotationColor || '',
+				pageLabel: a.annotationPageLabel || String(pageIndex + 1),
+				pageIndex,
+				text,
+				comment,
+				isRevision,
+			};
+		}).sort((a, b) => (a.pageIndex - b.pageIndex));
+
+		return {
+			itemKey: item.key,
+			attachmentKey: att.key,
+			parentKey: parent?.key || null,
+			title,
+			collectionPaths,
+			collectionPath: collectionPaths[0] || '',
+			seriesId: source?.seriesId || '',
+			absSourceDir: source?.absSourceDir || '',
+			mainTex: source?.mainTex || 'monograph.tex',
+			hasSource: !!source,
+			annotations: allAnnotations,
+			revisionCount: allAnnotations.filter(a => a.isRevision).length,
+			keepCount: allAnnotations.filter(a => !a.isRevision).length,
+		};
+	}
+
+	async function findLinkedPlanNodesForDoc(docKey, docInfo = null) {
+		if (!window.ZoteroMindPlan) return [];
+		let store = await ZoteroMindPlan.ensureLoaded();
+		let keys = new Set([docKey, docInfo?.itemKey, docInfo?.attachmentKey, docInfo?.parentKey].filter(Boolean));
+		let matches = (store.nodes || []).filter(n =>
+			Array.isArray(n.docs) && n.docs.some(d => keys.has(d.key))
+		);
+		// Prefer active non-done nodes, then most recently updated
+		matches.sort((a, b) => {
+			let aDone = a.status === 'done' ? 1 : 0;
+			let bDone = b.status === 'done' ? 1 : 0;
+			if (aDone !== bDone) return aDone - bDone;
+			return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+		});
+		return matches;
+	}
+
+	async function resolvePlanForPdfToCode(docKey, docInfo, explicitPlanId = '') {
+		if (!window.ZoteroMindPlan) return null;
+		let store = await ZoteroMindPlan.ensureLoaded();
+		if (explicitPlanId) {
+			return store.nodes.find(n => n.id === explicitPlanId) || null;
+		}
+		let linked = await findLinkedPlanNodesForDoc(docKey, docInfo);
+		if (!linked.length) return null;
+		let primary = linked[0];
+		// If primary node is a humanGate reading/annotate card, check if it has an immediate downstream code-execution node
+		if (primary.humanGate) {
+			let downstream = store.nodes.filter(n =>
+				n.status !== 'done'
+				&& Array.isArray(n.dependsOn) && n.dependsOn.includes(primary.id)
+				&& !n.humanGate
+			);
+			if (downstream.length === 1) {
+				return downstream[0];
+			}
+		}
+		return primary;
+	}
+
+	// ---- 4-Tier Cascading Target Resolution & 5-Level Profile Merge ----
+
+	async function resolveTarget({ docKey = '', planId = '', preset = '', overrides = null } = {}) {
+		await ensureLoaded();
+		let docInfo = docKey ? await inspectDocument(docKey) : null;
+		let planStore = window.ZoteroMindPlan ? await ZoteroMindPlan.ensureLoaded() : null;
+
+		let resolvedPlanNode = null;
+		if (planId && planStore) {
+			resolvedPlanNode = planStore.nodes.find(n => n.id === planId) || null;
+		}
+		else if (docKey && planStore) {
+			let linked = await findLinkedPlanNodesForDoc(docKey, docInfo);
+			if (linked.length) resolvedPlanNode = linked[0];
+		}
+
+		let hitTier = 'L4';
+		let hitReason = '算力机默认兜底';
+		let boundTarget = null;
+		let trace = [];
+
+		// L1: Document explicit binding (prefer seriesId over itemKey)
+		if (docInfo) {
+			if (docInfo.seriesId && _config.bindings.series?.[docInfo.seriesId]) {
+				boundTarget = cleanTarget(_config.bindings.series[docInfo.seriesId]);
+				hitTier = 'L1';
+				hitReason = `文档 seriesId 绑定 (${docInfo.seriesId})`;
+				trace.push({ tier: 'L1', matched: true, ref: docInfo.seriesId });
+			}
+			else {
+				let itemCandidates = [docInfo.itemKey, docInfo.attachmentKey, docInfo.parentKey].filter(Boolean);
+				for (let k of itemCandidates) {
+					if (_config.bindings.items?.[k]) {
+						boundTarget = cleanTarget(_config.bindings.items[k]);
+						hitTier = 'L1';
+						hitReason = `文档 itemKey 绑定 (${k})`;
+						trace.push({ tier: 'L1', matched: true, ref: k });
+						break;
+					}
+				}
+			}
+		}
+
+		// L2: Plan node ancestor chain
+		if (!boundTarget && resolvedPlanNode && planStore) {
+			let cur = resolvedPlanNode;
+			let seen = new Set();
+			while (cur && !seen.has(cur.id)) {
+				seen.add(cur.id);
+				let t = cleanTarget(cur.orcaTarget);
+				if (t && (t.env || t.repoId || t.repoName || t.worktreePath)) {
+					boundTarget = t;
+					hitTier = 'L2';
+					hitReason = cur.id === resolvedPlanNode.id
+						? `Plan 节点直绑 (${cur.title})`
+						: `继承自祖先计划 (${cur.title})`;
+					trace.push({ tier: 'L2', matched: true, ref: cur.id, title: cur.title });
+					break;
+				}
+				cur = cur.parentId ? planStore.nodes.find(n => n.id === cur.parentId) : null;
+			}
+		}
+
+		// L3: Zotero Collection longest-prefix match
+		if (!boundTarget && docInfo?.collectionPaths?.length) {
+			let colMap = _config.bindings.collections || {};
+			let bestLen = -1;
+			let bestPath = '';
+			let bestTarget = null;
+			for (let fullPath of docInfo.collectionPaths) {
+				let segs = fullPath.split('/');
+				for (let len = segs.length; len >= 1; len--) {
+					let prefix = segs.slice(0, len).join('/');
+					if (colMap[prefix]) {
+						let candidate = cleanTarget(colMap[prefix]);
+						if (candidate && prefix.length > bestLen) {
+							bestLen = prefix.length;
+							bestPath = prefix;
+							bestTarget = candidate;
+						}
+					}
+				}
+			}
+			if (bestTarget) {
+				boundTarget = bestTarget;
+				hitTier = 'L3';
+				hitReason = `书库目录继承 (${bestPath})`;
+				trace.push({ tier: 'L3', matched: true, ref: bestPath });
+			}
+		}
+
+		// L4: Default fallback
+		if (!boundTarget) {
+			boundTarget = cleanTarget(_config.defaults.fallbackTarget) || defaultConfig().defaults.fallbackTarget;
+			hitTier = 'L4';
+			hitReason = `默认算力机兜底 (${boundTarget.env}/${boundTarget.repoName || boundTarget.worktreePath})`;
+			trace.push({ tier: 'L4', matched: true, ref: 'defaults.fallbackTarget' });
+		}
+
+		// Also check if boundTarget only had repo/env while a closer Plan node overrode model/effort/agent
+		let planProfileOverride = null;
+		if (resolvedPlanNode && planStore) {
+			let cur = resolvedPlanNode;
+			let seen = new Set();
+			while (cur && !seen.has(cur.id)) {
+				seen.add(cur.id);
+				let t = cleanTarget(cur.orcaTarget);
+				if (t && (t.agent || t.model || t.effort || t.surface)) {
+					planProfileOverride = t;
+					break;
+				}
+				cur = cur.parentId ? planStore.nodes.find(n => n.id === cur.parentId) : null;
+			}
+		}
+
+		let presetProfile = (preset && _config.presets?.[preset]) ? cleanTarget(_config.presets[preset]) : null;
+		let singleOverride = cleanTarget(overrides);
+
+		// 5-level field merge: singleOverride -> boundTarget/planProfileOverride -> presetProfile -> config.defaults
+		let env = singleOverride?.env || boundTarget.env || _config.defaults.fallbackTarget?.env || '1002';
+		let repoId = singleOverride?.repoId || boundTarget.repoId || '';
+		let repoName = singleOverride?.repoName || boundTarget.repoName || '';
+		let worktreePath = singleOverride?.worktreePath || boundTarget.worktreePath || '';
+
+		let agent = singleOverride?.agent || planProfileOverride?.agent || boundTarget.agent || presetProfile?.agent || _config.defaults.agent || 'antigravity';
+		let surface = singleOverride?.surface || planProfileOverride?.surface || boundTarget.surface || presetProfile?.surface || _config.defaults.surface || 'chat';
+		let model = singleOverride?.model ?? planProfileOverride?.model ?? boundTarget.model ?? presetProfile?.model ?? _config.defaults.model ?? '';
+		let effort = singleOverride?.effort ?? planProfileOverride?.effort ?? boundTarget.effort ?? presetProfile?.effort ?? _config.defaults.effort ?? '';
+
+		// Guardrail 1: dsh supports --model/--effort only in chat mode
+		if (agent === 'dsh' && (model || effort)) {
+			surface = 'chat';
+		}
+
+		// Guardrail 2: Orca CLI requires --model whenever --effort is passed
+		if (effort && !model) {
+			let cachedEnvModels = _modelsCache?.[env]?.agents || [];
+			let agentModels = cachedEnvModels.find(a => a.agent === agent)?.models || [];
+			let defModel = agentModels.find(m => m.isDefault) || agentModels[0];
+			if (defModel?.id) {
+				model = defModel.id;
+			}
+			else if (_config.defaults.model) {
+				model = _config.defaults.model;
+			}
+			else {
+				// Avoid CLI crash if no model can be determined
+				effort = '';
+			}
+		}
+
+		return {
+			tier: hitTier,
+			reason: hitReason,
+			trace,
+			target: {
+				env,
+				repoId,
+				repoName,
+				worktreePath,
+				agent,
+				surface,
+				model,
+				effort,
+			},
+			docInfo,
+			linkedPlanNode: resolvedPlanNode,
+		};
+	}
+
+	async function hydrateTargetFromDiscovery(target) {
+		if (!target?.env) return target;
+		if (target.repoId && target.worktreePath) return target;
+		try {
+			let disc = await discover(target.env);
+			let matchedRepo = null;
+			if (target.repoId) {
+				matchedRepo = disc.repos.find(r => r.id === target.repoId);
+			}
+			if (!matchedRepo && target.repoName) {
+				let ql = target.repoName.toLowerCase();
+				matchedRepo = disc.repos.find(r => r.name.toLowerCase() === ql)
+					|| disc.repos.find(r => r.path.toLowerCase().endsWith('/' + ql));
+			}
+			if (!matchedRepo && target.worktreePath) {
+				matchedRepo = disc.repos.find(r => r.path === target.worktreePath);
+			}
+			if (matchedRepo) {
+				return {
+					...target,
+					repoId: matchedRepo.id,
+					repoName: matchedRepo.name,
+					worktreePath: target.worktreePath || matchedRepo.path,
+				};
+			}
+		}
+		catch (_) {}
+		return target;
+	}
+
+	// ---- Bind / Unbind API ----
+
+	function findPlanNodeInStore(store, ref) {
+		let q = String(ref || '').trim();
+		if (!q || !store?.nodes) return null;
+		let exact = store.nodes.find(n => n.id === q);
+		if (exact) return exact;
+		let ql = q.toLowerCase();
+		let byPrefix = store.nodes.filter(n => n.id.toLowerCase().startsWith(ql));
+		if (byPrefix.length === 1) return byPrefix[0];
+		let byTitleExact = store.nodes.filter(n => (n.title || '').toLowerCase() === ql);
+		if (byTitleExact.length === 1) return byTitleExact[0];
+		let byTitleSub = store.nodes.filter(n => (n.title || '').toLowerCase().includes(ql));
+		if (byTitleSub.length === 1) return byTitleSub[0];
+		if (byTitleSub.length > 1) throw new Error(`Ambiguous plan reference "${q}" (${byTitleSub.length} matches).`);
+		return null;
+	}
+
+	async function bindTarget({ scope = 'collection', ref = '', target = {} } = {}) {
+		await ensureLoaded();
+		let clean = cleanTarget(target);
+		if (!clean) throw new Error('At least one target field (env, repoId, repoName, agent, model, effort) is required.');
+		if (clean.env && (clean.repoName || clean.repoId) && (!clean.repoId || !clean.worktreePath)) {
+			clean = await hydrateTargetFromDiscovery(clean);
+		}
+		let cleanScope = String(scope || '').trim().toLowerCase();
+		let cleanRef = String(ref || '').trim();
+		if (!cleanRef && cleanScope !== 'default' && cleanScope !== 'preset') {
+			throw new Error('ref is required for binding.');
+		}
+
+		if (cleanScope === 'collection' || cleanScope === 'col' || cleanScope === 'folder') {
+			_config.bindings.collections[cleanRef] = {
+				...(_config.bindings.collections[cleanRef] || {}),
+				...clean,
+			};
+			await persistConfig();
+			emitStateChange({ reason: 'bind', scope: 'collection', ref: cleanRef });
+			return { ok: true, scope: 'collection', ref: cleanRef, target: _config.bindings.collections[cleanRef] };
+		}
+		if (cleanScope === 'doc' || cleanScope === 'item' || cleanScope === 'series') {
+			let docInfo = cleanScope === 'series' ? null : await inspectDocument(cleanRef);
+			if (cleanScope === 'series' || docInfo?.seriesId) {
+				let sid = cleanScope === 'series' ? cleanRef : docInfo.seriesId;
+				_config.bindings.series[sid] = { ...(_config.bindings.series[sid] || {}), ...clean };
+				await persistConfig();
+				emitStateChange({ reason: 'bind', scope: 'series', ref: sid });
+				return { ok: true, scope: 'series', ref: sid, itemKey: docInfo?.itemKey || null, target: _config.bindings.series[sid] };
+			}
+			let key = docInfo?.attachmentKey || docInfo?.itemKey || cleanRef;
+			_config.bindings.items[key] = { ...(_config.bindings.items[key] || {}), ...clean };
+			await persistConfig();
+			emitStateChange({ reason: 'bind', scope: 'item', ref: key });
+			return { ok: true, scope: 'item', ref: key, target: _config.bindings.items[key] };
+		}
+		if (cleanScope === 'plan') {
+			if (!window.ZoteroMindPlan) throw new Error('ZoteroMindPlan is unavailable.');
+			let store = await ZoteroMindPlan.ensureLoaded();
+			let node = findPlanNodeInStore(store, cleanRef);
+			if (!node) throw new Error(`Plan node not found: ${cleanRef}`);
+			let merged = { ...(node.orcaTarget || {}), ...clean };
+			let updated = await ZoteroMindPlan.updateNode(node.id, { orcaTarget: merged }, { origin: 'cli', actor: 'mind-orca', immediatePersist: true });
+			emitStateChange({ reason: 'bind', scope: 'plan', ref: node.id });
+			return { ok: true, scope: 'plan', ref: node.id, title: updated.title, target: updated.orcaTarget };
+		}
+		if (cleanScope === 'preset') {
+			let pName = cleanRef || 'pdf-revise';
+			_config.presets[pName] = { ...(_config.presets[pName] || {}), ...clean };
+			await persistConfig();
+			emitStateChange({ reason: 'bind', scope: 'preset', ref: pName });
+			return { ok: true, scope: 'preset', ref: pName, target: _config.presets[pName] };
+		}
+		if (cleanScope === 'default' || cleanScope === 'defaults') {
+			if (clean.agent) _config.defaults.agent = clean.agent;
+			if (clean.surface) _config.defaults.surface = clean.surface;
+			if (clean.model !== undefined) _config.defaults.model = clean.model;
+			if (clean.effort !== undefined) _config.defaults.effort = clean.effort;
+			if (clean.env || clean.repoId || clean.repoName || clean.worktreePath) {
+				_config.defaults.fallbackTarget = { ...(_config.defaults.fallbackTarget || {}), ...clean };
+			}
+			await persistConfig();
+			emitStateChange({ reason: 'bind', scope: 'defaults' });
+			return { ok: true, scope: 'defaults', defaults: _config.defaults };
+		}
+		throw new Error(`Unsupported bind scope "${scope}". Use collection | plan | doc | preset | defaults.`);
+	}
+
+	async function unbindTarget({ scope = 'collection', ref = '' } = {}) {
+		await ensureLoaded();
+		let cleanScope = String(scope || '').trim().toLowerCase();
+		let cleanRef = String(ref || '').trim();
+		if (cleanScope === 'collection' || cleanScope === 'col') {
+			delete _config.bindings.collections[cleanRef];
+			await persistConfig();
+			emitStateChange({ reason: 'unbind', scope: 'collection', ref: cleanRef });
+			return { ok: true, scope: 'collection', ref: cleanRef };
+		}
+		if (cleanScope === 'doc' || cleanScope === 'item' || cleanScope === 'series') {
+			let docInfo = cleanScope === 'series' ? null : await inspectDocument(cleanRef);
+			if (docInfo?.seriesId) delete _config.bindings.series[docInfo.seriesId];
+			delete _config.bindings.series[cleanRef];
+			delete _config.bindings.items[cleanRef];
+			if (docInfo?.attachmentKey) delete _config.bindings.items[docInfo.attachmentKey];
+			await persistConfig();
+			emitStateChange({ reason: 'unbind', scope: 'doc', ref: cleanRef });
+			return { ok: true, scope: 'doc', ref: cleanRef };
+		}
+		if (cleanScope === 'plan') {
+			if (!window.ZoteroMindPlan) throw new Error('ZoteroMindPlan is unavailable.');
+			let store = await ZoteroMindPlan.ensureLoaded();
+			let node = findPlanNodeInStore(store, cleanRef);
+			if (!node) throw new Error(`Plan node not found: ${cleanRef}`);
+			await ZoteroMindPlan.updateNode(node.id, { orcaTarget: null }, { origin: 'cli', actor: 'mind-orca', immediatePersist: true });
+			emitStateChange({ reason: 'unbind', scope: 'plan', ref: node.id });
+			return { ok: true, scope: 'plan', ref: node.id };
+		}
+		throw new Error(`Unsupported unbind scope "${scope}".`);
+	}
+
+	// ---- Human-Readable Orca Tab Title Builder ----
+
+	function stripDatePrefix(title) {
+		return String(title || '').replace(/^\d{4}-\d{2}-\d{2}\s+/, '').trim();
+	}
+
+	function buildSessionTitle({ preset = 'pdf-revise', planNode = null, docInfo = null, customTitle = '' } = {}) {
+		let custom = String(customTitle || '').trim();
+		if (custom) return custom.slice(0, 60);
+		// User preference: clear, human-readable title matching the Plan card title whenever linked!
+		if (planNode && planNode.title) {
+			let pTitle = String(planNode.title).trim();
+			if (preset === 'pdf-revise') {
+				let clean = pTitle.startsWith('修订') || pTitle.includes('批注') ? pTitle : `修订：${pTitle}`;
+				return clean.slice(0, 56);
+			}
+			return pTitle.slice(0, 56);
+		}
+		let cleanDoc = stripDatePrefix(docInfo?.title || '未命名文档');
+		let prefixMap = {
+			'pdf-revise': '修订：',
+			'pdf-to-code': '实现：',
+			'pdf-discuss': '讨论：',
+			'pdf-export-feishu': '导飞书：',
+			'plan-execute': '执行：',
+		};
+		return `${prefixMap[preset] || ''}${cleanDoc}`.slice(0, 56);
+	}
+
+	// ---- Prompt Template Storage & Renderer ----
+
+	async function listPrompts() {
+		await ensureLoaded();
+		let dir = getPromptsDir();
+		let out = [];
+		for (let id of Object.keys(DEFAULT_PROMPTS)) {
+			let p = PathUtils.join(dir, `${id}.md`);
+			let content = (await IOUtils.exists(p)) ? await IOUtils.readUTF8(p) : DEFAULT_PROMPTS[id];
+			out.push({
+				id,
+				label: PRESET_META[id]?.label || id,
+				desc: PRESET_META[id]?.desc || '',
+				path: p,
+				length: content.length,
+				modified: content !== DEFAULT_PROMPTS[id],
+			});
+		}
+		return out;
+	}
+
+	async function getPromptTemplate(presetId) {
+		await ensureLoaded();
+		let id = String(presetId || 'pdf-revise').trim();
+		let p = PathUtils.join(getPromptsDir(), `${id}.md`);
+		if (await IOUtils.exists(p)) {
+			return await IOUtils.readUTF8(p);
+		}
+		if (DEFAULT_PROMPTS[id]) return DEFAULT_PROMPTS[id];
+		throw new Error(`Prompt template not found: ${id}`);
+	}
+
+	async function setPromptTemplate(presetId, content) {
+		await ensureLoaded();
+		let id = String(presetId || '').trim();
+		if (!id || /[^a-zA-Z0-9_-]/.test(id)) throw new Error('Invalid preset id.');
+		let p = PathUtils.join(getPromptsDir(), `${id}.md`);
+		await IOUtils.makeDirectory(getPromptsDir(), { ignoreExisting: true, createAncestors: true });
+		await IOUtils.writeUTF8(p, String(content || ''));
+		return { ok: true, id, path: p, length: String(content || '').length };
+	}
+
+	function lookupPath(obj, pathStr) {
+		let parts = String(pathStr || '').trim().split('.');
+		let cur = obj;
+		for (let p of parts) {
+			if (cur === null || cur === undefined) return '';
+			cur = cur[p];
+		}
+		return cur === null || cur === undefined ? '' : cur;
+	}
+
+	function renderTemplateString(tpl, vars) {
+		let out = String(tpl || '');
+		// Resolve {{#if path}}...{{else}}...{{/if}} (single-level or nested iteratively)
+		let guard = 0;
+		const ifRe = /\{\{#if\s+([a-zA-Z0-9_.]+)\}\}([\s\S]*?)\{\{\/if\}\}/;
+		while (ifRe.test(out) && guard++ < 40) {
+			out = out.replace(ifRe, (_, condPath, body) => {
+				let val = lookupPath(vars, condPath);
+				let truthy = Array.isArray(val) ? val.length > 0 : Boolean(val);
+				let parts = body.split('{{else}}');
+				return truthy ? parts[0] : (parts[1] || '');
+			});
+		}
+		out = out.replace(/\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g, (_, pathStr) => {
+			let val = lookupPath(vars, pathStr);
+			return String(val ?? '');
+		});
+		return out.trim();
+	}
+
+	async function buildPromptVars({ target, docInfo = null, planNode = null, userNote = '', autoCloseGate = false, selectedRevisionKeys = null }) {
+		// Annotations formatting (capped at 30 revision items, 240 chars each)
+		let allAnns = docInfo?.annotations || [];
+		let revAnns;
+		let keepAnns;
+		if (Array.isArray(selectedRevisionKeys)) {
+			let sel = new Set(selectedRevisionKeys);
+			revAnns = allAnns.filter(a => sel.has(a.key));
+			keepAnns = allAnns.filter(a => !sel.has(a.key));
+		}
+		else {
+			revAnns = allAnns.filter(a => a.isRevision);
+			keepAnns = allAnns.filter(a => !a.isRevision);
+		}
+
+		let revLines = revAnns.slice(0, 30).map((a, idx) => {
+			let quote = a.text ? `「${a.text.slice(0, 110)}」` : `（${a.type} 区域标注）`;
+			let cmt = a.comment ? ` -> 意见：${a.comment.slice(0, 200)}` : ' -> 颜色标记待修订';
+			return `  ${idx + 1}. [p.${a.pageLabel} · ${a.key}] ${quote}${cmt}`;
+		});
+		if (revAnns.length > 30) {
+			revLines.push(`  ...（其余 ${revAnns.length - 30} 条请通过 zmind --json ann list 读取）`);
+		}
+		let revMarkdown = revLines.length ? revLines.join('\n') : '  （无显式文字评论；请结合用户附言与全文检查）';
+
+		// Graph 1-hop context (capped at 8 links)
+		let graphLinks = [];
+		if (docInfo && window.ZoteroMindGraph) {
+			try {
+				let g = await ZoteroMindGraph.getNodeContext?.(docInfo.attachmentKey || docInfo.itemKey);
+				let combined = [...(g?.outgoing || []), ...(g?.incoming || [])].slice(0, 8);
+				for (let rel of combined) {
+					let other = rel.target || rel.source;
+					if (other?.key) {
+						graphLinks.push(`${other.key}《${String(other.title || '').slice(0, 36)}》(${rel.type})`);
+					}
+				}
+			}
+			catch (_) {}
+		}
+
+		// Plan context (ancestor path + up to 6 prereq deliverables + downstream titles)
+		let planCtx = {
+			id: '',
+			title: '',
+			ancestorPath: '',
+			rev: 1,
+			worktree: '',
+			deliverable: '',
+			criteria: '',
+			humanGate: '',
+			prereqDeliverables: '',
+			docs: false,
+			docsList: '',
+			unblocks: false,
+			unblocksList: '',
+			autoCloseGate: !!autoCloseGate,
+		};
+		if (planNode && window.ZoteroMindPlan) {
+			let store = await ZoteroMindPlan.ensureLoaded();
+			let ancestors = [];
+			let cur = planNode.parentId ? store.nodes.find(n => n.id === planNode.parentId) : null;
+			let seen = new Set();
+			while (cur && !seen.has(cur.id)) {
+				seen.add(cur.id);
+				ancestors.unshift(cur.title);
+				cur = cur.parentId ? store.nodes.find(n => n.id === cur.parentId) : null;
+			}
+			let prereqs = (planNode.dependsOn || [])
+				.map(id => store.nodes.find(n => n.id === id))
+				.filter(Boolean)
+				.slice(0, 6)
+				.map(n => `[${n.id}] ${n.title}${n.deliverable ? `（产物：${n.deliverable.slice(0, 120)}）` : ''}`);
+			let unblocks = store.nodes
+				.filter(n => Array.isArray(n.dependsOn) && n.dependsOn.includes(planNode.id))
+				.slice(0, 6)
+				.map(n => `[${n.id}] ${n.title}`);
+			let docsList = (planNode.docs || []).map(d => `\`${d.key}\`《${d.title}》`).join('、');
+			planCtx = {
+				id: planNode.id,
+				title: planNode.title,
+				ancestorPath: ancestors.length ? ancestors.join(' > ') : '根计划',
+				rev: planNode.rev || 1,
+				worktree: planNode.worktree || '',
+				deliverable: planNode.deliverable || '（待回写）',
+				criteria: planNode.criteria || '（按计划目标与高质量工程标准验收）',
+				humanGate: planNode.humanGate || 'none',
+				prereqDeliverables: prereqs.join('；'),
+				docs: (planNode.docs || []).length > 0,
+				docsList,
+				unblocks: unblocks.length > 0,
+				unblocksList: unblocks.join('；'),
+				autoCloseGate: !!autoCloseGate,
+			};
+		}
+
+		return {
+			target: {
+				env: target.env || '1002',
+				repoName: target.repoName || '',
+				worktreePath: target.worktreePath || '',
+				worktreeSlug: planCtx.worktree || '',
+			},
+			doc: docInfo ? {
+				itemKey: docInfo.itemKey,
+				attachmentKey: docInfo.attachmentKey,
+				title: docInfo.title,
+				collectionPath: docInfo.collectionPath || '未分类',
+				seriesId: docInfo.seriesId || '（外部无源码文档）',
+				absSourceDir: docInfo.absSourceDir || '',
+				mainTex: docInfo.mainTex || 'monograph.tex',
+				hasSource: docInfo.hasSource,
+			} : { itemKey: '', attachmentKey: '', title: '', collectionPath: '', seriesId: '', absSourceDir: '', mainTex: '', hasSource: false },
+			annotations: {
+				totalCount: allAnns.length,
+				revisionCount: revAnns.length,
+				keepCount: keepAnns.length,
+				revisionMarkdownList: revMarkdown,
+			},
+			graph: {
+				count: graphLinks.length,
+				summaryList: graphLinks.join('；'),
+			},
+			plan: planCtx,
+			user: {
+				note: String(userNote || '').trim(),
+			},
+		};
+	}
+
+	// ---- Active Runs, Deduplication & Execution ----
+
+	function getActiveRuns() {
+		if (!_runs) return [];
+		return _runs.filter(r => ACTIVE_STATES.has(r.state));
+	}
+
+	function findActiveRunFor({ docKey = '', seriesId = '', planId = '' } = {}) {
+		if (!_runs) return null;
+		return _runs.find(r => {
+			if (!ACTIVE_STATES.has(r.state)) return false;
+			if (planId && r.planId && r.planId === planId) return true;
+			if (seriesId && r.seriesId && r.seriesId === seriesId) return true;
+			if (docKey && (r.docKey === docKey || r.attachmentKey === docKey)) return true;
+			return false;
+		}) || null;
+	}
+
+	function getLatestRunFor({ docKey = '', seriesId = '', planId = '' } = {}) {
+		if (!_runs) return null;
+		return _runs.find(r => {
+			if (planId && r.planId === planId) return true;
+			if (seriesId && r.seriesId && r.seriesId === seriesId) return true;
+			if (docKey && (r.docKey === docKey || r.attachmentKey === docKey)) return true;
+			return false;
+		}) || null;
+	}
+
+	async function syncRunToPlanNode(run, { markInProgress = false } = {}) {
+		if (!run?.planId || !window.ZoteroMindPlan) return;
+		try {
+			let store = await ZoteroMindPlan.ensureLoaded();
+			let node = store.nodes.find(n => n.id === run.planId);
+			if (!node) return;
+			let patch = {
+				orcaRun: {
+					runId: run.runId,
+					env: run.env,
+					orcaSessionId: run.orcaSessionId || '',
+					worktreeId: run.worktreeId || '',
+					repoName: run.repoName || '',
+					preset: run.preset || '',
+					agent: run.agent || '',
+					model: run.model || '',
+					effort: run.effort || '',
+					state: run.state,
+					title: run.title || '',
+					lastMessage: run.lastMessage || '',
+					error: run.error || '',
+					startedAt: run.startedAt,
+					updatedAt: run.updatedAt,
+				},
+			};
+			if (markInProgress && node.status === 'todo') {
+				patch.status = 'in_progress';
+			}
+			await ZoteroMindPlan.updateNode(node.id, patch, { origin: 'cli', actor: 'mind-orca', immediatePersist: true });
+		}
+		catch (e) {
+			Zotero.logError(e);
+		}
+	}
+
+	function makeRunId() {
+		return `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+	}
+
+	function extractSessionIdFromLaunch(res) {
+		let r = res?.result || res || {};
+		return r.orcaSessionId
+			|| r.sessionId
+			|| r.launch?.outcome?.sessionId
+			|| r.launch?.outcome?.orcaSessionId
+			|| r.launch?.outcome?.handle
+			|| r.outcome?.sessionId
+			|| r.outcome?.orcaSessionId
+			|| r.outcome?.handle
+			|| r.chatSessionId
+			|| '';
+	}
+
+	async function trigger(opts = {}) {
+		await ensureLoaded();
+		let kind = opts.kind || (opts.planId ? 'plan' : 'doc');
+		let preset = opts.preset || (kind === 'plan' ? 'plan-execute' : 'pdf-revise');
+		let docKey = opts.docKey || (kind === 'doc' ? opts.ref : '') || '';
+		let planId = opts.planId || (kind === 'plan' ? opts.ref : '') || '';
+
+		let resolved = await resolveTarget({
+			docKey,
+			planId,
+			preset,
+			overrides: {
+				...(opts.target || {}),
+				...(opts.env ? { env: opts.env } : {}),
+				...(opts.repoId ? { repoId: opts.repoId } : {}),
+				...(opts.repoName ? { repoName: opts.repoName } : {}),
+				...(opts.worktreePath ? { worktreePath: opts.worktreePath } : {}),
+				...(opts.agent ? { agent: opts.agent } : {}),
+				...(opts.model !== undefined ? { model: opts.model } : {}),
+				...(opts.effort !== undefined ? { effort: opts.effort } : {}),
+				...(opts.surface ? { surface: opts.surface } : {}),
+			},
+		});
+
+		let docInfo = resolved.docInfo;
+		let planNode = resolved.linkedPlanNode;
+		// For pdf-to-code, automatically resolve the best execution Plan node (or immediate downstream of humanGate)
+		if (preset === 'pdf-to-code' && docKey && !planId) {
+			planNode = await resolvePlanForPdfToCode(docKey, docInfo, '');
+		}
+		if (planNode && !planId) {
+			planId = planNode.id;
+		}
+		// If triggered from a plan card that has attached PDFs and no docKey passed, attach primary PDF for context
+		if (!docInfo && planNode?.docs?.length) {
+			docInfo = await inspectDocument(planNode.docs[0].key);
+			if (docInfo) docKey = docInfo.attachmentKey || docInfo.itemKey;
+		}
+
+		// Active run duplicate protection
+		let existing = findActiveRunFor({
+			docKey: docInfo?.attachmentKey || docKey,
+			seriesId: docInfo?.seriesId || '',
+			planId: planNode?.id || planId,
+		});
+		if (existing && !opts.forceNew) {
+			let err = new Error(`Active Orca session already running (${existing.title || existing.runId}).`);
+			err.code = 'ACTIVE_RUN_EXISTS';
+			err.status = 409;
+			err.activeRun = existing;
+			throw err;
+		}
+
+		let target = await hydrateTargetFromDiscovery(resolved.target);
+		let sessionTitle = buildSessionTitle({
+			preset,
+			planNode,
+			docInfo,
+			customTitle: opts.title || '',
+		});
+
+		let tpl = await getPromptTemplate(preset);
+		let vars = await buildPromptVars({
+			target,
+			docInfo,
+			planNode,
+			userNote: opts.note || '',
+			autoCloseGate: !!opts.autoCloseGate,
+			selectedRevisionKeys: opts.selectedRevisionKeys || null,
+		});
+		let prompt = renderTemplateString(tpl, vars);
+
+		let nowIso = new Date().toISOString();
+		let run = {
+			runId: makeRunId(),
+			kind,
+			preset,
+			docKey: docInfo?.itemKey || docKey || '',
+			attachmentKey: docInfo?.attachmentKey || docKey || '',
+			seriesId: docInfo?.seriesId || '',
+			docTitle: docInfo?.title || '',
+			planId: planNode?.id || planId || '',
+			planTitle: planNode?.title || '',
+			env: target.env,
+			repoId: target.repoId || '',
+			repoName: target.repoName || '',
+			worktreePath: target.worktreePath || '',
+			worktreeSlug: planNode?.worktree || '',
+			worktreeId: '',
+			agent: target.agent,
+			surface: target.surface,
+			model: target.model || '',
+			effort: target.effort || '',
+			title: sessionTitle,
+			promptPreview: prompt.slice(0, 320),
+			orcaSessionId: '',
+			operationId: '',
+			state: 'dispatching',
+			lastMessage: '',
+			error: '',
+			resolvedTier: resolved.tier,
+			resolvedReason: resolved.reason,
+			startedAt: nowIso,
+			updatedAt: nowIso,
+		};
+
+		_runs.unshift(run);
+		void persistRuns();
+		// Immediately sync Plan card to in_progress for plan-execute & pdf-to-code
+		let shouldMarkInProgress = (preset === 'plan-execute' || preset === 'pdf-to-code') && !!run.planId;
+		void syncRunToPlanNode(run, { markInProgress: shouldMarkInProgress });
+		emitStateChange({ reason: 'dispatching', run });
+		scheduleNextPollIfNeeded();
+
+		// Fire asynchronous Orca launch without blocking caller
+		let focusOrca = opts.focus !== undefined ? !!opts.focus : !!_config.ui.focusOrcaOnLaunch;
+		void executeLaunchAsync(run, target, prompt, { focus: focusOrca, retryOperationId: opts.retryOperationId || '' });
+
+		return {
+			ok: true,
+			run,
+		};
+	}
+
+	async function executeLaunchAsync(run, target, prompt, { focus = false, retryOperationId = '' } = {}) {
+		try {
+			let disc = await discover(target.env).catch(() => null);
+			let matchedWt = null;
+			let useWorktreeCreate = false;
+
+			if (disc && run.worktreeSlug && target.repoId) {
+				matchedWt = disc.worktrees.find(w =>
+					w.repoId === target.repoId
+					&& (w.name === run.worktreeSlug || w.path.endsWith('/' + run.worktreeSlug))
+				);
+				if (!matchedWt) {
+					let repoObj = disc.repos.find(r => r.id === target.repoId);
+					if (repoObj && repoObj.kind === 'git') {
+						useWorktreeCreate = true;
+					}
+				}
+			}
+
+			let res;
+			if (useWorktreeCreate) {
+				let args = ['worktree', 'create', '--repo', `id:${target.repoId}`, '--name', run.worktreeSlug, '--agent', target.agent, '--surface', target.surface, '--no-parent', '--prompt', prompt, '--json'];
+				if (target.model) {
+					args.push('--model', target.model);
+					if (target.effort) args.push('--effort', target.effort);
+				}
+				if (focus) args.push('--activate');
+				if (retryOperationId) args.push('--retry-launch', retryOperationId);
+				res = await runOrca(args, { env: target.env, timeoutMs: 45000 });
+			}
+			else {
+				let wtSelector = '';
+				if (matchedWt?.id) {
+					wtSelector = `id:${matchedWt.id}`;
+				}
+				else if (target.repoId && target.worktreePath) {
+					wtSelector = `id:${target.repoId}::${target.worktreePath}`;
+				}
+				else if (target.worktreePath) {
+					wtSelector = `path:${target.worktreePath}`;
+				}
+				let args = ['agent', 'launch', '--agent', target.agent, '--surface', target.surface, '--prompt', prompt, '--json'];
+				if (wtSelector) args.push('--worktree', wtSelector);
+				if (target.model) {
+					args.push('--model', target.model);
+					if (target.effort) args.push('--effort', target.effort);
+				}
+				if (focus) args.push('--focus');
+				if (retryOperationId) args.push('--retry-launch', retryOperationId);
+				res = await runOrca(args, { env: target.env, timeoutMs: 35000 });
+			}
+
+			let sessionId = extractSessionIdFromLaunch(res);
+			let cleanSessionId = String(sessionId || '').replace(/^orca_session_id:/, '');
+			run.orcaSessionId = cleanSessionId;
+			run.worktreeId = res?.result?.worktreeId || matchedWt?.id || (target.repoId && target.worktreePath ? `${target.repoId}::${target.worktreePath}` : '');
+			run.state = 'working';
+			run.error = '';
+			run.updatedAt = new Date().toISOString();
+
+			// Immediately rename Orca tab to the clean human-readable title (matching Plan card title!)
+			if (cleanSessionId && run.title) {
+				void runOrca(['chat', 'rename', '--session', cleanSessionId, '--name', run.title, '--json'], {
+					env: target.env,
+					timeoutMs: 10000,
+				}).catch((e) => Zotero.debug(`[MindOrca] chat rename skipped: ${e?.message || e}`));
+			}
+
+			await persistRuns();
+			await syncRunToPlanNode(run);
+			emitStateChange({ reason: 'working', run });
+			scheduleNextPollIfNeeded();
+		}
+		catch (e) {
+			run.state = 'error';
+			run.error = e?.message || String(e);
+			if (e?.operationId) run.operationId = e.operationId;
+			run.updatedAt = new Date().toISOString();
+			await persistRuns();
+			await syncRunToPlanNode(run);
+			emitStateChange({ reason: 'error', run });
+			scheduleNextPollIfNeeded();
+		}
+	}
+
+	async function sendToRun(runId, text, { now = false } = {}) {
+		await ensureLoaded();
+		let run = _runs.find(r => r.runId === runId || r.orcaSessionId === runId);
+		if (!run) throw new Error(`Run not found: ${runId}`);
+		if (!run.orcaSessionId) throw new Error('This run has no Orca session ID yet.');
+		let msg = String(text || '').trim();
+		if (!msg) throw new Error('Message text is required.');
+		let args = ['agent', 'send', `orca_session_id:${run.orcaSessionId}`, msg, '--json'];
+		if (now) args.push('--now');
+		let res = await runOrca(args, { env: run.env, timeoutMs: 20000 });
+		run.state = 'working';
+		run.error = '';
+		run.updatedAt = new Date().toISOString();
+		await persistRuns();
+		await syncRunToPlanNode(run);
+		emitStateChange({ reason: 'send', run });
+		scheduleNextPollIfNeeded();
+		return { ok: true, run, result: res?.result || res };
+	}
+
+	async function readRun(runId, { limit = 10 } = {}) {
+		await ensureLoaded();
+		let run = _runs.find(r => r.runId === runId || r.orcaSessionId === runId);
+		if (!run) throw new Error(`Run not found: ${runId}`);
+		if (!run.orcaSessionId) return { ok: true, run, messages: [] };
+		let res = await runOrca(['agent', 'read', `orca_session_id:${run.orcaSessionId}`, '--limit', String(limit || 10), '--json'], {
+			env: run.env,
+			timeoutMs: 15000,
+		});
+		return { ok: true, run, data: res?.result || res };
+	}
+
+	async function openInOrca(runId = null) {
+		await ensureLoaded();
+		try {
+			await Zotero.Utilities.Internal.exec('/usr/bin/open', ['-a', 'Orca']);
+		}
+		catch (_) {}
+		if (runId) {
+			let run = _runs.find(r => r.runId === runId || r.orcaSessionId === runId);
+			if (run?.worktreeId) {
+				void runOrca(['worktree', 'activate', '--worktree', `id:${run.worktreeId}`, '--json'], { env: run.env, timeoutMs: 8000 }).catch(() => {});
+			}
+		}
+		return { ok: true };
+	}
+
+	// ---- Zero-Idle-CPU Coalesced Adaptive Poller ----
+
+	function computeNextPollDelayMs(activeRuns) {
+		if (!activeRuns.length) return 0;
+		if (typeof document !== 'undefined' && document.hidden) return 45000;
+		if (typeof document !== 'undefined' && typeof document.hasFocus === 'function' && !document.hasFocus()) {
+			return 45000;
+		}
+		let now = Date.now();
+		let minAgeMs = Infinity;
+		for (let r of activeRuns) {
+			let age = Math.max(0, now - Date.parse(r.startedAt || r.updatedAt || now));
+			if (age < minAgeMs) minAgeMs = age;
+		}
+		if (minAgeMs < 30 * 1000) return 5000;
+		if (minAgeMs < 3 * 60 * 1000) return 10000;
+		return 20000;
+	}
+
+	function clearPollTimer() {
+		if (_pollTimer) {
+			clearTimeout(_pollTimer);
+			_pollTimer = null;
+		}
+	}
+
+	function scheduleNextPollIfNeeded() {
+		clearPollTimer();
+		let active = getActiveRuns();
+		if (!active.length) return; // Zero timers, zero CPU when idle!
+		let delay = computeNextPollDelayMs(active);
+		_pollTimer = setTimeout(() => {
+			_pollTimer = null;
+			void syncActiveRuns().finally(() => scheduleNextPollIfNeeded());
+		}, delay);
+	}
+
+	function inferWaitingInput(lastMsg) {
+		let s = String(lastMsg || '').trim();
+		if (!s) return false;
+		let tail = s.slice(-160);
+		return /[？?]\s*$/.test(tail) && /(请确认|是否|需要你|你更倾向|请选择|哪一种|要不要|等待你)/.test(tail);
+	}
+
+	async function syncActiveRuns({ env = null, runId = null } = {}) {
+		await ensureLoaded();
+		if (_pollingInFlight && !runId) return { ok: true, skipped: true };
+		_pollingInFlight = true;
+		let changed = [];
+		try {
+			let targets = runId
+				? _runs.filter(r => r.runId === runId || r.orcaSessionId === runId)
+				: getActiveRuns();
+			if (env) targets = targets.filter(r => r.env === env);
+			// Group by env -> 1 single `agent list --json` per env!
+			let byEnv = new Map();
+			for (let r of targets) {
+				if (!r.orcaSessionId) continue;
+				if (!byEnv.has(r.env)) byEnv.set(r.env, []);
+				byEnv.get(r.env).push(r);
+			}
+
+			for (let [envKey, envRuns] of byEnv.entries()) {
+				try {
+					let res = await runOrca(['agent', 'list', '--json'], { env: envKey, timeoutMs: 12000 });
+					let agents = res?.result?.agents || [];
+					let bySession = new Map(agents.map(a => [a.orcaSessionId, a]));
+
+					for (let r of envRuns) {
+						let match = bySession.get(r.orcaSessionId);
+						if (!match) {
+							// Double check age > 60s before marking stale
+							let age = Date.now() - Date.parse(r.updatedAt || r.startedAt || Date.now());
+							if (age > 60000 && r.state !== 'stale') {
+								r.state = 'stale';
+								r.updatedAt = new Date().toISOString();
+								changed.push(r);
+							}
+							continue;
+						}
+						let remoteState = String(match.state || '').toLowerCase();
+						let nextState = r.state;
+						if (remoteState === 'working' || remoteState === 'running') {
+							nextState = 'working';
+						}
+						else if (remoteState === 'done' || remoteState === 'idle') {
+							nextState = inferWaitingInput(match.lastAssistantMessage) ? 'waiting_input' : 'done';
+						}
+						else if (remoteState === 'error' || remoteState === 'failed') {
+							nextState = 'error';
+						}
+						let nextMsg = String(match.lastAssistantMessage || '').slice(0, 600);
+						if (nextState !== r.state || nextMsg !== r.lastMessage) {
+							r.state = nextState;
+							r.lastMessage = nextMsg;
+							if (match.title && !r.title) r.title = match.title;
+							r.updatedAt = new Date().toISOString();
+							changed.push(r);
+						}
+					}
+				}
+				catch (e) {
+					Zotero.debug(`[MindOrca] poll env ${envKey} failed: ${e?.message || e}`);
+				}
+			}
+
+			if (changed.length) {
+				await persistRuns();
+				for (let r of changed) {
+					await syncRunToPlanNode(r);
+				}
+				emitStateChange({ reason: 'poll', changed });
+			}
+			return { ok: true, checked: targets.length, changedCount: changed.length, runs: changed };
+		}
+		finally {
+			_pollingInFlight = false;
+			scheduleNextPollIfNeeded();
+		}
+	}
+
+	async function notifyExternalWrite({ type = '', oldKey = '', newKey = '', planId = '' } = {}) {
+		await ensureLoaded();
+		if (type === 'item-replaced' && oldKey && newKey) {
+			try {
+				Services.obs.notifyObservers(null, 'zotero-mind-item-replaced', JSON.stringify({ oldKey, newKey }));
+			}
+			catch (_) {}
+			// Migrate any active/recent runs pointing to oldKey so reader/plan stays linked
+			let touched = false;
+			for (let r of _runs) {
+				if (r.docKey === oldKey || r.attachmentKey === oldKey) {
+					r.docKey = newKey;
+					r.attachmentKey = newKey;
+					touched = true;
+				}
+			}
+			if (touched) void persistRuns();
+		}
+		if (getActiveRuns().length) {
+			let targetRun = planId ? _runs.find(r => r.planId === planId && ACTIVE_STATES.has(r.state)) : null;
+			void syncActiveRuns(targetRun ? { runId: targetRun.runId } : {});
+		}
+	}
+
+	// ---- Unified 「等待处理」 Queue (Shared by Sidebar & Plan Top Bar) ----
+
+	async function getWaitingQueue() {
+		await ensureLoaded();
+		let items = [];
+		let seenDocKeys = new Set();
+		// 1. Human-gate queue from ZoteroMindPlan
+		if (window.ZoteroMindPlan) {
+			try {
+				await ZoteroMindPlan.ensureLoaded();
+				let rq = ZoteroMindPlan.getReadingQueue({ includeUpcoming: true });
+				let allGateItems = [
+					...(rq?.readyNow || []).map(q => ({ ...q, _isNow: true })),
+					...(rq?.upcoming || []).map(q => ({ ...q, _isNow: false })),
+				];
+				for (let q of allGateItems) {
+					let docs = Array.isArray(q.docs) ? q.docs : [];
+					let primaryDoc = docs[0] || null;
+					if (primaryDoc?.key) seenDocKeys.add(primaryDoc.key);
+					items.push({
+						id: `plan:${q.id}`,
+						source: 'plan',
+						bucket: q.humanGate || 'reading', // annotate | reading | review
+						bucketLabel: q.humanGateLabel || '待阅读',
+						isNow: !!q._isNow,
+						isOverdue: !!q.time?.isOverdue,
+						planId: q.id,
+						title: q.title,
+						docKey: primaryDoc?.key || '',
+						docTitle: primaryDoc?.title || '',
+						ancestorTitle: q.parentTitle || '',
+						scheduleLabel: q.time?.rangeLabel || '',
+						badgeText: q.time?.badgeText || (q._isNow ? '今日可处理' : '后续排期'),
+						docs,
+						orcaRun: q.orcaRun || getLatestRunFor({ planId: q.id, docKey: primaryDoc?.key || '' }) || null,
+					});
+				}
+			}
+			catch (e) {
+				Zotero.logError(e);
+			}
+		}
+
+		// 2. Orca runs waiting for input or errored
+		let seenPlanIds = new Set(items.map(x => x.planId).filter(Boolean));
+		for (let r of (_runs || [])) {
+			if (r.state !== 'waiting_input' && r.state !== 'error') continue;
+			if (r.planId && seenPlanIds.has(r.planId)) continue;
+			let dKey = r.attachmentKey || r.docKey || '';
+			if (dKey && seenDocKeys.has(dKey)) continue;
+			items.push({
+				id: `run:${r.runId}`,
+				source: 'orca',
+				bucket: r.state === 'error' ? 'error' : 'waiting_input',
+				bucketLabel: r.state === 'error' ? '异常重试' : 'Agent 待回复',
+				isNow: true,
+				isOverdue: false,
+				planId: r.planId || '',
+				runId: r.runId,
+				title: r.title || r.docTitle || r.planTitle || r.runId,
+				docKey: dKey,
+				docTitle: r.docTitle || r.title || '',
+				ancestorTitle: `${r.env} · ${r.repoName || ''}`,
+				scheduleLabel: r.error || r.lastMessage?.slice(0, 80) || '',
+				badgeText: r.state === 'error' ? '异常' : '待回复',
+				docs: dKey ? [{ key: dKey, title: r.docTitle || r.title }] : [],
+				orcaRun: r,
+			});
+		}
+
+		let counts = {
+			total: items.length,
+			annotate: items.filter(x => x.bucket === 'annotate').length,
+			reading: items.filter(x => x.bucket === 'reading').length,
+			review: items.filter(x => x.bucket === 'review').length,
+			agent: items.filter(x => x.bucket === 'waiting_input' || x.bucket === 'error').length,
+		};
+		return { ok: true, counts, items };
+	}
+
+	async function completeLinkedPlan(planId) {
+		if (!planId || !window.ZoteroMindPlan) return { ok: false };
+		let store = await ZoteroMindPlan.ensureLoaded();
+		let node = store.nodes.find(n => n.id === planId);
+		if (!node) return { ok: false };
+		let beforeReady = new Set((ZoteroMindPlan.getExecutionPlan()?.ready || []).map(x => x.id));
+		await ZoteroMindPlan.updateNode(node.id, { status: 'done' }, { origin: 'ui', actor: 'mind-orca', immediatePersist: true });
+		let afterReady = (ZoteroMindPlan.getExecutionPlan()?.ready || []).filter(x => !beforeReady.has(x.id));
+		emitStateChange({ reason: 'plan-completed', planId: node.id, unlockedCount: afterReady.length });
+		showToast(
+			afterReady.length > 0
+				? `已完成「${node.title.slice(0, 26)}」，已解锁 ${afterReady.length} 项下游任务`
+				: `已完成「${node.title.slice(0, 30)}」`,
+			'ok',
+			3600
+		);
+		return { ok: true, planId: node.id, title: node.title, unlockedCount: afterReady.length };
+	}
+
+	// ---- Reader Toolbar State Helper ----
+
+	async function getReaderToolbarState(itemKey) {
+		await ensureLoaded();
+		let resolved = await resolveTarget({ docKey: itemKey, preset: 'pdf-revise' });
+		let docInfo = resolved.docInfo;
+		let lp = resolved.linkedPlanNode;
+		let activeRun = findActiveRunFor({
+			docKey: docInfo?.attachmentKey || itemKey,
+			seriesId: docInfo?.seriesId || '',
+			planId: lp?.id || '',
+		});
+		let latestRun = activeRun || getLatestRunFor({
+			docKey: docInfo?.attachmentKey || itemKey,
+			seriesId: docInfo?.seriesId || '',
+			planId: lp?.id || '',
+		});
+		// Fade out done badge after 24h
+		let displayState = latestRun?.state || 'idle';
+		if (displayState === 'done' && latestRun?.updatedAt) {
+			if ((Date.now() - Date.parse(latestRun.updatedAt)) > 24 * 60 * 60 * 1000) {
+				displayState = 'idle';
+			}
+		}
+		return {
+			itemKey: docInfo?.attachmentKey || itemKey,
+			targetLabel: `${resolved.target.env} · ${resolved.target.repoName || '默认'}`,
+			tier: resolved.tier,
+			revisionCount: docInfo?.revisionCount || 0,
+			totalAnnotations: docInfo?.annotations?.length || 0,
+			linkedPlanId: lp?.id || '',
+			linkedPlanTitle: lp?.title || '',
+			linkedPlanStatus: lp?.status || '',
+			linkedPlanHumanGate: lp?.humanGate || '',
+			canCompletePlan: Boolean(lp && lp.status !== 'done'),
+			state: displayState,
+			activePreset: latestRun?.preset || '',
+			runId: latestRun?.runId || '',
+			elapsedMin: latestRun?.startedAt ? Math.max(0, Math.floor((Date.now() - Date.parse(latestRun.startedAt)) / 60000)) : 0,
+		};
+	}
+
+	// ---- Native Warm-Stone Chrome Popovers (Shared by Reader, Sidebar & Plan View) ----
+
+	function ensureStyles() {
+		if (_styleInjected || typeof document === 'undefined') return;
+		_styleInjected = true;
+		let style = document.createElement('style');
+		style.id = 'zotero-mind-orca-styles';
+		style.textContent = `
+.zmo-backdrop {
+	position: fixed; inset: 0; z-index: 99990;
+	background: transparent;
+}
+.zmo-pop {
+	position: fixed; z-index: 99995;
+	width: 380px; max-width: calc(100vw - 24px); max-height: calc(100vh - 36px);
+	overflow-y: auto;
+	background: #FAF9F5; color: #141413;
+	border: 1px solid #DEDCD1; border-radius: 12px;
+	box-shadow: 0 12px 34px rgba(20,20,19,0.16), 0 2px 6px rgba(20,20,19,0.06);
+	font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+	font-size: 12.5px; line-height: 1.45;
+	padding: 12px 14px;
+}
+.zmo-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.zmo-title { font-weight: 700; font-size: 13.5px; color: #141413; display: flex; align-items: center; gap: 6px; }
+.zmo-tier { font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 99px; background: #F0EEE6; color: #5E5D59; }
+.zmo-close { border: none; background: transparent; color: #73726C; cursor: pointer; font-size: 16px; padding: 0 4px; border-radius: 5px; }
+.zmo-close:hover { background: #F0EEE6; color: #141413; }
+.zmo-tabs { display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 10px; }
+.zmo-tab {
+	border: 1px solid #DEDCD1; background: #F5F4ED; color: #3A3935;
+	border-radius: 7px; padding: 4px 8px; font-size: 11.5px; cursor: pointer; font-weight: 500;
+}
+.zmo-tab.is-active { background: #F7EDE8; border-color: #D97757; color: #B85233; font-weight: 700; }
+.zmo-row { margin-bottom: 9px; }
+.zmo-label { display: block; font-size: 11px; color: #73726C; font-weight: 600; margin-bottom: 3px; }
+.zmo-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.zmo-grid-3 { display: grid; grid-template-columns: 1fr 1.2fr 0.85fr; gap: 6px; }
+.zmo-input, .zmo-select, .zmo-textarea {
+	width: 100%; box-sizing: border-box;
+	background: #FFFFFF; color: #141413;
+	border: 1px solid #D8D5CB; border-radius: 7px;
+	padding: 5px 8px; font-size: 12px; font-family: inherit;
+}
+.zmo-input:focus, .zmo-select:focus, .zmo-textarea:focus { outline: none; border-color: #D97757; }
+.zmo-textarea { min-height: 54px; resize: vertical; }
+.zmo-ann-box {
+	max-height: 120px; overflow-y: auto;
+	background: #F5F4ED; border: 1px solid #E5E2D9; border-radius: 8px;
+	padding: 6px 8px;
+}
+.zmo-ann-item { display: flex; align-items: flex-start; gap: 6px; margin-bottom: 5px; font-size: 11.5px; color: #3A3935; }
+.zmo-ann-item:last-child { margin-bottom: 0; }
+.zmo-ann-pg { font-family: ui-monospace, Menlo, monospace; font-size: 10.5px; color: #73726C; flex-shrink: 0; }
+.zmo-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px solid #E5E2D9; }
+.zmo-btn {
+	border: 1px solid #D8D5CB; background: #FFFFFF; color: #141413;
+	border-radius: 7px; padding: 5px 11px; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.zmo-btn:hover { background: #F0EEE6; }
+.zmo-btn-primary { background: #D97757; border-color: #D97757; color: #FAF9F5; }
+.zmo-btn-primary:hover { background: #C6613F; }
+.zmo-btn-blue { background: #3987E5; border-color: #3987E5; color: #FAF9F5; }
+.zmo-btn-blue:hover { background: #2463AE; }
+.zmo-msg-preview {
+	background: #F5F4ED; border: 1px solid #E5E2D9; border-radius: 8px;
+	padding: 8px 10px; font-size: 11.8px; color: #3A3935;
+	max-height: 160px; overflow-y: auto; white-space: pre-wrap; word-break: break-word;
+}
+.zmo-check-row { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: #5E5D59; cursor: pointer; }
+.zmo-toast {
+	position: fixed; right: 20px; bottom: 20px; z-index: 99999;
+	background: #141413; color: #FAF9F5; padding: 9px 14px; border-radius: 9px;
+	font-size: 12.5px; box-shadow: 0 8px 24px rgba(0,0,0,0.22);
+	display: flex; align-items: center; gap: 10px;
+}
+.zmo-toast.is-ok { background: #3B6147; }
+.zmo-toast.is-err { background: #9F3F5E; }
+/* GPU-only Orca state animations */
+@keyframes zmo-breathe {
+	0%, 100% { transform: scale(1); opacity: 0.92; }
+	50% { transform: scale(1.45); opacity: 0.32; }
+}
+@keyframes zmo-spin {
+	from { transform: rotate(0deg); }
+	to { transform: rotate(360deg); }
+}
+@keyframes zmo-double-pulse {
+	0%, 55%, 100% { opacity: 1; }
+	12%, 30% { opacity: 0.25; }
+	21%, 39% { opacity: 1; }
+}
+.zmo-dot-working { animation: zmo-breathe 2.2s ease-in-out infinite; will-change: transform, opacity; }
+.zmo-dot-dispatching { animation: zmo-spin 1.2s linear infinite; will-change: transform; }
+.zmo-dot-waiting { animation: zmo-double-pulse 3.6s ease-in-out infinite; will-change: opacity; }
+body.zmo-paused-anim .zmo-dot-working,
+body.zmo-paused-anim .zmo-dot-dispatching,
+body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important; }
+@media (prefers-reduced-motion: reduce) {
+	.zmo-dot-working, .zmo-dot-dispatching, .zmo-dot-waiting { animation: none !important; }
+}
+`;
+		document.documentElement.appendChild(style);
+	}
+
+	function showToast(msg, variant = 'info', durationMs = 3200) {
+		ensureStyles();
+		let el = document.createElement('div');
+		el.className = `zmo-toast${variant === 'ok' ? ' is-ok' : (variant === 'err' ? ' is-err' : '')}`;
+		el.textContent = msg;
+		document.documentElement.appendChild(el);
+		setTimeout(() => { try { el.remove(); } catch (_) {} }, durationMs);
+	}
+
+	function closeOverlay() {
+		if (_activeOverlay) {
+			try { _activeOverlay.remove(); } catch (_) {}
+			_activeOverlay = null;
+		}
+	}
+
+	function positionPopover(pop, anchorX, anchorY) {
+		let vw = window.innerWidth || 1200;
+		let vh = window.innerHeight || 800;
+		let w = pop.offsetWidth || 380;
+		let h = pop.offsetHeight || 360;
+		let left = Math.max(12, Math.min(vw - w - 12, (anchorX || vw / 2) - w / 2));
+		let top = Math.max(12, Math.min(vh - h - 12, anchorY || 72));
+		pop.style.left = `${Math.round(left)}px`;
+		pop.style.top = `${Math.round(top)}px`;
+	}
+
+	function el(tag, attrs = {}, ...children) {
+		let node = document.createElement(tag);
+		for (let [k, v] of Object.entries(attrs || {})) {
+			if (v === null || v === undefined || v === false) continue;
+			if (k === 'className') node.className = v;
+			else if (k === 'textContent') node.textContent = v;
+			else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
+			else node.setAttribute(k, String(v));
+		}
+		for (let c of children.flat()) {
+			if (c === null || c === undefined || c === false) continue;
+			node.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+		}
+		return node;
+	}
+
+	async function openTriggerPopover({ docKey = '', planId = '', preset = '', anchorX = null, anchorY = null, instant = false } = {}) {
+		await ensureLoaded();
+		ensureStyles();
+
+		let kind = planId && !docKey ? 'plan' : 'doc';
+		let activePreset = preset || (kind === 'plan' ? 'plan-execute' : 'pdf-revise');
+
+		// Instant zero-popup mode (Shift+click or clickMode === 'instant')
+		if (instant || _config.ui.clickMode === 'instant') {
+			try {
+				let res = await trigger({ kind, docKey, planId, preset: activePreset });
+				showToast(`已派发到 ${res.run.env} · ${res.run.title}`, 'ok');
+				return res;
+			}
+			catch (e) {
+				if (e?.code === 'ACTIVE_RUN_EXISTS' && e.activeRun) {
+					return openRunInspector(e.activeRun.runId, { anchorX, anchorY });
+				}
+				showToast(`派发失败：${e?.message || e}`, 'err', 4800);
+				return null;
+			}
+		}
+
+		// If there is already an active run for this exact doc/plan and user clicked general status, show inspector
+		let resolved = await resolveTarget({ docKey, planId, preset: activePreset });
+		let effectivePlanNode = resolved.linkedPlanNode;
+		if (activePreset === 'pdf-to-code' && docKey && !planId) {
+			effectivePlanNode = await resolvePlanForPdfToCode(docKey, resolved.docInfo, '');
+		}
+
+		let activeExisting = findActiveRunFor({
+			docKey: resolved.docInfo?.attachmentKey || docKey,
+			seriesId: resolved.docInfo?.seriesId || '',
+			planId: effectivePlanNode?.id || planId,
+		});
+
+		closeOverlay();
+		let wrap = el('div', { className: 'zmo-backdrop' });
+		let pop = el('div', { className: 'zmo-pop' });
+		wrap.appendChild(pop);
+		wrap.addEventListener('mousedown', (e) => {
+			if (e.target === wrap) closeOverlay();
+		});
+
+		let selectedEnv = resolved.target.env;
+		let selectedRepoName = resolved.target.repoName;
+		let selectedRepoId = resolved.target.repoId;
+		let selectedWorktreePath = resolved.target.worktreePath;
+		let selectedAgent = resolved.target.agent;
+		let selectedModel = resolved.target.model;
+		let selectedEffort = resolved.target.effort;
+		let selectedPlanId = effectivePlanNode?.id || planId || '';
+		let autoCloseGate = false;
+		let rememberBinding = false;
+		let selectedRevKeys = new Set((resolved.docInfo?.annotations || []).filter(a => a.isRevision).map(a => a.key));
+
+		let titleInput = el('input', {
+			className: 'zmo-input',
+			type: 'text',
+			value: buildSessionTitle({ preset: activePreset, planNode: effectivePlanNode, docInfo: resolved.docInfo }),
+			placeholder: 'Orca 会话标题（默认与 Plan 卡片一致）',
+		});
+		let noteInput = el('textarea', {
+			className: 'zmo-textarea',
+			placeholder: '可选补充指令（如：重点重画第 3 张图 / 顺便补单测）· Cmd+Enter 发射',
+		});
+
+		let envSelect = el('select', { className: 'zmo-select' });
+		for (let ev of ['1002', '1003', 'local']) {
+			let opt = el('option', { value: ev }, ev === 'local' ? 'local (本机 1001)' : `${ev} (远端算力机)`);
+			if (ev === selectedEnv) opt.selected = true;
+			envSelect.appendChild(opt);
+		}
+		let repoSelect = el('select', { className: 'zmo-select' });
+		repoSelect.appendChild(el('option', { value: `${selectedRepoId}||${selectedRepoName}||${selectedWorktreePath}` }, selectedRepoName || selectedWorktreePath || '默认目录'));
+
+		let agentSelect = el('select', { className: 'zmo-select' });
+		for (let ag of ['antigravity', 'dsh', 'claude', 'codex', 'pi']) {
+			let opt = el('option', { value: ag }, ag);
+			if (ag === selectedAgent) opt.selected = true;
+			agentSelect.appendChild(opt);
+		}
+
+		let modelSelect = el('select', { className: 'zmo-select' });
+		let effortSelect = el('select', { className: 'zmo-select' });
+
+		function populateModelsFromCache() {
+			modelSelect.replaceChildren();
+			effortSelect.replaceChildren();
+			let cachedAgents = _modelsCache?.[selectedEnv]?.agents || [];
+			let agentEntry = cachedAgents.find(a => a.agent === selectedAgent);
+			let models = agentEntry?.models || [];
+			if (!models.length) {
+				models = [
+					{ id: 'gemini-4-neon', label: 'Gemini Neon', efforts: [{ value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }, { value: 'xhigh', label: 'Extra' }] },
+					{ id: 'gemini-4-carbon', label: 'Gemini Carbon', efforts: [{ value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }] },
+				];
+			}
+			modelSelect.appendChild(el('option', { value: '' }, '宿主默认模型'));
+			for (let m of models) {
+				let opt = el('option', { value: m.id }, m.label || m.id);
+				if (m.id === selectedModel) opt.selected = true;
+				modelSelect.appendChild(opt);
+			}
+			let curModelObj = models.find(m => m.id === modelSelect.value) || models[0];
+			let efforts = curModelObj?.efforts?.length
+				? curModelObj.efforts
+				: [{ value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }, { value: 'xhigh', label: 'Extra' }];
+			effortSelect.appendChild(el('option', { value: '' }, '默认强度'));
+			for (let ef of efforts) {
+				let opt = el('option', { value: ef.value }, ef.label || ef.value);
+				if (ef.value === selectedEffort) opt.selected = true;
+				effortSelect.appendChild(opt);
+			}
+		}
+
+		async function refreshReposDropdown(ev) {
+			try {
+				let disc = await discover(ev);
+				repoSelect.replaceChildren();
+				for (let r of disc.repos) {
+					let val = `${r.id}||${r.name}||${r.path}`;
+					let opt = el('option', { value: val }, `${r.name} (${r.kind})`);
+					if (r.id === selectedRepoId || r.name === selectedRepoName) opt.selected = true;
+					repoSelect.appendChild(opt);
+				}
+				if (repoSelect.value) {
+					let [rid, rname, rpath] = repoSelect.value.split('||');
+					selectedRepoId = rid;
+					selectedRepoName = rname;
+					selectedWorktreePath = rpath;
+				}
+			}
+			catch (_) {}
+		}
+
+		envSelect.addEventListener('change', () => {
+			selectedEnv = envSelect.value;
+			selectedRepoId = '';
+			selectedRepoName = '';
+			selectedWorktreePath = '';
+			void refreshReposDropdown(selectedEnv);
+			populateModelsFromCache();
+			void getModels(selectedEnv, { backgroundRefresh: true });
+		});
+		repoSelect.addEventListener('change', () => {
+			let [rid, rname, rpath] = String(repoSelect.value || '').split('||');
+			selectedRepoId = rid || '';
+			selectedRepoName = rname || '';
+			selectedWorktreePath = rpath || '';
+		});
+		agentSelect.addEventListener('change', () => {
+			selectedAgent = agentSelect.value;
+			populateModelsFromCache();
+		});
+		modelSelect.addEventListener('change', () => {
+			selectedModel = modelSelect.value;
+			populateModelsFromCache();
+		});
+		effortSelect.addEventListener('change', () => {
+			selectedEffort = effortSelect.value;
+		});
+
+		populateModelsFromCache();
+		void refreshReposDropdown(selectedEnv);
+		void getModels(selectedEnv, { backgroundRefresh: true });
+
+		// Preset tabs
+		let presetKeys = docKey
+			? ['pdf-revise', 'pdf-to-code', 'pdf-discuss', 'pdf-export-feishu']
+			: ['plan-execute', 'pdf-revise', 'pdf-to-code'];
+		let tabsWrap = el('div', { className: 'zmo-tabs' });
+		function renderTabs() {
+			tabsWrap.replaceChildren();
+			for (let pk of presetKeys) {
+				let btn = el('button', {
+					type: 'button',
+					className: `zmo-tab${activePreset === pk ? ' is-active' : ''}`,
+					onClick: () => {
+						activePreset = pk;
+						let pp = _config.presets?.[pk];
+						if (pp?.model) selectedModel = pp.model;
+						if (pp?.effort) selectedEffort = pp.effort;
+						populateModelsFromCache();
+						titleInput.value = buildSessionTitle({ preset: activePreset, planNode: effectivePlanNode, docInfo: resolved.docInfo });
+						renderTabs();
+					},
+				}, PRESET_META[pk]?.label || pk);
+				tabsWrap.appendChild(btn);
+			}
+		}
+		renderTabs();
+
+		// Active run warning banner if one is already running
+		let activeBanner = null;
+		if (activeExisting) {
+			activeBanner = el('div', { className: 'zmo-row' },
+				el('div', {
+					className: 'zmo-msg-preview',
+					style: 'background:#F7EDE8; border-color:#D97757; color:#B85233;',
+				},
+				`当前已有运行中的会话「${activeExisting.title}」（${activeExisting.env} · ${activeExisting.state}）。`,
+				el('div', { style: 'margin-top:6px; display:flex; gap:6px;' },
+					el('button', {
+						type: 'button',
+						className: 'zmo-btn',
+						onClick: () => openRunInspector(activeExisting.runId, { anchorX, anchorY }),
+					}, '查看进度 / 追问'),
+					el('button', {
+						type: 'button',
+						className: 'zmo-btn',
+						onClick: () => void openInOrca(activeExisting.runId),
+					}, '切去 Orca')
+				))
+			);
+		}
+
+		// Annotation pre-classification list (for PDF presets)
+		let annSection = null;
+		if (resolved.docInfo && resolved.docInfo.annotations.length > 0) {
+			let listEl = el('div', { className: 'zmo-ann-box' });
+			for (let a of resolved.docInfo.annotations.slice(0, 25)) {
+				let cb = el('input', { type: 'checkbox' });
+				cb.checked = selectedRevKeys.has(a.key);
+				cb.addEventListener('change', () => {
+					if (cb.checked) selectedRevKeys.add(a.key);
+					else selectedRevKeys.delete(a.key);
+				});
+				let snippet = a.comment || a.text || `${a.type} 标注`;
+				listEl.appendChild(
+					el('label', { className: 'zmo-ann-item' },
+						cb,
+						el('span', { className: 'zmo-ann-pg' }, `p.${a.pageLabel}`),
+						el('span', {}, snippet.slice(0, 72))
+					)
+				);
+			}
+			annSection = el('div', { className: 'zmo-row' },
+				el('span', { className: 'zmo-label' }, `批注预分类（勾选=待修订/执行，未勾=认可保留 · 共 ${resolved.docInfo.annotations.length} 条）`),
+				listEl
+			);
+		}
+
+		let rememberCb = el('input', { type: 'checkbox' });
+		rememberCb.addEventListener('change', () => { rememberBinding = rememberCb.checked; });
+
+		let gateCbWrap = null;
+		if (effectivePlanNode?.humanGate) {
+			let gcb = el('input', { type: 'checkbox' });
+			gcb.addEventListener('change', () => { autoCloseGate = gcb.checked; });
+			gateCbWrap = el('label', { className: 'zmo-check-row', style: 'margin-bottom:6px;' },
+				gcb,
+				`修订完成后自动放行门禁「${effectivePlanNode.title.slice(0, 24)}」`
+			);
+		}
+
+		async function doSubmit() {
+			try {
+				let overrideTarget = {
+					env: selectedEnv,
+					repoId: selectedRepoId,
+					repoName: selectedRepoName,
+					worktreePath: selectedWorktreePath,
+					agent: selectedAgent,
+					model: modelSelect.value || '',
+					effort: effortSelect.value || '',
+				};
+				if (rememberBinding) {
+					if (selectedPlanId) {
+						await bindTarget({ scope: 'plan', ref: selectedPlanId, target: overrideTarget });
+					}
+					else if (docKey) {
+						await bindTarget({ scope: 'doc', ref: docKey, target: overrideTarget });
+					}
+				}
+				closeOverlay();
+				let res = await trigger({
+					kind,
+					docKey,
+					planId: selectedPlanId,
+					preset: activePreset,
+					target: overrideTarget,
+					title: titleInput.value.trim(),
+					note: noteInput.value.trim(),
+					autoCloseGate,
+					forceNew: !!activeExisting,
+					selectedRevisionKeys: resolved.docInfo ? Array.from(selectedRevKeys) : null,
+				});
+				showToast(`已派发至 ${res.run.env} · ${res.run.title}`, 'ok');
+			}
+			catch (e) {
+				showToast(`派发失败：${e?.message || e}`, 'err', 4800);
+			}
+		}
+
+		noteInput.addEventListener('keydown', (e) => {
+			if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+				e.preventDefault();
+				void doSubmit();
+			}
+		});
+
+		pop.append(
+			el('div', { className: 'zmo-head' },
+				el('div', { className: 'zmo-title' },
+					'派发到 Orca',
+					el('span', { className: 'zmo-tier', title: resolved.reason }, `${resolved.tier} · ${resolved.reason.slice(0, 18)}`)
+				),
+				el('button', { type: 'button', className: 'zmo-close', onClick: closeOverlay }, '×')
+			),
+			activeBanner,
+			tabsWrap,
+			el('div', { className: 'zmo-row zmo-grid-2' },
+				el('div', {}, el('span', { className: 'zmo-label' }, '目标机器'), envSelect),
+				el('div', {}, el('span', { className: 'zmo-label' }, '目标项目仓库'), repoSelect)
+			),
+			el('div', { className: 'zmo-row zmo-grid-3' },
+				el('div', {}, el('span', { className: 'zmo-label' }, '执行引擎'), agentSelect),
+				el('div', {}, el('span', { className: 'zmo-label' }, '模型'), modelSelect),
+				el('div', {}, el('span', { className: 'zmo-label' }, '思考强度'), effortSelect)
+			),
+			el('div', { className: 'zmo-row' },
+				el('span', { className: 'zmo-label' }, 'Orca 标签页标题（默认与 Plan 卡片一致）'),
+				titleInput
+			),
+			annSection,
+			el('div', { className: 'zmo-row' },
+				el('span', { className: 'zmo-label' }, '临时补充指令'),
+				noteInput
+			),
+			gateCbWrap,
+			el('div', { className: 'zmo-foot' },
+				el('label', { className: 'zmo-check-row' }, rememberCb, '记住绑定到此项目/文档'),
+				el('div', { style: 'display:flex; gap:6px;' },
+					el('button', { type: 'button', className: 'zmo-btn', onClick: closeOverlay }, '取消'),
+					el('button', {
+						type: 'button',
+						className: activePreset === 'pdf-to-code' ? 'zmo-btn zmo-btn-blue' : 'zmo-btn zmo-btn-primary',
+						onClick: () => void doSubmit(),
+					}, activeExisting ? '强制新开 Tab' : '异步发射')
+				)
+			)
+		);
+
+		document.documentElement.appendChild(wrap);
+		_activeOverlay = wrap;
+		positionPopover(pop, anchorX, anchorY);
+		noteInput.focus();
+		return true;
+	}
+
+	async function openRunInspector(runId, { anchorX = null, anchorY = null } = {}) {
+		await ensureLoaded();
+		ensureStyles();
+		let run = _runs.find(r => r.runId === runId || r.orcaSessionId === runId);
+		if (!run) {
+			showToast('未找到对应的 Orca 运行记录', 'err');
+			return null;
+		}
+		closeOverlay();
+
+		let wrap = el('div', { className: 'zmo-backdrop' });
+		let pop = el('div', { className: 'zmo-pop' });
+		wrap.appendChild(pop);
+		wrap.addEventListener('mousedown', (e) => { if (e.target === wrap) closeOverlay(); });
+
+		let replyInput = el('input', {
+			className: 'zmo-input',
+			type: 'text',
+			placeholder: '向此 Orca 会话追加一句指令（Enter 发送）…',
+		});
+		let msgBox = el('div', { className: 'zmo-msg-preview' },
+			run.error
+				? `错误：${run.error}`
+				: (run.lastMessage || '远端 Agent 正在执行，尚未返回最新回复…')
+		);
+
+		async function doSend() {
+			let txt = replyInput.value.trim();
+			if (!txt) return;
+			try {
+				await sendToRun(run.runId, txt);
+				replyInput.value = '';
+				showToast('指令已发送至 Orca 会话', 'ok');
+				closeOverlay();
+			}
+			catch (e) {
+				showToast(`发送失败：${e?.message || e}`, 'err', 4200);
+			}
+		}
+
+		replyInput.addEventListener('keydown', (e) => {
+			if (e.key === 'Enter') {
+				e.preventDefault();
+				void doSend();
+			}
+		});
+
+		let elapsed = run.startedAt ? Math.max(0, Math.floor((Date.now() - Date.parse(run.startedAt)) / 60000)) : 0;
+
+		pop.append(
+			el('div', { className: 'zmo-head' },
+				el('div', { className: 'zmo-title' },
+					run.title || run.runId,
+					el('span', { className: 'zmo-tier' }, `${run.env} · ${run.state}`)
+				),
+				el('button', { type: 'button', className: 'zmo-close', onClick: closeOverlay }, '×')
+			),
+			el('div', { className: 'zmo-row', style: 'font-size:11.5px; color:#5E5D59;' },
+				`${run.repoName || run.worktreePath} · ${run.agent}${run.model ? ` / ${run.model}` : ''}${run.effort ? ` (${run.effort})` : ''} · 已耗时 ${elapsed} 分钟`
+			),
+			el('div', { className: 'zmo-row' },
+				el('span', { className: 'zmo-label' }, '最新输出摘要'),
+				msgBox
+			),
+			run.orcaSessionId ? el('div', { className: 'zmo-row', style: 'display:flex; gap:6px;' },
+				replyInput,
+				el('button', { type: 'button', className: 'zmo-btn zmo-btn-primary', onClick: () => void doSend() }, '发送')
+			) : null,
+			el('div', { className: 'zmo-foot' },
+				el('div', { style: 'display:flex; gap:6px;' },
+					el('button', {
+						type: 'button',
+						className: 'zmo-btn',
+						onClick: async () => {
+							await syncActiveRuns({ runId: run.runId });
+							msgBox.textContent = run.error ? `错误：${run.error}` : (run.lastMessage || '已刷新，暂无新消息');
+						},
+					}, '刷新状态'),
+					run.state === 'error' ? el('button', {
+						type: 'button',
+						className: 'zmo-btn zmo-btn-primary',
+						onClick: async () => {
+							closeOverlay();
+							await trigger({
+								kind: run.kind,
+								docKey: run.attachmentKey || run.docKey,
+								planId: run.planId,
+								preset: run.preset,
+								forceNew: true,
+								retryOperationId: run.operationId || '',
+							});
+							showToast('已重新派发到 Orca', 'ok');
+						},
+					}, '重试') : null
+				),
+				el('div', { style: 'display:flex; gap:6px;' },
+					el('button', {
+						type: 'button',
+						className: 'zmo-btn',
+						onClick: () => void openInOrca(run.runId),
+					}, '在 Orca 中打开'),
+					el('button', {
+						type: 'button',
+						className: 'zmo-btn',
+						onClick: () => openTriggerPopover({
+							docKey: run.attachmentKey || run.docKey,
+							planId: run.planId,
+							preset: run.preset,
+							anchorX,
+							anchorY,
+						}),
+					}, '新开 Tab')
+				)
+			)
+		);
+
+		document.documentElement.appendChild(wrap);
+		_activeOverlay = wrap;
+		positionPopover(pop, anchorX, anchorY);
+		return true;
+	}
+
+	async function launchCurrentWave({ parentId = '', anchorX = null, anchorY = null } = {}) {
+		await ensureLoaded();
+		ensureStyles();
+		if (!window.ZoteroMindPlan) return null;
+		await ZoteroMindPlan.ensureLoaded();
+		let exec = ZoteroMindPlan.getExecutionPlan({ parentId: parentId || null });
+		let ready = (exec?.ready || []).filter(n => !n.execution?.humanGate);
+		if (!ready.length) {
+			let waitingH = exec?.waitingHuman?.length || 0;
+			showToast(
+				waitingH > 0
+					? `当前无自动就绪任务，有 ${waitingH} 项停在人工门禁等待处理`
+					: '当前没有可并行拉起的就绪卡片',
+				'info',
+				4200
+			);
+			return null;
+		}
+
+		// Filter out same-worktree conflicts (take first per worktree)
+		let seenWt = new Set();
+		let waveBatch = [];
+		let skippedConflict = [];
+		for (let n of ready) {
+			if (n.worktree) {
+				let key = n.worktree.toLowerCase();
+				if (seenWt.has(key)) {
+					skippedConflict.push(n);
+					continue;
+				}
+				seenWt.add(key);
+			}
+			waveBatch.push(n);
+		}
+
+		closeOverlay();
+		let wrap = el('div', { className: 'zmo-backdrop' });
+		let pop = el('div', { className: 'zmo-pop', style: 'width:420px;' });
+		wrap.appendChild(pop);
+		wrap.addEventListener('mousedown', (e) => { if (e.target === wrap) closeOverlay(); });
+
+		let selectedIds = new Set(waveBatch.map(n => n.id));
+		let listBox = el('div', { className: 'zmo-ann-box', style: 'max-height:220px;' });
+		for (let n of waveBatch) {
+			let cb = el('input', { type: 'checkbox' });
+			cb.checked = true;
+			cb.addEventListener('change', () => {
+				if (cb.checked) selectedIds.add(n.id);
+				else selectedIds.delete(n.id);
+			});
+			listBox.appendChild(
+				el('label', { className: 'zmo-ann-item' },
+					cb,
+					el('div', {},
+						el('div', { style: 'font-weight:600; color:#141413;' }, n.title),
+						el('div', { style: 'font-size:10.8px; color:#73726C;' },
+							`${n.worktree ? `worktree: ${n.worktree} · ` : ''}${n.parallelGroup ? `并行组: ${n.parallelGroup}` : '独立 Tab'}`
+						)
+					)
+				)
+			);
+		}
+
+		pop.append(
+			el('div', { className: 'zmo-head' },
+				el('div', { className: 'zmo-title' }, `⚡ 一键拉起当前 Wave（${waveBatch.length} 张卡）`),
+				el('button', { type: 'button', className: 'zmo-close', onClick: closeOverlay }, '×')
+			),
+			el('div', { className: 'zmo-row', style: 'font-size:11.5px; color:#5E5D59;' },
+				`前置依赖均已满足、已自动跳过人工门禁${skippedConflict.length ? `及 ${skippedConflict.length} 项同 worktree 冲突` : ''}，每张卡将按继承的项目与模型配置各开一个独立 Orca Tab。`
+			),
+			el('div', { className: 'zmo-row' }, listBox),
+			el('div', { className: 'zmo-foot' },
+				el('span', { style: 'font-size:11px; color:#73726C;' }, `人工门禁中：${exec?.waitingHuman?.length || 0} 项`),
+				el('div', { style: 'display:flex; gap:6px;' },
+					el('button', { type: 'button', className: 'zmo-btn', onClick: closeOverlay }, '取消'),
+					el('button', {
+						type: 'button',
+						className: 'zmo-btn zmo-btn-primary',
+						onClick: async () => {
+							closeOverlay();
+							let launched = 0;
+							let failed = 0;
+							for (let id of selectedIds) {
+								try {
+									await trigger({ kind: 'plan', planId: id, preset: 'plan-execute' });
+									launched++;
+								}
+								catch (_) {
+									failed++;
+								}
+							}
+							showToast(`Wave 已并发派发 ${launched} 个 Orca Tab${failed ? `（${failed} 项跳过/失败）` : ''}`, failed ? 'info' : 'ok', 4200);
+						},
+					}, `并发拉起 (${selectedIds.size})`)
+				)
+			)
+		);
+
+		document.documentElement.appendChild(wrap);
+		_activeOverlay = wrap;
+		positionPopover(pop, anchorX, anchorY);
+		return true;
+	}
+
+	// ---- Init & Lifecycle ----
+
+	function init() {
+		if (_initialized) return;
+		_initialized = true;
+		ensureStyles();
+		if (typeof document !== 'undefined') {
+			document.addEventListener('visibilitychange', () => {
+				if (document.body) {
+					document.body.classList.toggle('zmo-paused-anim', !!document.hidden);
+				}
+				if (!document.hidden && getActiveRuns().length) {
+					void syncActiveRuns();
+				}
+				else {
+					scheduleNextPollIfNeeded();
+				}
+			});
+		}
+		if (typeof window !== 'undefined') {
+			window.addEventListener('focus', () => {
+				if (document.body) document.body.classList.remove('zmo-paused-anim');
+				if (getActiveRuns().length) void syncActiveRuns();
+			});
+			window.addEventListener('blur', () => {
+				scheduleNextPollIfNeeded();
+			});
+		}
+		void ensureLoaded();
+	}
+
+	if (typeof window !== 'undefined') {
+		window.addEventListener('load', () => {
+			try { init(); } catch (e) { Zotero.logError(e); }
+		}, { once: true });
+	}
+
+	return {
+		init,
+		ensureLoaded,
+		subscribe,
+		getConfig: async () => (await ensureLoaded()).config,
+		getRuns: async ({ activeOnly = false, ref = '', limit = 50 } = {}) => {
+			await ensureLoaded();
+			let list = activeOnly ? getActiveRuns() : [..._runs];
+			if (ref) {
+				let r = String(ref).trim();
+				list = list.filter(x => x.runId === r || x.orcaSessionId === r || x.docKey === r || x.attachmentKey === r || x.planId === r || x.seriesId === r);
+			}
+			return list.slice(0, Math.max(1, Math.min(200, Number(limit) || 50)));
+		},
+		getHealth,
+		discover,
+		getModels,
+		resolveTarget,
+		bindTarget,
+		unbindTarget,
+		listPrompts,
+		getPromptTemplate,
+		setPromptTemplate,
+		trigger,
+		sendToRun,
+		readRun,
+		syncActiveRuns,
+		openInOrca,
+		notifyExternalWrite,
+		getWaitingQueue,
+		completeLinkedPlan,
+		getReaderToolbarState,
+		getLatestRunFor,
+		findActiveRunFor,
+		openTriggerPopover,
+		openRunInspector,
+		launchCurrentWave,
+		showToast,
+		PRESET_META,
+		VALID_STATES,
+	};
+})();

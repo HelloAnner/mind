@@ -339,6 +339,54 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		return out;
 	}
 
+	function normalizeOrcaTarget(raw) {
+		if (!raw || typeof raw !== 'object') return null;
+		let env = String(raw.env || '').trim();
+		let repoId = String(raw.repoId || '').trim();
+		let repoName = String(raw.repoName || '').trim();
+		let worktreePath = String(raw.worktreePath || '').trim();
+		let agent = String(raw.agent || '').trim();
+		let model = String(raw.model || '').trim();
+		let effort = String(raw.effort || '').trim();
+		let surface = String(raw.surface || '').trim();
+		if (!env && !repoId && !repoName && !worktreePath && !agent && !model && !effort && !surface) return null;
+		let out = {};
+		if (env) out.env = env;
+		if (repoId) out.repoId = repoId;
+		if (repoName) out.repoName = repoName;
+		if (worktreePath) out.worktreePath = worktreePath;
+		if (agent) out.agent = agent;
+		if (model) out.model = model;
+		if (effort) out.effort = effort;
+		if (surface === 'chat' || surface === 'terminal') out.surface = surface;
+		return out;
+	}
+
+	function normalizeOrcaRun(raw) {
+		if (!raw || typeof raw !== 'object') return null;
+		let runId = String(raw.runId || '').trim();
+		let orcaSessionId = String(raw.orcaSessionId || '').trim();
+		let state = String(raw.state || '').trim();
+		if (!runId && !orcaSessionId && !state) return null;
+		return {
+			runId,
+			env: String(raw.env || '').trim(),
+			orcaSessionId,
+			worktreeId: String(raw.worktreeId || '').trim(),
+			repoName: String(raw.repoName || '').trim(),
+			preset: String(raw.preset || '').trim(),
+			agent: String(raw.agent || '').trim(),
+			model: String(raw.model || '').trim(),
+			effort: String(raw.effort || '').trim(),
+			state: ['idle', 'dispatching', 'working', 'waiting_input', 'done', 'error', 'stale'].includes(state) ? state : 'idle',
+			title: String(raw.title || '').trim(),
+			lastMessage: String(raw.lastMessage || '').slice(0, 600),
+			error: String(raw.error || '').slice(0, 300),
+			startedAt: raw.startedAt || null,
+			updatedAt: raw.updatedAt || null,
+		};
+	}
+
 	function normalizeNode(n, idx = 0) {
 		if (!n || typeof n !== 'object' || !n.id) return null;
 		let status = VALID_STATUSES.has(n.status) ? n.status : 'todo';
@@ -363,6 +411,8 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			parallelGroup: String(n.parallelGroup ?? '').trim(),
 			worktree: String(n.worktree ?? '').trim(),
 			humanGate: normalizeHumanGate(n.humanGate),
+			orcaTarget: normalizeOrcaTarget(n.orcaTarget),
+			orcaRun: normalizeOrcaRun(n.orcaRun),
 			order: Number.isFinite(Number(n.order)) ? Number(n.order) : idx,
 			rev: Number.isFinite(Number(n.rev)) && Number(n.rev) >= 1 ? Math.round(Number(n.rev)) : 1,
 			updatedBy: String(n.updatedBy || 'ui'),
@@ -1237,6 +1287,8 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		parallelGroup = '',
 		worktree = '',
 		humanGate = '',
+		orcaTarget = null,
+		orcaRun = null,
 		measuredSizes = null,
 		origin = 'ui',
 		actor = 'ui',
@@ -1285,6 +1337,8 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			parallelGroup: String(parallelGroup || '').trim(),
 			worktree: String(worktree || '').trim(),
 			humanGate: normalizeHumanGate(humanGate),
+			orcaTarget: normalizeOrcaTarget(orcaTarget),
+			orcaRun: normalizeOrcaRun(orcaRun),
 			order: nextOrder,
 			rev: 1,
 			updatedBy: String(actor || (origin === 'ui' ? 'ui' : 'cli')),
@@ -1429,6 +1483,12 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		}
 		if (patch.humanGate !== undefined) {
 			node.humanGate = normalizeHumanGate(patch.humanGate);
+		}
+		if (patch.orcaTarget !== undefined) {
+			node.orcaTarget = normalizeOrcaTarget(patch.orcaTarget);
+		}
+		if (patch.orcaRun !== undefined) {
+			node.orcaRun = normalizeOrcaRun(patch.orcaRun);
 		}
 		if (patch.dependsOn !== undefined) {
 			let idSet = new Set(_store.nodes.map(n => n.id));

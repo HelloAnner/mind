@@ -160,3 +160,31 @@ export function IconVocab20() {
 		</svg>
 	);
 }
+
+export function IconOrcaRevise20() {
+	return (
+		<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 20 20" fill="none">
+			<path d="M13.8 3.6l2.6 2.6-8.3 8.3-3.4.8.8-3.4 8.3-8.3Z" stroke="currentColor" strokeWidth="1.45" strokeLinejoin="round"/>
+			<path d="M12.2 5.2l2.6 2.6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"/>
+			<path d="M4.2 16.8h11.6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"/>
+		</svg>
+	);
+}
+
+export function IconOrcaCode20() {
+	return (
+		<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 20 20" fill="none">
+			<path d="M7.2 6.2L3.4 10l3.8 3.8M12.8 6.2L16.6 10l-3.8 3.8M11.2 4.6L8.8 15.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+		</svg>
+	);
+}
+
+export function IconOrcaMore20() {
+	return (
+		<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 20 20" fill="none">
+			<circle cx="5.2" cy="10" r="1.4" fill="currentColor"/>
+			<circle cx="10" cy="10" r="1.4" fill="currentColor"/>
+			<circle cx="14.8" cy="10" r="1.4" fill="currentColor"/>
+		</svg>
+	);
+}

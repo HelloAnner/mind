@@ -117,6 +117,8 @@ class Reader {
 		this._onToggleContextPane = options.onToggleContextPane;
 		this._onCopyTitle = options.onCopyTitle;
 		this._onCopyFile = options.onCopyFile;
+		this._getOrcaState = options.getOrcaState;
+		this._onOrcaAction = options.onOrcaAction;
 		this._onToolbarShiftTab = options.onToolbarShiftTab;
 		this._onIframeTab = options.onIframeTab;
 		this._onBringReaderToFront = options.onBringReaderToFront;
@@ -530,6 +532,8 @@ class Reader {
 						onToggleContextPane={this._onToggleContextPane}
 						onCopyTitle={this._onCopyTitle}
 						onCopyFile={this._onCopyFile}
+						getOrcaState={this._getOrcaState}
+						onOrcaAction={this._onOrcaAction}
 						onChangeTextSelectionAnnotationMode={this.setTextSelectionAnnotationMode.bind(this)}
 						onCloseOverlayPopup={this._handleOverlayPopupClose.bind(this)}
 						onChangeSplitType={(type) => {
