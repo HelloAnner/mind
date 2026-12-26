@@ -250,7 +250,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			},
 			presets: {
 				'pdf-revise': { model: 'gemini-4-neon', effort: 'high' },
-				'plan-execute': { model: 'gemini-4-neon', effort: 'xhigh' },
+				'plan-execute': { model: 'gemini-4-neon', effort: 'high' },
 				'action-brief-pdf': { model: 'gemini-4-neon', effort: 'high' },
 				'pdf-discuss': { model: 'gemini-4-neon', effort: 'medium' },
 				'pdf-to-code': { agent: 'antigravity', model: 'gemini-4-neon', effort: 'high' },
@@ -2263,12 +2263,12 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				}
 			}
 
-			const buildChatLaunchArgs = () => {
+			const buildChatLaunchArgs = (effortOverride = target.effort) => {
 				if (useWorktreeCreate) {
 					let args = ['worktree', 'create', '--repo', `id:${target.repoId}`, '--name', run.worktreeSlug, '--agent', target.agent, '--no-parent', '--surface', 'chat', '--prompt', prompt, '--json'];
 					if (target.model) {
 						args.push('--model', target.model);
-						if (target.effort) args.push('--effort', target.effort);
+						if (effortOverride) args.push('--effort', effortOverride);
 					}
 					if (focus) args.push('--activate');
 					if (retryOperationId) args.push('--retry-launch', retryOperationId);
@@ -2288,7 +2288,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				if (wtSelector) args.push('--worktree', wtSelector);
 				if (target.model) {
 					args.push('--model', target.model);
-					if (target.effort) args.push('--effort', target.effort);
+					if (effortOverride) args.push('--effort', effortOverride);
 				}
 				if (focus) args.push('--focus');
 				if (retryOperationId) args.push('--retry-launch', retryOperationId);
@@ -2297,13 +2297,31 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 
 			// Strictly Chat-only launch: remote hosts (1002/1003) invoke their own local Orca CLI over SSH so Orca opens
 			// a native structured Chat Tab synced into 1001 Orca Desktop; never silently fall back to Terminal.
-			let chatReq = buildChatLaunchArgs();
+			const invokeChatLaunch = async (effortVal) => {
+				let chatReq = buildChatLaunchArgs(effortVal);
+				if (target.env && target.env !== 'local') {
+					return runRemoteHostOrca(target.env, chatReq.args, { timeoutMs: chatReq.timeoutMs });
+				}
+				return runOrca(chatReq.args, { env: 'local', timeoutMs: chatReq.timeoutMs });
+			};
+
 			let res;
-			if (target.env && target.env !== 'local') {
-				res = await runRemoteHostOrca(target.env, chatReq.args, { timeoutMs: chatReq.timeoutMs });
+			try {
+				res = await invokeChatLaunch(target.effort);
 			}
-			else {
-				res = await runOrca(chatReq.args, { env: 'local', timeoutMs: chatReq.timeoutMs });
+			catch (launchErr) {
+				let msg = String(launchErr?.message || '');
+				// Auto-downgrade unsupported effort (e.g. xhigh -> high, or omit effort if model takes none)
+				if (/does not support effort|unsupported.*effort/i.test(msg) && target.effort) {
+					let fallbackEffort = target.effort === 'xhigh' ? 'high' : '';
+					Zotero.debug(`[MindOrca] model ${target.model} rejected effort "${target.effort}", retrying with "${fallbackEffort || 'default'}"`);
+					target.effort = fallbackEffort;
+					run.effort = fallbackEffort;
+					res = await invokeChatLaunch(fallbackEffort);
+				}
+				else {
+					throw launchErr;
+				}
 			}
 
 			let outcome = res?.result?.outcome || res?.result?.launch?.outcome || {};
