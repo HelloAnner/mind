@@ -144,13 +144,17 @@ Commands:
                          Inspect/toggle Auto-Relay or manually trigger/dry-run relay [--dry-run] [--limit N]
   orca wave [parentRef]  Preview or launch ready parallel Wave tasks [--dry-run] [--note "..."]
   orca sessions          List 7-day sticky Orca chat sessions
+  orca gc                Preview or run safe Worktree & Tab lifecycle GC [--dry-run | --run]
+                         [--worktrees-only] [--tabs-only] [--include-untracked]
+  orca memory [docKey]   Inspect cross-tab PDF revision carryover memory (all docs or one key)
   orca prompt list|get|set [preset]
                          Inspect or update ~/Zotero/mind-orca/prompts/*.md [--file path | --content "..."]
   orca waiting [add <ref>]
                          List today/overdue "等待处理" queue, or push a revised doc/plan back to top [--bucket review|annotate|reading] [--note "..."]
   orca config [get|set]  Print or update ~/Zotero/mind-orca/config.json [--auto-relay on|off] [--max-relay N]
                          [--notify-gate on|off] [--click-mode popover|instant] [--focus-on-launch on|off]
-                         [--auto-close-hours N] [--stickiness-days N]
+                         [--auto-close-hours N] [--stickiness-days N] [--pdf-protect-hours 24]
+                         [--orphan-reclaim-hours 72] [--worktree-auto-prune on|off]
 
   ann list [key]         List annotations/highlights (default: active reader)
                          [--color yellow|red|green|blue|purple|magenta|orange|gray|#hex]
@@ -2755,7 +2759,10 @@ async function main() {
 				|| flags['click-mode'] !== undefined
 				|| flags['focus-on-launch'] !== undefined
 				|| flags['auto-close-hours'] !== undefined
-				|| flags['stickiness-days'] !== undefined;
+				|| flags['stickiness-days'] !== undefined
+				|| flags['pdf-protect-hours'] !== undefined
+				|| flags['orphan-reclaim-hours'] !== undefined
+				|| flags['worktree-auto-prune'] !== undefined;
 			if (cAct === 'set' || hasSetFlags) {
 				const patch = {};
 				const ui = {};
@@ -2764,6 +2771,9 @@ async function main() {
 				if (flags['focus-on-launch'] !== undefined) ui.focusOrcaOnLaunch = parseBoolFlag(flags['focus-on-launch']);
 				if (flags['auto-close-hours'] !== undefined && flags['auto-close-hours'] !== true) ui.autoCloseTabHours = Number(flags['auto-close-hours']);
 				if (flags['stickiness-days'] !== undefined && flags['stickiness-days'] !== true) ui.sessionStickinessDays = Number(flags['stickiness-days']);
+				if (flags['pdf-protect-hours'] !== undefined && flags['pdf-protect-hours'] !== true) ui.pdfProtectHours = Number(flags['pdf-protect-hours']);
+				if (flags['orphan-reclaim-hours'] !== undefined && flags['orphan-reclaim-hours'] !== true) ui.orphanPdfReclaimHours = Number(flags['orphan-reclaim-hours']);
+				if (flags['worktree-auto-prune'] !== undefined) ui.worktreeAutoPrune = parseBoolFlag(flags['worktree-auto-prune']);
 				if (Object.keys(ui).length) patch.ui = ui;
 				if (flags['auto-relay'] !== undefined) autoRelay.enabled = parseBoolFlag(flags['auto-relay']);
 				if (flags['max-relay'] !== undefined && flags['max-relay'] !== true) autoRelay.maxConcurrentDispatch = Number(flags['max-relay']);
@@ -3110,6 +3120,56 @@ async function main() {
 				console.log(`  Gate Node : [${d.nextGateNode?.id}] ${d.nextGateNode?.title} (${d.nextGateNode?.schedule?.date || ''} ${d.nextGateNode?.schedule?.startTime || ''}-${d.nextGateNode?.schedule?.endTime || ''})`);
 				if (d.rewiredIds?.length) console.log(`  Rewired   : ${d.rewiredIds.join(', ')}`);
 				if (d.run) console.log(`  Orca Run  : [${d.run.runId}] -> ${d.run.env}/${d.run.repoName || ''}`);
+			});
+			return;
+		}
+
+		if (action === 'gc' || action === 'prune') {
+			const runLive = Boolean(flags.run && !flags['dry-run']);
+			const body = {
+				dryRun: !runLive,
+				run: runLive,
+				includeWorktrees: !flags['tabs-only'],
+				includeTabs: !flags['worktrees-only'],
+				includeUntrackedWorktrees: Boolean(flags['include-untracked']),
+			};
+			const data = await apiRequest('POST', '/mind/orca/gc', { port, body });
+			outputResult(data, asJson, (d) => {
+				const mode = d.dryRun ? '预览（--dry-run，未执行改动；加 --run 立即执行）' : '已执行';
+				console.log(`🧹 Orca 生命周期回收 · ${mode}`);
+				console.log(`   策略：PDF 绝对保护 ${d.policy?.pdfProtectHours}h · 孤立 PDF 兜底 ${d.policy?.orphanPdfReclaimHours}h · 执行卡冷却 ${d.policy?.planExecCooldownHours}h · Worktree 自动回收=${d.policy?.worktreeAutoPrune ? '开' : '关'}`);
+				const wt = d.worktrees || {};
+				console.log(`\nWorktree：可回收 ${wt.eligible?.length || 0} · 已移除 ${wt.removed?.length || 0} · 脏文件拦截 ${wt.dirtyBlocked?.length || 0} · 活跃跳过 ${wt.activeSkipped?.length || 0} · 无活跃 Plan 候选 ${wt.untrackedCandidates?.length || 0}`);
+				for (const x of (wt.removed || [])) console.log(`  [✓ 已移除] ${x.env}/${x.worktreeSlug} (branch=${x.branchDeleteOutcome || '-'})`);
+				for (const x of (d.dryRun ? (wt.eligible || []) : [])) console.log(`  [→ 可安全移除] ${x.env}/${x.worktreeSlug} (${x.branch}) ← 关联 Plan 均已 done`);
+				for (const x of (wt.dirtyBlocked || [])) console.log(`  [⚠ 未提交拦截] ${x.env}/${x.worktreeSlug} — ${x.reason}`);
+				for (const x of (wt.untrackedCandidates || [])) console.log(`  [? 历史/手工] ${x.env}/${x.worktreeSlug} (${x.branch}) — ${x.reason}`);
+				const tb = d.tabs || {};
+				console.log(`\nChat Tab：24h 保护中 ${tb.protected24h?.length || 0} · 可回收 ${tb.eligible?.length || 0} · 已关 ${tb.closed?.length || 0} · 已软回收 ${tb.softReclaimed?.length || 0} · 运行顺延 ${tb.deferredWorking?.length || 0}`);
+				for (const x of (tb.protected24h || []).slice(0, 8)) console.log(`  [🛡 24h保护] ${x.env} | ${x.title} (剩余 ~${x.remainingProtectHours}h)`);
+				for (const x of (d.dryRun ? (tb.eligible || []) : [])) console.log(`  [→ 可回收] ${x.env} | ${x.title} — ${x.reason}`);
+				for (const x of (tb.softReclaimed || [])) console.log(`  [✓ 已软回收] ${x.title} — ${x.reason}`);
+			});
+			return;
+		}
+
+		if (action === 'memory' || action === 'carryover') {
+			const key = rest[0] || '';
+			const data = await apiRequest('GET', '/mind/orca/memory', { port, query: key ? { key } : null });
+			outputResult(data, asJson, (d) => {
+				if (key) {
+					if (!d.found && !d.carryoverPreview) {
+						console.log(`[${key}] 暂无跨会话修订记忆`);
+						return;
+					}
+					console.log(`📚 跨 Tab 修订记忆 [${key}]：`);
+					if (d.carryoverPreview) console.log(d.carryoverPreview);
+					return;
+				}
+				console.log(`📚 跨 Tab 修订记忆库：共 ${d.count || 0} 篇文档`);
+				for (const s of (d.series || []).slice(0, 20)) {
+					console.log(`  [${s.docKey || '-'}] ${s.title || s.seriesId} · ${s.rounds?.length || 0} 轮 (更新 ${String(s.updatedAt || '').slice(0, 16)})`);
+				}
 			});
 			return;
 		}

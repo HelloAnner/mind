@@ -3351,6 +3351,32 @@
 			return { ok: true, sessions: await mo.getStickySessions() };
 		},
 
+		'GET /mind/orca/lifecycle': async () => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			return await mo.getLifecycleSummary();
+		},
+
+		'POST /mind/orca/gc': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			let body = req.data || {};
+			return await mo.sweepLifecycleGc({
+				dryRun: body.dryRun !== false && body.run !== true,
+				includeWorktrees: body.includeWorktrees !== false,
+				includeTabs: body.includeTabs !== false,
+				includeUntrackedWorktrees: Boolean(body.includeUntrackedWorktrees),
+			});
+		},
+
+		'GET /mind/orca/memory': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			let key = String(req.searchParams.get('key') || '').trim();
+			let seriesId = String(req.searchParams.get('seriesId') || '').trim();
+			return await mo.getDocMemory({ docKey: key, seriesId });
+		},
+
 		'POST /mind/orca/wave': async (req) => {
 			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
 			if (!mo) throw new Error('ZoteroMindOrca is not available.');

@@ -40,6 +40,9 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 {{#if user.note}}## 用户最高优先级附言
 {{user.note}}
 
+{{/if}}{{#if doc.carryoverContext}}## 前序修订上下文（自动跨会话续接）
+{{doc.carryoverContext}}
+
 {{/if}}## 文档锚点与状态说明
 - 触发动作：用户点击了「已批注（打回更新）」，关联 Plan 节点已自动保持 \`in_progress\`
 - Zotero Key: \`{{doc.itemKey}}\`（附件 \`{{doc.attachmentKey}}\`）| 分类：\`{{doc.collectionPath}}\`
@@ -157,6 +160,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 	let _runs = null;
 	let _modelsCache = null;
 	let _sessions = null; // { version, ttlDays, updatedAt, entries: { [bindingKey]: {...} } }
+	let _lifecycle = null; // { version, updatedAt, worktrees: {}, tabs: {} }
+	let _docMemory = null; // { version, updatedAt, series: {} }
 	let _discoveryCache = new Map(); // env -> { ts, data }
 	let _loadPromise = null;
 	let _persistChain = Promise.resolve();
@@ -165,6 +170,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 	let _autoCloseTimer = null;
 	let _autoCloseInFlight = false;
 	let _autoCloseCallbacks = new Set();
+	let _planDoneGcTimer = null;
 	let _relayInFlightPlanIds = new Set();
 	let _relayInFlightWorktrees = new Set();
 	let _relayChain = Promise.resolve();
@@ -219,6 +225,14 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		return PathUtils.join(getOrcaDir(), 'sessions.json');
 	}
 
+	function getLifecyclePath() {
+		return PathUtils.join(getOrcaDir(), 'lifecycle.json');
+	}
+
+	function getDocMemoryPath() {
+		return PathUtils.join(getOrcaDir(), 'doc-memory.json');
+	}
+
 	function getPromptsDir() {
 		return PathUtils.join(getOrcaDir(), 'prompts');
 	}
@@ -236,6 +250,11 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				focusOrcaOnLaunch: false,
 				autoCloseTabHours: 12,
 				sessionStickinessDays: 7,
+				pdfProtectHours: 24,
+				orphanPdfReclaimHours: 72,
+				planExecCooldownHours: 2,
+				worktreeAutoPrune: true,
+				includeExistingWorktreesInGc: true,
 			},
 			autoRelay: {
 				enabled: true,
@@ -310,6 +329,17 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				sessionStickinessDays: Number.isFinite(Number(parsed.ui?.sessionStickinessDays))
 					? Math.max(0, Number(parsed.ui.sessionStickinessDays))
 					: base.ui.sessionStickinessDays,
+				pdfProtectHours: Number.isFinite(Number(parsed.ui?.pdfProtectHours))
+					? Math.max(1, Number(parsed.ui.pdfProtectHours))
+					: base.ui.pdfProtectHours,
+				orphanPdfReclaimHours: Number.isFinite(Number(parsed.ui?.orphanPdfReclaimHours))
+					? Math.max(24, Number(parsed.ui.orphanPdfReclaimHours))
+					: base.ui.orphanPdfReclaimHours,
+				planExecCooldownHours: Number.isFinite(Number(parsed.ui?.planExecCooldownHours))
+					? Math.max(0, Number(parsed.ui.planExecCooldownHours))
+					: base.ui.planExecCooldownHours,
+				worktreeAutoPrune: parsed.ui?.worktreeAutoPrune !== false,
+				includeExistingWorktreesInGc: parsed.ui?.includeExistingWorktreesInGc !== false,
 			},
 			autoRelay: {
 				enabled: parsed.autoRelay?.enabled !== false,
@@ -447,11 +477,50 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				_sessions = { version: SCHEMA_VERSION, ttlDays: Number(_config?.ui?.sessionStickinessDays ?? 7), updatedAt: new Date().toISOString(), entries: {} };
 			}
 
+			// lifecycle.json (Worktree & Chat Tab lifecycle ledger)
+			let lcPath = getLifecyclePath();
+			if (await IOUtils.exists(lcPath)) {
+				try {
+					let parsed = JSON.parse(await IOUtils.readUTF8(lcPath));
+					_lifecycle = {
+						version: SCHEMA_VERSION,
+						updatedAt: parsed?.updatedAt || new Date().toISOString(),
+						worktrees: (parsed?.worktrees && typeof parsed.worktrees === 'object') ? parsed.worktrees : {},
+						tabs: (parsed?.tabs && typeof parsed.tabs === 'object') ? parsed.tabs : {},
+					};
+				}
+				catch (_) {
+					_lifecycle = { version: SCHEMA_VERSION, updatedAt: new Date().toISOString(), worktrees: {}, tabs: {} };
+				}
+			}
+			else {
+				_lifecycle = { version: SCHEMA_VERSION, updatedAt: new Date().toISOString(), worktrees: {}, tabs: {} };
+			}
+
+			// doc-memory.json (Cross-tab PDF revision context carryover ledger)
+			let dmPath = getDocMemoryPath();
+			if (await IOUtils.exists(dmPath)) {
+				try {
+					let parsed = JSON.parse(await IOUtils.readUTF8(dmPath));
+					_docMemory = {
+						version: SCHEMA_VERSION,
+						updatedAt: parsed?.updatedAt || new Date().toISOString(),
+						series: (parsed?.series && typeof parsed.series === 'object') ? parsed.series : {},
+					};
+				}
+				catch (_) {
+					_docMemory = { version: SCHEMA_VERSION, updatedAt: new Date().toISOString(), series: {} };
+				}
+			}
+			else {
+				_docMemory = { version: SCHEMA_VERSION, updatedAt: new Date().toISOString(), series: {} };
+			}
+
 			_loadPromise = null;
 			void sweepExpiredSessions();
 			scheduleNextPollIfNeeded();
 			scheduleNextAutoCloseCheck();
-			return { config: _config, runs: _runs, modelsCache: _modelsCache, sessions: _sessions };
+			return { config: _config, runs: _runs, modelsCache: _modelsCache, sessions: _sessions, lifecycle: _lifecycle, docMemory: _docMemory };
 		})();
 		return _loadPromise;
 	}
@@ -467,6 +536,222 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		}
 		let snap = { version: SCHEMA_VERSION, updatedAt: new Date().toISOString(), runs: JSON.parse(JSON.stringify(_runs)) };
 		return queuePersist(() => writeJsonAtomic(getRunsPath(), snap));
+	}
+
+	function persistLifecycle() {
+		if (!_lifecycle) _lifecycle = { version: SCHEMA_VERSION, updatedAt: new Date().toISOString(), worktrees: {}, tabs: {} };
+		_lifecycle.updatedAt = new Date().toISOString();
+		// Cap old closed/removed entries to keep lifecycle.json compact (keep all active + last 200 historical)
+		for (let bucket of ['tabs', 'worktrees']) {
+			let entries = Object.entries(_lifecycle[bucket] || {});
+			if (entries.length > 300) {
+				entries.sort((a, b) => String(b[1]?.lastActivityAt || b[1]?.updatedAt || '').localeCompare(String(a[1]?.lastActivityAt || a[1]?.updatedAt || '')));
+				let kept = {};
+				for (let [k, v] of entries.slice(0, 260)) kept[k] = v;
+				_lifecycle[bucket] = kept;
+			}
+		}
+		let snap = JSON.parse(JSON.stringify(_lifecycle));
+		return queuePersist(() => writeJsonAtomic(getLifecyclePath(), snap));
+	}
+
+	function persistDocMemory() {
+		if (!_docMemory) _docMemory = { version: SCHEMA_VERSION, updatedAt: new Date().toISOString(), series: {} };
+		_docMemory.updatedAt = new Date().toISOString();
+		let snap = JSON.parse(JSON.stringify(_docMemory));
+		return queuePersist(() => writeJsonAtomic(getDocMemoryPath(), snap));
+	}
+
+	function docMemoryKey({ seriesId = '', docKey = '' } = {}) {
+		let s = String(seriesId || '').trim();
+		if (s && s !== '（外部无源码文档）') return `series:${s}`;
+		let d = String(docKey || '').trim();
+		return d ? `doc:${d}` : '';
+	}
+
+	async function recordDocMemorySnapshot(run, { oldDocKey = '', newDocKey = '', reason = 'done', planNote = '' } = {}) {
+		if (!run) return null;
+		let isPdfRevise = run.preset === 'pdf-revise' || run.kind === 'doc';
+		if (!isPdfRevise) return null;
+		await ensureLoaded();
+		let mKey = docMemoryKey({ seriesId: run.seriesId, docKey: newDocKey || run.attachmentKey || run.docKey || oldDocKey });
+		if (!mKey) return null;
+		if (!_docMemory.series[mKey]) {
+			_docMemory.series[mKey] = {
+				memoryKey: mKey,
+				seriesId: run.seriesId || '',
+				docKey: newDocKey || run.attachmentKey || run.docKey || '',
+				title: run.docTitle || run.title || '',
+				rounds: [],
+			};
+		}
+		let rec = _docMemory.series[mKey];
+		if (newDocKey || run.attachmentKey || run.docKey) {
+			rec.docKey = newDocKey || run.attachmentKey || run.docKey;
+		}
+		if (run.seriesId) rec.seriesId = run.seriesId;
+		if (run.docTitle) rec.title = run.docTitle;
+		let rawSummary = String(run.lastMessage || '').replace(/\s+/g, ' ').trim();
+		let summary = rawSummary.length > 520 ? `${rawSummary.slice(0, 520)}…` : rawSummary;
+		let nowIso = new Date().toISOString();
+		let existingIdx = run.orcaSessionId
+			? rec.rounds.findIndex(x => x.orcaSessionId === run.orcaSessionId && x.runId === run.runId)
+			: -1;
+		let entry = {
+			round: existingIdx >= 0 ? rec.rounds[existingIdx].round : (rec.rounds.length + 1),
+			at: nowIso,
+			env: run.env || '1002',
+			runId: run.runId || '',
+			orcaSessionId: run.orcaSessionId || '',
+			oldDocKey: oldDocKey || run.replacedFromKey || '',
+			newDocKey: newDocKey || run.attachmentKey || run.docKey || '',
+			summary: summary || (reason === 'session-closed' ? '上一轮修订会话已关闭（详见归档源码与 Plan 备注）' : '完成一轮文档修订'),
+			planNote: String(planNote || '').slice(0, 320),
+			reason,
+		};
+		if (existingIdx >= 0) {
+			rec.rounds[existingIdx] = { ...rec.rounds[existingIdx], ...entry };
+		}
+		else {
+			rec.rounds.push(entry);
+			if (rec.rounds.length > 8) rec.rounds = rec.rounds.slice(-8);
+		}
+		rec.updatedAt = nowIso;
+		await persistDocMemory();
+		return rec;
+	}
+
+	function buildCarryoverContextForDoc({ seriesId = '', docKey = '', previousSessionId = '' } = {}) {
+		let mKey = docMemoryKey({ seriesId, docKey });
+		let rec = mKey ? _docMemory?.series?.[mKey] : null;
+		// Fallback search by docKey if seriesId was previously absent
+		if (!rec && docKey && _docMemory?.series) {
+			rec = Object.values(_docMemory.series).find(s =>
+				s.docKey === docKey || (s.rounds || []).some(r => r.newDocKey === docKey || r.oldDocKey === docKey)
+			) || null;
+		}
+		let rounds = (rec?.rounds || []).slice(-3);
+		// Also backfill from recent completed pdf-revise runs if doc-memory has no entry yet
+		if (!rounds.length && _runs?.length) {
+			let histRuns = _runs.filter(r =>
+				(r.preset === 'pdf-revise' || r.kind === 'doc')
+				&& r.state === 'done'
+				&& r.orcaSessionId
+				&& ((seriesId && r.seriesId === seriesId) || (docKey && (r.docKey === docKey || r.attachmentKey === docKey)))
+			).slice(0, 3).reverse();
+			rounds = histRuns.map((r, i) => ({
+				round: i + 1,
+				at: r.updatedAt || r.startedAt || '',
+				env: r.env || '1002',
+				orcaSessionId: r.orcaSessionId || '',
+				oldDocKey: r.replacedFromKey || '',
+				newDocKey: r.attachmentKey || r.docKey || '',
+				summary: String(r.lastMessage || '').replace(/\s+/g, ' ').trim().slice(0, 420),
+				planNote: '',
+			}));
+		}
+		if (!rounds.length && !previousSessionId) return '';
+		let lines = [
+			'（原 Orca 对话 Tab 已关闭或超过保护期回收，以下为 Mind 自动续接的本篇文档前序修订记忆；请继承已确认的口径与设计边界，勿推翻此前已定稿结论；如需深查某轮完整对话，可按下方会话 ID 执行 `orca agent read orca_session_id:<id>`）',
+		];
+		for (let r of rounds) {
+			let dt = r.at ? r.at.slice(0, 16).replace('T', ' ') : '';
+			let keyTrail = r.oldDocKey && r.newDocKey && r.oldDocKey !== r.newDocKey
+				? `${r.oldDocKey}→${r.newDocKey}`
+				: (r.newDocKey || '');
+			let sidPart = r.orcaSessionId ? ` · 会话 \`${r.orcaSessionId}\`` : '';
+			lines.push(`- **第 ${r.round} 轮**（${dt}${keyTrail ? ` · ${keyTrail}` : ''}${sidPart}）：${r.summary || '已完成修订'}`);
+			if (r.planNote) lines.push(`  - Plan 备注：${r.planNote}`);
+		}
+		if (previousSessionId && !rounds.some(r => r.orcaSessionId === previousSessionId)) {
+			lines.push(`- 上一轮已关闭会话 ID：\`${previousSessionId}\`（可用 \`orca agent read orca_session_id:${previousSessionId}\` 按需回溯）`);
+		}
+		return lines.join('\n');
+	}
+
+	function isIsolatedManagedWorktreePath(wtPath, slug = '') {
+		let p = String(wtPath || '').trim();
+		if (!p) return false;
+		if (p.includes('/orca/workspaces/')) return true;
+		if (slug && /^wt-/i.test(String(slug).trim()) && p.endsWith('/' + String(slug).trim())) return true;
+		return false;
+	}
+
+	function lifecycleWorktreeKey(env, repoId, slugOrPath) {
+		return `${String(env || '1002')}::${String(repoId || 'unknown')}::${String(slugOrPath || '').trim()}`;
+	}
+
+	async function recordLifecycleOnLaunch(run, { createdWorktree = false, matchedWorktree = null, target = null } = {}) {
+		if (!run) return;
+		await ensureLoaded();
+		let nowMs = Date.now();
+		let nowIso = new Date(nowMs).toISOString();
+		let pdfProtectH = Number(_config?.ui?.pdfProtectHours ?? 24);
+		let orphanReclaimH = Number(_config?.ui?.orphanPdfReclaimHours ?? 72);
+		let planCooldownH = Number(_config?.ui?.planExecCooldownHours ?? 2);
+		let isPdfFlow = run.preset === 'pdf-revise' || run.preset === 'pdf-discuss' || run.kind === 'doc';
+		let isOrphanPdf = isPdfFlow && !run.planId;
+
+		let parentPlanId = '';
+		if (run.planId && window.ZoteroMindPlan) {
+			let st = ZoteroMindPlan.getCachedState?.() || null;
+			let pn = st?.nodes?.find(n => n.id === run.planId);
+			if (pn?.parentId) parentPlanId = pn.parentId;
+		}
+
+		if (run.orcaSessionId) {
+			let prev = _lifecycle.tabs[run.orcaSessionId] || {};
+			let protectUntil = isPdfFlow
+				? new Date(nowMs + pdfProtectH * 3600 * 1000).toISOString()
+				: new Date(nowMs + planCooldownH * 3600 * 1000).toISOString();
+			let reclaimAfter = isOrphanPdf
+				? new Date(nowMs + orphanReclaimH * 3600 * 1000).toISOString()
+				: (prev.reclaimAfter || '');
+			_lifecycle.tabs[run.orcaSessionId] = {
+				env: run.env || target?.env || '1002',
+				orcaSessionId: run.orcaSessionId,
+				runId: run.runId || prev.runId || '',
+				kind: run.preset || prev.kind || 'pdf-revise',
+				scope: isOrphanPdf ? 'orphan_pdf' : 'plan_bound',
+				planId: run.planId || prev.planId || '',
+				parentPlanId: parentPlanId || prev.parentPlanId || '',
+				seriesId: run.seriesId || prev.seriesId || '',
+				docKey: run.attachmentKey || run.docKey || prev.docKey || '',
+				worktreeId: run.worktreeId || prev.worktreeId || '',
+				worktreeSlug: run.worktreeSlug || prev.worktreeSlug || '',
+				title: run.title || prev.title || '',
+				createdAt: prev.createdAt || nowIso,
+				lastActivityAt: nowIso,
+				protectUntil,
+				reclaimAfter,
+				gcState: isPdfFlow ? 'protected_24h' : 'active',
+				lastGcNote: '',
+			};
+		}
+
+		let wtPath = matchedWorktree?.path || (run.worktreeId && run.worktreeId.includes('::') ? run.worktreeId.split('::').slice(1).join('::') : '') || target?.worktreePath || '';
+		let wtSlug = run.worktreeSlug || matchedWorktree?.name || '';
+		if (isIsolatedManagedWorktreePath(wtPath, wtSlug)) {
+			let wtKey = lifecycleWorktreeKey(run.env || target?.env, run.repoId || target?.repoId, wtSlug || wtPath);
+			let prevWt = _lifecycle.worktrees[wtKey] || {};
+			let planIds = Array.from(new Set([...(prevWt.planIds || []), ...(run.planId ? [run.planId] : [])]));
+			_lifecycle.worktrees[wtKey] = {
+				env: run.env || target?.env || '1002',
+				repoId: run.repoId || target?.repoId || prevWt.repoId || '',
+				repoName: run.repoName || target?.repoName || prevWt.repoName || '',
+				worktreeId: run.worktreeId || matchedWorktree?.id || prevWt.worktreeId || '',
+				worktreeSlug: wtSlug || prevWt.worktreeSlug || '',
+				worktreePath: wtPath || prevWt.worktreePath || '',
+				createdByMind: Boolean(createdWorktree || prevWt.createdByMind),
+				planIds,
+				parentPlanId: parentPlanId || prevWt.parentPlanId || '',
+				createdAt: prevWt.createdAt || nowIso,
+				lastActivityAt: nowIso,
+				gcState: 'active',
+				lastGcNote: '',
+			};
+		}
+		await persistLifecycle();
 	}
 
 	function persistModelsCache() {
@@ -609,6 +894,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			}
 			catch (_) {}
 		}
+		let nowMs = Date.now();
+		let pdfProtectMs = Math.max(1, Number(_config?.ui?.pdfProtectHours ?? 24)) * 3600 * 1000;
 		let removed = [];
 		for (let [k, v] of Object.entries(_sessions.entries)) {
 			if (!v) continue;
@@ -617,6 +904,15 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			let matchDoc = (v.docKey && docKeys.has(v.docKey))
 				|| (k.startsWith('doc:') && docKeys.has(k.slice(4)));
 			if (matchSeries || matchDoc) {
+				// Honor the 24h PDF re-annotation protection window unless forced/expired
+				let isNormalDone = reason === 'doc-done' || reason === 'doc-confirmed' || reason === 'doc-read';
+				let tabRec = v.orcaSessionId ? _lifecycle?.tabs?.[v.orcaSessionId] : null;
+				let protectUntilMs = tabRec?.protectUntil
+					? Date.parse(tabRec.protectUntil)
+					: (Date.parse(v.lastUsedAt || v.createdAt || '') + pdfProtectMs);
+				if (isNormalDone && Number.isFinite(protectUntilMs) && nowMs < protectUntilMs) {
+					continue;
+				}
 				removed.push({ bindingKey: k, ...v });
 				delete _sessions.entries[k];
 			}
@@ -668,6 +964,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			catch (_) {}
 		}
 
+		let nowMs = Date.now();
+		let pdfProtectMs = Math.max(1, Number(_config?.ui?.pdfProtectHours ?? 24)) * 3600 * 1000;
 		let removed = [];
 		for (let [k, v] of Object.entries(_sessions.entries)) {
 			if (!v) continue;
@@ -682,6 +980,15 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				|| (k.startsWith('doc:') && docKeySet.has(k.slice(4)))
 			);
 			if (matchPlan || matchSeries || matchDoc) {
+				// Preserve PDF revision sticky sessions within the 24h protection window so iterative re-annotation reuses the tab
+				let tabRec = v.orcaSessionId ? _lifecycle?.tabs?.[v.orcaSessionId] : null;
+				let isPdfEntry = k.startsWith('series:') || k.startsWith('doc:') || tabRec?.kind === 'pdf-revise';
+				let protectUntilMs = tabRec?.protectUntil
+					? Date.parse(tabRec.protectUntil)
+					: (Date.parse(v.lastUsedAt || v.createdAt || '') + pdfProtectMs);
+				if (reason === 'plan-done' && isPdfEntry && Number.isFinite(protectUntilMs) && nowMs < protectUntilMs) {
+					continue;
+				}
 				removed.push({ bindingKey: k, ...v });
 				delete _sessions.entries[k];
 			}
@@ -1652,6 +1959,21 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			if (patch.ui.sessionStickinessDays !== undefined && Number.isFinite(Number(patch.ui.sessionStickinessDays))) {
 				_config.ui.sessionStickinessDays = Math.max(0, Number(patch.ui.sessionStickinessDays));
 			}
+			if (patch.ui.pdfProtectHours !== undefined && Number.isFinite(Number(patch.ui.pdfProtectHours))) {
+				_config.ui.pdfProtectHours = Math.max(1, Number(patch.ui.pdfProtectHours));
+			}
+			if (patch.ui.orphanPdfReclaimHours !== undefined && Number.isFinite(Number(patch.ui.orphanPdfReclaimHours))) {
+				_config.ui.orphanPdfReclaimHours = Math.max(24, Number(patch.ui.orphanPdfReclaimHours));
+			}
+			if (patch.ui.planExecCooldownHours !== undefined && Number.isFinite(Number(patch.ui.planExecCooldownHours))) {
+				_config.ui.planExecCooldownHours = Math.max(0, Number(patch.ui.planExecCooldownHours));
+			}
+			if (patch.ui.worktreeAutoPrune !== undefined) {
+				_config.ui.worktreeAutoPrune = Boolean(patch.ui.worktreeAutoPrune);
+			}
+			if (patch.ui.includeExistingWorktreesInGc !== undefined) {
+				_config.ui.includeExistingWorktreesInGc = Boolean(patch.ui.includeExistingWorktreesInGc);
+			}
 		}
 		if (patch.autoRelay && typeof patch.autoRelay === 'object') {
 			if (!_config.autoRelay) _config.autoRelay = defaultConfig().autoRelay;
@@ -1843,7 +2165,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		return out.trim();
 	}
 
-	async function buildPromptVars({ target, docInfo = null, planNode = null, userNote = '', autoCloseGate = false, selectedRevisionKeys = null }) {
+	async function buildPromptVars({ target, docInfo = null, planNode = null, userNote = '', autoCloseGate = false, selectedRevisionKeys = null, carryoverContext = '' }) {
 		// Annotations formatting (capped at 30 revision items, 240 chars each)
 		let allAnns = docInfo?.annotations || [];
 		let revAnns;
@@ -1987,7 +2309,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				absSourceDir: docInfo.absSourceDir || '',
 				mainTex: docInfo.mainTex || 'monograph.tex',
 				hasSource: docInfo.hasSource,
-			} : { itemKey: '', attachmentKey: '', title: '', collectionPath: '', seriesId: '', absSourceDir: '', mainTex: '', hasSource: false },
+				carryoverContext: String(carryoverContext || '').trim(),
+			} : { itemKey: '', attachmentKey: '', title: '', collectionPath: '', seriesId: '', absSourceDir: '', mainTex: '', hasSource: false, carryoverContext: String(carryoverContext || '').trim() },
 			annotations: {
 				totalCount: allAnns.length,
 				revisionCount: revAnns.length,
@@ -2243,8 +2566,9 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 
 	async function executeLaunchAsync(run, target, prompt, { focus = false, retryOperationId = '', forceNew = false, markInProgress = false, prevPlanStatus = '' } = {}) {
 		try {
+			let closedPreviousSessionId = '';
 			// 0. Check persisted sticky Chat session map: reuse the SAME Orca Chat Tab for iterative doc/card revisions!
-			//    Fallback: if mapping exists in sessions.json but session is gone in Orca, drop it and open a fresh Chat Tab overwriting the mapping.
+			//    Fallback: if mapping exists in sessions.json but session is gone in Orca, snapshot memory, drop it, and open a fresh Chat Tab with carryover context.
 			if (!forceNew && !retryOperationId) {
 				let sticky = findStickySession({
 					kind: run.kind,
@@ -2279,6 +2603,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 								run.autoCloseState = 'scheduled';
 							}
 							await recordStickySession(run, { reused: true });
+							await recordLifecycleOnLaunch(run, { createdWorktree: false, target });
 							await persistRuns();
 							await syncRunToPlanNode(run, { markInProgress: !reuseSuperseded && markInProgress });
 							emitStateChange({ reason: reuseSuperseded ? 'plan-done' : 'working', run, reusedSession: true });
@@ -2288,14 +2613,43 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 							return;
 						}
 						else {
-							// Session no longer exists in Orca (manually closed / expired / legacy non-chat) -> drop stale mapping and fall through to create + overwrite
+							// Session manually closed or gone in Orca -> preserve memory snapshot for logical carryover into the fresh Chat Tab!
+							closedPreviousSessionId = sid;
+							let prevRun = (_runs || []).find(x => x.orcaSessionId === sid) || null;
+							if (prevRun) await recordDocMemorySnapshot(prevRun, { reason: 'session-closed' });
+							if (_lifecycle?.tabs?.[sid]) {
+								_lifecycle.tabs[sid].gcState = 'closed';
+								_lifecycle.tabs[sid].lastGcNote = 'manually closed before next trigger';
+								await persistLifecycle();
+							}
 							await removeStickySessionById(sid, 'orca-missing');
 						}
 					}
 					catch (reuseErr) {
 						Zotero.debug(`[MindOrca] sticky session reuse skipped (${sid}): ${reuseErr?.message || reuseErr}`);
+						closedPreviousSessionId = sid;
 						await removeStickySessionById(sid, 'reuse-failed');
 					}
+				}
+			}
+
+			// Cross-tab PDF logical carryover: when opening a fresh Chat Tab for an existing PDF series, inject prior revision memory automatically
+			let effectivePrompt = prompt;
+			if ((run.preset === 'pdf-revise' || run.kind === 'doc') && !effectivePrompt.includes('## 前序修订上下文')) {
+				let carryover = buildCarryoverContextForDoc({
+					seriesId: run.seriesId,
+					docKey: run.attachmentKey || run.docKey,
+					previousSessionId: closedPreviousSessionId,
+				});
+				if (carryover) {
+					let block = `## 前序修订上下文（自动跨会话续接）\n${carryover}\n\n`;
+					if (effectivePrompt.includes('## 文档锚点与状态说明')) {
+						effectivePrompt = effectivePrompt.replace('## 文档锚点与状态说明', `${block}## 文档锚点与状态说明`);
+					}
+					else {
+						effectivePrompt = `${block}${effectivePrompt}`;
+					}
+					run.usedCarryover = true;
 				}
 			}
 
@@ -2318,7 +2672,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 
 			const buildChatLaunchArgs = (effortOverride = target.effort) => {
 				if (useWorktreeCreate) {
-					let args = ['worktree', 'create', '--repo', `id:${target.repoId}`, '--name', run.worktreeSlug, '--agent', target.agent, '--no-parent', '--surface', 'chat', '--prompt', prompt, '--json'];
+					let args = ['worktree', 'create', '--repo', `id:${target.repoId}`, '--name', run.worktreeSlug, '--agent', target.agent, '--no-parent', '--surface', 'chat', '--prompt', effectivePrompt, '--json'];
 					if (target.model) {
 						args.push('--model', target.model);
 						if (effortOverride) args.push('--effort', effortOverride);
@@ -2337,7 +2691,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				else if (target.worktreePath) {
 					wtSelector = `path:${target.worktreePath}`;
 				}
-				let args = ['agent', 'launch', '--agent', target.agent, '--surface', 'chat', '--prompt', prompt, '--json'];
+				let args = ['agent', 'launch', '--agent', target.agent, '--surface', 'chat', '--prompt', effectivePrompt, '--json'];
 				if (wtSelector) args.push('--worktree', wtSelector);
 				if (target.model) {
 					args.push('--model', target.model);
@@ -2418,12 +2772,14 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			}
 
 			await recordStickySession(run, { reused: false });
+			await recordLifecycleOnLaunch(run, { createdWorktree: useWorktreeCreate, matchedWorktree: matchedWt, target });
 			await persistRuns();
 			await syncRunToPlanNode(run, { markInProgress: !launchSuperseded && markInProgress });
 			emitStateChange({ reason: launchSuperseded ? 'plan-done' : 'working', run });
 			scheduleNextPollIfNeeded();
 			scheduleNextAutoCloseCheck();
-			showToast(`已启动 Orca 对话 → ${run.env}（${run.title}）`, 'ok', 3600);
+			let carryHint = run.usedCarryover ? '（已自动续接前序修订上下文）' : '';
+			showToast(`已启动 Orca 对话 → ${run.env}（${run.title}）${carryHint}`, 'ok', 3800);
 		}
 		catch (e) {
 			run.state = 'error';
@@ -2523,13 +2879,20 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 
 	function scheduleNextAutoCloseCheck() {
 		clearAutoCloseTimer();
-		if (!_runs || !_runs.length) return;
 		let now = Date.now();
 		let nextDueMs = Infinity;
-		for (let r of _runs) {
+		for (let r of (_runs || [])) {
 			if (r.autoCloseState !== 'scheduled' || !r.autoCloseAt) continue;
 			if (!r.orcaSessionId) continue;
 			let ts = Date.parse(r.autoCloseAt);
+			if (Number.isFinite(ts) && ts < nextDueMs) {
+				nextDueMs = ts;
+			}
+		}
+		for (let tab of Object.values(_lifecycle?.tabs || {})) {
+			if (!tab || ['closed', 'soft_reclaimed', 'removed'].includes(tab.gcState)) continue;
+			let candStr = tab.scope === 'orphan_pdf' ? (tab.reclaimAfter || tab.protectUntil) : tab.protectUntil;
+			let ts = Date.parse(candStr || '');
 			if (Number.isFinite(ts) && ts < nextDueMs) {
 				nextDueMs = ts;
 			}
@@ -2539,8 +2902,22 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		let delay = Math.max(1000, Math.min(nextDueMs - now, 60 * 60 * 1000));
 		_autoCloseTimer = setTimeout(() => {
 			_autoCloseTimer = null;
-			void sweepAutoCloseTabs().finally(() => scheduleNextAutoCloseCheck());
+			void sweepLifecycleGc({ dryRun: false, includeWorktrees: _config?.ui?.worktreeAutoPrune !== false, includeTabs: true })
+				.finally(() => scheduleNextAutoCloseCheck());
 		}, delay);
+	}
+
+	function schedulePlanDoneGc(delayMs = 4500) {
+		if (_planDoneGcTimer) {
+			clearTimeout(_planDoneGcTimer);
+			_planDoneGcTimer = null;
+		}
+		if (_config?.ui?.worktreeAutoPrune === false) return;
+		_planDoneGcTimer = setTimeout(() => {
+			_planDoneGcTimer = null;
+			void sweepLifecycleGc({ dryRun: false, includeWorktrees: true, includeTabs: true })
+				.catch((e) => Zotero.debug(`[MindOrca] post-plan-done GC skipped: ${e?.message || e}`));
+		}, delayMs);
 	}
 
 	async function closeRunTab(runId, { reason = 'auto-close-12h' } = {}) {
@@ -2610,29 +2987,492 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		return { ok: true, outcome: 'skipped' };
 	}
 
-	async function sweepAutoCloseTabs() {
+	function isParentBlockComplete(store, parentId) {
+		if (!store || !parentId) return false;
+		let parent = store.nodes.find(n => n.id === parentId);
+		if (!parent) return false;
+		if (parent.status === 'done') return true;
+		let desc = window.ZoteroMindPlan?.getDescendantIDs ? ZoteroMindPlan.getDescendantIDs(parentId) : [];
+		if (!desc.length) return false;
+		return desc.every(id => {
+			let n = store.nodes.find(x => x.id === id);
+			return !n || n.status === 'done';
+		});
+	}
+
+	async function sweepLifecycleGc({
+		dryRun = false,
+		includeWorktrees = true,
+		includeTabs = true,
+		includeUntrackedWorktrees = false,
+	} = {}) {
 		await ensureLoaded();
-		if (_autoCloseInFlight) return { ok: true, skipped: true };
-		_autoCloseInFlight = true;
-		let results = [];
+		if (!dryRun && _autoCloseInFlight) {
+			return { ok: true, skipped: true, reason: 'in_flight' };
+		}
+		if (!dryRun) _autoCloseInFlight = true;
+
+		let report = {
+			ok: true,
+			dryRun: Boolean(dryRun),
+			checkedAt: new Date().toISOString(),
+			policy: {
+				pdfProtectHours: Number(_config?.ui?.pdfProtectHours ?? 24),
+				orphanPdfReclaimHours: Number(_config?.ui?.orphanPdfReclaimHours ?? 72),
+				planExecCooldownHours: Number(_config?.ui?.planExecCooldownHours ?? 2),
+				worktreeAutoPrune: _config?.ui?.worktreeAutoPrune !== false,
+			},
+			worktrees: {
+				eligible: [],
+				removed: [],
+				dirtyBlocked: [],
+				activeSkipped: [],
+				untrackedCandidates: [],
+			},
+			tabs: {
+				protected24h: [],
+				eligible: [],
+				closed: [],
+				softReclaimed: [],
+				deferredWorking: [],
+				stillActive: [],
+			},
+		};
+
 		try {
 			let now = Date.now();
-			let dueRuns = (_runs || []).filter(r =>
-				r.autoCloseState === 'scheduled'
-				&& r.autoCloseAt
-				&& r.orcaSessionId
-				&& Date.parse(r.autoCloseAt) <= now
-			);
-			for (let r of dueRuns) {
-				let res = await closeRunTab(r.runId, { reason: 'auto-close-12h' });
-				results.push({ runId: r.runId, title: r.title, ...res });
+			let nowIso = new Date(now).toISOString();
+			let pdfProtectMs = report.policy.pdfProtectHours * 3600 * 1000;
+			let orphanReclaimMs = report.policy.orphanPdfReclaimHours * 3600 * 1000;
+			let planCooldownMs = report.policy.planExecCooldownHours * 3600 * 1000;
+			let store = window.ZoteroMindPlan ? await ZoteroMindPlan.ensureLoaded() : null;
+			let planNodes = store?.nodes || [];
+			let planById = new Map(planNodes.map(n => [n.id, n]));
+
+			// ---- Part A: Worktree Safe Auto-GC (3-Gate Guard, NEVER --force) ----
+			if (includeWorktrees) {
+				let envsToScan = new Set(['local', '1002']);
+				for (let wt of Object.values(_lifecycle?.worktrees || {})) {
+					if (wt?.env) envsToScan.add(wt.env);
+				}
+				let discoveredByEnv = new Map();
+				for (let env of envsToScan) {
+					try {
+						let wtRes = await runOrca(['worktree', 'list', '--json'], { env, timeoutMs: 10000 });
+						let list = wtRes?.result?.worktrees || wtRes?.result?.workspaces || [];
+						discoveredByEnv.set(env, list);
+					}
+					catch (_) {
+						discoveredByEnv.set(env, []);
+					}
+				}
+
+				// Build candidate list from discovered isolated `/orca/workspaces/*` worktrees
+				let candidates = [];
+				let seenWtIds = new Set();
+				for (let [env, list] of discoveredByEnv.entries()) {
+					for (let w of list) {
+						let wtPath = String(w.path || '').trim();
+						let wtName = String(w.name || wtPath.split('/').pop() || '').trim();
+						let wtId = String(w.id || (w.repoId && wtPath ? `${w.repoId}::${wtPath}` : '')).trim();
+						if (!isIsolatedManagedWorktreePath(wtPath, wtName)) continue; // Hard guard: NEVER touch main repo roots!
+						if (!wtId || seenWtIds.has(`${env}::${wtId}`)) continue;
+						seenWtIds.add(`${env}::${wtId}`);
+
+						let lcEntry = Object.values(_lifecycle?.worktrees || {}).find(x =>
+							x && x.env === env && (x.worktreeId === wtId || x.worktreePath === wtPath || (x.worktreeSlug && x.worktreeSlug === wtName))
+						) || null;
+						candidates.push({
+							env,
+							worktreeId: wtId,
+							worktreeSlug: wtName,
+							worktreePath: wtPath,
+							branch: String(w.branch || '').replace(/^refs\/heads\//, ''),
+							repoId: String(w.repoId || lcEntry?.repoId || ''),
+							lcEntry,
+						});
+					}
+				}
+
+				for (let cand of candidates) {
+					let slugLower = cand.worktreeSlug.toLowerCase();
+					let matchedPlans = planNodes.filter(n => n.worktree && String(n.worktree).trim().toLowerCase() === slugLower);
+					if (cand.lcEntry?.planIds?.length) {
+						for (let pid of cand.lcEntry.planIds) {
+							let pn = planById.get(pid);
+							if (pn && !matchedPlans.some(x => x.id === pn.id)) matchedPlans.push(pn);
+						}
+					}
+					let nonDonePlans = matchedPlans.filter(n => n.status !== 'done');
+					let parentComplete = cand.lcEntry?.parentPlanId ? isParentBlockComplete(store, cand.lcEntry.parentPlanId) : false;
+
+					if (nonDonePlans.length > 0) {
+						report.worktrees.activeSkipped.push({
+							env: cand.env,
+							worktreeSlug: cand.worktreeSlug,
+							reason: `${nonDonePlans.length} 个关联 Plan 卡片未完成`,
+							planIds: nonDonePlans.map(n => n.id),
+						});
+						continue;
+					}
+					let hasKnownDonePlan = matchedPlans.length > 0 || (cand.lcEntry?.createdByMind && (parentComplete || (cand.lcEntry.planIds || []).length > 0));
+					if (!hasKnownDonePlan) {
+						report.worktrees.untrackedCandidates.push({
+							env: cand.env,
+							worktreeId: cand.worktreeId,
+							worktreeSlug: cand.worktreeSlug,
+							worktreePath: cand.worktreePath,
+							branch: cand.branch,
+							reason: '当前活跃 Plan 中无关联卡片（历史遗留或手工创建；传 --include-untracked 可安全尝试清理）',
+						});
+						if (!includeUntrackedWorktrees) continue;
+					}
+
+					// Cooldown after previous dirty_blocked (6h) during background auto-GC
+					if (!dryRun && cand.lcEntry?.gcState === 'dirty_blocked' && cand.lcEntry.lastGcAt) {
+						if ((now - Date.parse(cand.lcEntry.lastGcAt)) < 6 * 3600 * 1000) {
+							report.worktrees.dirtyBlocked.push({
+								env: cand.env,
+								worktreeSlug: cand.worktreeSlug,
+								reason: cand.lcEntry.lastGcNote || 'dirty_blocked (cooldown)',
+							});
+							continue;
+						}
+					}
+
+					// Gate 2: Check for active Orca sessions inside this worktree
+					let activeSessions = [];
+					try {
+						let alRes = await runOrca(['agent', 'list', '--worktree', `id:${cand.worktreeId}`, '--json'], { env: cand.env, timeoutMs: 10000 });
+						let agents = alRes?.result?.agents || alRes?.result?.items || [];
+						activeSessions = agents.filter(a => ['working', 'running', 'waiting', 'blocked'].includes(String(a.state || '').toLowerCase()));
+					}
+					catch (_) {}
+					if (activeSessions.length > 0) {
+						report.worktrees.activeSkipped.push({
+							env: cand.env,
+							worktreeSlug: cand.worktreeSlug,
+							reason: `内部仍有 ${activeSessions.length} 个活跃会话`,
+						});
+						continue;
+					}
+
+					report.worktrees.eligible.push({
+						env: cand.env,
+						worktreeId: cand.worktreeId,
+						worktreeSlug: cand.worktreeSlug,
+						worktreePath: cand.worktreePath,
+						branch: cand.branch,
+						completedPlans: matchedPlans.map(n => n.id),
+					});
+
+					if (dryRun) continue;
+
+					// Gate 3: Safe Orca native removal (NEVER --force; --delete-branch only deletes proven-merged branches)
+					try {
+						let rmRes = await runOrca(
+							['worktree', 'rm', '--worktree', `id:${cand.worktreeId}`, '--delete-branch', '--json'],
+							{ env: cand.env, timeoutMs: 25000 }
+						);
+						let wtKey = lifecycleWorktreeKey(cand.env, cand.repoId, cand.worktreeSlug);
+						_lifecycle.worktrees[wtKey] = {
+							...(cand.lcEntry || {}),
+							env: cand.env,
+							repoId: cand.repoId,
+							worktreeId: cand.worktreeId,
+							worktreeSlug: cand.worktreeSlug,
+							worktreePath: cand.worktreePath,
+							gcState: 'removed',
+							removedAt: nowIso,
+							lastGcAt: nowIso,
+							lastGcNote: `branchDeleteOutcome=${rmRes?.result?.branchDeleteOutcome || 'unknown'}`,
+						};
+						// Also close any lifecycle tabs & sticky sessions owned by this removed worktree
+						for (let [sid, tab] of Object.entries(_lifecycle.tabs || {})) {
+							if (tab && tab.worktreeId === cand.worktreeId && tab.gcState !== 'closed') {
+								tab.gcState = 'closed';
+								tab.lastGcAt = nowIso;
+								tab.lastGcNote = 'closed with removed worktree';
+								await removeStickySessionById(sid, 'worktree-removed');
+							}
+						}
+						report.worktrees.removed.push({
+							env: cand.env,
+							worktreeSlug: cand.worktreeSlug,
+							branchDeleted: !!rmRes?.result?.branchDeleted,
+							branchDeleteOutcome: rmRes?.result?.branchDeleteOutcome || '',
+						});
+					}
+					catch (rmErr) {
+						let msg = String(rmErr?.message || rmErr).slice(0, 260);
+						let wtKey = lifecycleWorktreeKey(cand.env, cand.repoId, cand.worktreeSlug);
+						_lifecycle.worktrees[wtKey] = {
+							...(cand.lcEntry || {}),
+							env: cand.env,
+							repoId: cand.repoId,
+							worktreeId: cand.worktreeId,
+							worktreeSlug: cand.worktreeSlug,
+							worktreePath: cand.worktreePath,
+							gcState: 'dirty_blocked',
+							lastGcAt: nowIso,
+							lastGcNote: msg,
+						};
+						report.worktrees.dirtyBlocked.push({
+							env: cand.env,
+							worktreeSlug: cand.worktreeSlug,
+							reason: msg,
+						});
+					}
+				}
 			}
-			return { ok: true, swept: results.length, results };
+
+			// ---- Part B: Scene-Stratified Chat Tab GC (24h PDF Protect + 72h Orphan PDF Fallback) ----
+			if (includeTabs) {
+				// Seed lifecycle.tabs from any existing recent runs with orcaSessionId not yet tracked
+				for (let r of (_runs || []).slice(0, 60)) {
+					if (!r.orcaSessionId || _lifecycle.tabs[r.orcaSessionId]) continue;
+					let isPdf = r.preset === 'pdf-revise' || r.preset === 'pdf-discuss' || r.kind === 'doc';
+					let isOrphan = isPdf && !r.planId;
+					let baseMs = Date.parse(r.updatedAt || r.startedAt || '') || now;
+					_lifecycle.tabs[r.orcaSessionId] = {
+						env: r.env || '1002',
+						orcaSessionId: r.orcaSessionId,
+						runId: r.runId || '',
+						kind: r.preset || 'pdf-revise',
+						scope: isOrphan ? 'orphan_pdf' : 'plan_bound',
+						planId: r.planId || '',
+						parentPlanId: '',
+						seriesId: r.seriesId || '',
+						docKey: r.attachmentKey || r.docKey || '',
+						worktreeId: r.worktreeId || '',
+						worktreeSlug: r.worktreeSlug || '',
+						title: r.title || r.docTitle || '',
+						createdAt: r.startedAt || nowIso,
+						lastActivityAt: r.updatedAt || r.startedAt || nowIso,
+						protectUntil: new Date(baseMs + (isPdf ? pdfProtectMs : planCooldownMs)).toISOString(),
+						reclaimAfter: isOrphan ? new Date(baseMs + orphanReclaimMs).toISOString() : '',
+						gcState: r.autoCloseState === 'already_closed' || r.autoCloseState === 'closed' ? 'closed' : (isPdf ? 'protected_24h' : 'active'),
+						lastGcNote: '',
+					};
+				}
+
+				for (let [sid, tab] of Object.entries(_lifecycle.tabs || {})) {
+					if (!tab || ['closed', 'soft_reclaimed', 'removed'].includes(tab.gcState)) continue;
+					let isPdf = tab.kind === 'pdf-revise' || tab.kind === 'pdf-discuss' || tab.scope === 'orphan_pdf';
+					let lastMs = Date.parse(tab.lastActivityAt || tab.createdAt || '') || now;
+					let ageMs = Math.max(0, now - lastMs);
+					let protectMs = Date.parse(tab.protectUntil || '') || (lastMs + (isPdf ? pdfProtectMs : planCooldownMs));
+
+					// Hard 24h ironclad protection for ALL PDF annotation tabs
+					if (isPdf && (now < protectMs || ageMs < pdfProtectMs)) {
+						let remH = Math.ceil(Math.max(protectMs - now, pdfProtectMs - ageMs) / 3600000);
+						tab.gcState = 'protected_24h';
+						report.tabs.protected24h.push({
+							orcaSessionId: sid,
+							env: tab.env,
+							title: tab.title,
+							scope: tab.scope,
+							remainingProtectHours: remH,
+						});
+						continue;
+					}
+
+					// Determine eligibility by scenario
+					let eligibleReason = '';
+					if (tab.scope === 'orphan_pdf' || !tab.planId) {
+						let reclaimAtMs = Date.parse(tab.reclaimAfter || '') || (lastMs + orphanReclaimMs);
+						if (now >= reclaimAtMs && ageMs >= orphanReclaimMs) {
+							eligibleReason = `孤立 PDF 已连续静默超过 ${report.policy.orphanPdfReclaimHours}h`;
+						}
+						else {
+							report.tabs.stillActive.push({
+								orcaSessionId: sid,
+								env: tab.env,
+								title: tab.title,
+								reason: `孤立 PDF 距 3 天兜底回收还剩 ${Math.ceil((reclaimAtMs - now) / 3600000)}h`,
+							});
+							continue;
+						}
+					}
+					else {
+						let pn = planById.get(tab.planId);
+						let planDone = !pn || pn.status === 'done';
+						let parentDone = tab.parentPlanId ? isParentBlockComplete(store, tab.parentPlanId) : false;
+						if (!planDone && !parentDone) {
+							report.tabs.stillActive.push({
+								orcaSessionId: sid,
+								env: tab.env,
+								title: tab.title,
+								reason: `关联 Plan [${tab.planId}] 尚未完成`,
+							});
+							continue;
+						}
+						let neededCooldown = isPdf ? pdfProtectMs : planCooldownMs;
+						if (ageMs < neededCooldown) {
+							report.tabs.stillActive.push({
+								orcaSessionId: sid,
+								env: tab.env,
+								title: tab.title,
+								reason: `完工冷却中（剩余 ${Math.ceil((neededCooldown - ageMs) / 60000)} 分钟）`,
+							});
+							continue;
+						}
+						eligibleReason = isPdf
+							? `Plan 已完成且已过 ${report.policy.pdfProtectHours}h 批注保护期`
+							: `Plan 已完成且已过 ${report.policy.planExecCooldownHours}h 冷却期`;
+					}
+
+					report.tabs.eligible.push({
+						orcaSessionId: sid,
+						env: tab.env,
+						title: tab.title,
+						kind: tab.kind,
+						scope: tab.scope,
+						reason: eligibleReason,
+					});
+
+					if (dryRun) continue;
+
+					// Execute reclaim on eligible tab
+					try {
+						let showRes = await runOrca(['agent', 'show', `orca_session_id:${sid}`, '--json'], { env: tab.env, timeoutMs: 8000 });
+						let places = showRes?.result?.places || [];
+						let linkedRun = (_runs || []).find(r => r.orcaSessionId === sid) || null;
+						if (!places.length) {
+							if (isPdf && linkedRun) await recordDocMemorySnapshot(linkedRun, { reason: 'gc-already-closed' });
+							await removeStickySessionById(sid, 'gc-already-closed');
+							tab.gcState = 'closed';
+							tab.lastGcAt = nowIso;
+							tab.lastGcNote = `${eligibleReason}（桌面端已关闭）`;
+							if (linkedRun) {
+								linkedRun.autoCloseState = 'already_closed';
+								linkedRun.autoClosedAt = nowIso;
+							}
+							report.tabs.closed.push({ orcaSessionId: sid, title: tab.title, outcome: 'already_closed' });
+							continue;
+						}
+						let remoteState = String(places[0]?.state || '').toLowerCase();
+						if (['working', 'running', 'waiting', 'blocked'].includes(remoteState)) {
+							tab.protectUntil = new Date(now + 2 * 3600 * 1000).toISOString();
+							tab.lastGcAt = nowIso;
+							tab.lastGcNote = `deferred (${remoteState})`;
+							report.tabs.deferredWorking.push({ orcaSessionId: sid, title: tab.title, remoteState });
+							continue;
+						}
+						// Capture carryover memory before releasing sticky session
+						if (isPdf && linkedRun) {
+							if (places[0]?.lastAssistantMessage && !linkedRun.lastMessage) {
+								linkedRun.lastMessage = String(places[0].lastAssistantMessage).slice(0, 600);
+							}
+							await recordDocMemorySnapshot(linkedRun, { reason: 'gc-reclaim' });
+						}
+						await removeStickySessionById(sid, 'gc-reclaim');
+						// Attempt native `orca chat close` (works seamlessly once Orca CLI adds it)
+						try {
+							await runOrca(['chat', 'close', '--session', sid, '--json'], { env: tab.env, timeoutMs: 10000 });
+							tab.gcState = 'closed';
+							tab.lastGcAt = nowIso;
+							tab.lastGcNote = `${eligibleReason}（已自动关闭 Tab）`;
+							if (linkedRun) {
+								linkedRun.autoCloseState = 'closed';
+								linkedRun.autoClosedAt = nowIso;
+							}
+							report.tabs.closed.push({ orcaSessionId: sid, title: tab.title, outcome: 'closed' });
+						}
+						catch (closeErr) {
+							let cmsg = String(closeErr?.message || '');
+							if (/unknown command|invalid_argument/i.test(cmsg)) {
+								tab.gcState = 'soft_reclaimed';
+								tab.lastGcAt = nowIso;
+								tab.lastGcNote = `${eligibleReason}（已软回收映射与记忆；Orca CLI 暂不支持 chat close，可在桌面端随手关闭）`;
+								if (linkedRun) {
+									linkedRun.autoCloseState = 'cli_unsupported';
+									linkedRun.autoClosedAt = nowIso;
+								}
+								report.tabs.softReclaimed.push({ orcaSessionId: sid, title: tab.title, reason: eligibleReason });
+							}
+							else {
+								throw closeErr;
+							}
+						}
+					}
+					catch (err) {
+						tab.lastGcAt = nowIso;
+						tab.lastGcNote = `retry_later: ${err?.message || err}`;
+					}
+				}
+			}
+
+			if (!dryRun) {
+				await persistLifecycle();
+				await persistRuns();
+				if (report.worktrees.removed.length > 0) {
+					showToast(`🧹 已自动回收 ${report.worktrees.removed.length} 个已完工 Worktree 及其对话标签`, 'ok', 4000);
+				}
+			}
+			return report;
 		}
 		finally {
-			_autoCloseInFlight = false;
-			scheduleNextAutoCloseCheck();
+			if (!dryRun) {
+				_autoCloseInFlight = false;
+				scheduleNextAutoCloseCheck();
+			}
 		}
+	}
+
+	async function sweepAutoCloseTabs() {
+		return sweepLifecycleGc({ dryRun: false, includeWorktrees: _config?.ui?.worktreeAutoPrune !== false, includeTabs: true });
+	}
+
+	async function getLifecycleSummary() {
+		await ensureLoaded();
+		return {
+			ok: true,
+			policy: {
+				pdfProtectHours: Number(_config?.ui?.pdfProtectHours ?? 24),
+				orphanPdfReclaimHours: Number(_config?.ui?.orphanPdfReclaimHours ?? 72),
+				planExecCooldownHours: Number(_config?.ui?.planExecCooldownHours ?? 2),
+				worktreeAutoPrune: _config?.ui?.worktreeAutoPrune !== false,
+			},
+			worktrees: Object.values(_lifecycle?.worktrees || {}),
+			tabs: Object.values(_lifecycle?.tabs || {}),
+		};
+	}
+
+	async function getDocMemory({ docKey = '', seriesId = '' } = {}) {
+		await ensureLoaded();
+		let cleanDoc = String(docKey || '').trim();
+		let cleanSeries = String(seriesId || '').trim();
+		if (cleanDoc && !cleanSeries) {
+			try {
+				let info = await inspectDocument(cleanDoc);
+				if (info?.seriesId) cleanSeries = info.seriesId;
+			}
+			catch (_) {}
+		}
+		if (cleanDoc || cleanSeries) {
+			let mKey = docMemoryKey({ seriesId: cleanSeries, docKey: cleanDoc });
+			let entry = (mKey && _docMemory?.series?.[mKey])
+				|| Object.values(_docMemory?.series || {}).find(s =>
+					(cleanSeries && s.seriesId === cleanSeries)
+					|| (cleanDoc && (s.docKey === cleanDoc || (s.rounds || []).some(r => r.newDocKey === cleanDoc || r.oldDocKey === cleanDoc)))
+				)
+				|| null;
+			return {
+				ok: true,
+				found: Boolean(entry),
+				memory: entry,
+				carryoverPreview: buildCarryoverContextForDoc({ seriesId: cleanSeries, docKey: cleanDoc }),
+			};
+		}
+		let all = Object.values(_docMemory?.series || {}).sort((a, b) =>
+			String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+		);
+		return {
+			ok: true,
+			count: all.length,
+			series: all,
+		};
 	}
 
 	// ---- View-Scoped Focus Async Status Poller (Zero Full-Scan, Zero Idle CPU) ----
@@ -2957,6 +3797,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			if (r.preset === 'pdf-revise' && nextState === 'done' && prevState !== 'done') {
 				r.justRevised = true;
 				r.reopenedToWaiting = true;
+				void recordDocMemorySnapshot(r, { reason: 'poll-done' });
 			}
 			if (match.title && !r.title) r.title = match.title;
 			r.updatedAt = new Date().toISOString();
@@ -3300,6 +4141,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				for (let rr of rec.reconciledRuns) closedRuns.push(rr);
 				for (let wk of rec.freedWorktrees) freedWorktrees.add(wk);
 			}
+			// Trigger safe Worktree & Tab lifecycle GC in background (3-gate check, respects 24h PDF protection)
+			schedulePlanDoneGc(4500);
 		}
 
 		if (!store || !window.ZoteroMindPlan) {
@@ -3912,6 +4755,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				await persistRuns();
 				for (let r of completed) {
 					await syncRunToPlanNode(r);
+					await recordDocMemorySnapshot(r, { oldDocKey: deletedKey, newDocKey: replacementNewKey, reason: 'item-deleted-complete' });
 				}
 				emitStateChange({ reason: 'item-deleted-complete', deletedKey, newKey: replacementNewKey, changed: completed });
 				scheduleNextPollIfNeeded();
@@ -5889,6 +6733,10 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 		getCurrentFocusScope,
 		onAutoCloseTab,
 		sweepAutoCloseTabs,
+		sweepLifecycleGc,
+		getLifecycleSummary,
+		getDocMemory,
+		recordDocMemorySnapshot,
 		closeRunTab,
 		onSessionExpired,
 		sweepExpiredSessions,
