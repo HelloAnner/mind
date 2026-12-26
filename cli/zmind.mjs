@@ -196,7 +196,7 @@ Commands:
                                                    [--deliverable "..."] [--criteria "..."] [--status S] [--note "..."]
                                                    [--human reading|annotate|review | --need-read | --need-annotate | --need-review]
                                                    [--after|--depends-on <ref1,ref2>] [--parallel|--group <name>]
-                                                   [--worktree|--wt <name>]
+                                                   [--worktree|--wt <name>] [--doc-collection|--collection <path>] [--ensure-collection]
                                                    [--date YYYY-MM-DD] [--end-date YYYY-MM-DD]
                                                    [--start HH:mm] [--end HH:mm] [--preset now1h|today|tomorrow|weekend]
                                                    [--doc k1,k2] [--op-id <key>] [--actor <name>] [--x N] [--y N]
@@ -205,6 +205,7 @@ Commands:
                                      [--human reading|annotate|review|none | --need-read | --need-annotate | --need-review | --clear-human]
                                      [--after|--depends-on <r1,r2>] [--add-after <r1,r2>] [--remove-after <r1>] [--clear-after]
                                      [--parallel|--group <name>] [--clear-parallel] [--worktree|--wt <name>] [--clear-worktree]
+                                     [--doc-collection|--collection <path>] [--clear-doc-collection] [--ensure-collection]
                                      [--note "..."] [--append-note "..."] [--status S]
                                      [--date YYYY-MM-DD] [--end-date YYYY-MM-DD] [--start HH:mm] [--end HH:mm]
                                      [--preset now1h|today|tomorrow|weekend] [--clear-time] [--collapsed true|false]
@@ -2132,6 +2133,11 @@ async function main() {
 					const hg = n.humanGate || n.execution?.humanGate;
 					console.log(`Human Gate:  ${formatHumanGateTag(hg, n.status === 'done').trim()} (${hg})`);
 				}
+				const resolvedCol = n.resolvedDocCollection?.docCollection || n.docCollection || '';
+				if (resolvedCol) {
+					const inh = n.resolvedDocCollection?.inherited ? ` (inherited from ${n.resolvedDocCollection.sourceTitle || n.resolvedDocCollection.sourceNodeId})` : '';
+					console.log(`Collection:  ${resolvedCol}${inh}`);
+				}
 				if (n.execution?.dependsOn?.length) {
 					console.log(`Depends on (${n.execution.dependsOn.length}): ${n.execution.dependsOn.map(dep => `${dep.status === 'done' ? '✓' : '⏳'}${dep.title} [${dep.id}]`).join(', ')}`);
 				}
@@ -2179,6 +2185,9 @@ async function main() {
 				? String(flags.worktree).trim()
 				: ((flags.wt && flags.wt !== true) ? String(flags.wt).trim() : '');
 			const humanGate = resolveHumanFlag() || '';
+			const docCollection = (flags['doc-collection'] && flags['doc-collection'] !== true)
+				? String(flags['doc-collection']).trim()
+				: ((flags.collection && flags.collection !== true) ? String(flags.collection).trim() : '');
 			const body = {
 				title,
 				kind: flags.kind && flags.kind !== true ? String(flags.kind) : 'plan',
@@ -2193,6 +2202,8 @@ async function main() {
 				parallelGroup,
 				worktree,
 				humanGate,
+				docCollection,
+				ensureCollection: Boolean(flags['ensure-collection']),
 				actor: actorName,
 				opId: opIdVal || undefined,
 				allowOverlap: Boolean(flags['allow-overlap'] || flags.force),
@@ -2248,6 +2259,10 @@ async function main() {
 			else if (flags.wt !== undefined && flags.wt !== true) body.worktree = String(flags.wt).trim();
 			const humanGatePatch = resolveHumanFlag();
 			if (humanGatePatch !== undefined) body.humanGate = humanGatePatch;
+			if (flags['clear-doc-collection']) body.docCollection = '';
+			else if (flags['doc-collection'] !== undefined && flags['doc-collection'] !== true) body.docCollection = String(flags['doc-collection']).trim();
+			else if (flags.collection !== undefined && flags.collection !== true) body.docCollection = String(flags.collection).trim();
+			if (flags['ensure-collection']) body.ensureCollection = true;
 			if (flags['clear-after']) {
 				body.dependsOn = [];
 			}

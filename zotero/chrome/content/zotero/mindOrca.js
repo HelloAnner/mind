@@ -70,7 +70,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 - 节点路径：{{plan.ancestorPath}} > **{{plan.title}}**（rev={{plan.rev}}，worktree=\`{{plan.worktree}}\`）
 - 预期交付物：{{plan.deliverable}}
 - 验收标准（DoD）：{{plan.criteria}}
-{{#if plan.prereqDeliverables}}- 前置已完成产物：{{plan.prereqDeliverables}}
+{{#if plan.docCollection}}- 目标 Zotero 归档分类（强制）：\`{{plan.docCollection}}\`（若本卡产出新 PDF，入库命令必须显式传 \`--collection "{{plan.docCollection}}"\`，严禁自行猜测或放入其他目录）
+{{/if}}{{#if plan.prereqDeliverables}}- 前置已完成产物：{{plan.prereqDeliverables}}
 {{/if}}{{#if plan.docs}}- 挂载支撑文档：{{plan.docsList}}
 {{/if}}{{#if plan.unblocks}}- 完工后将解锁下游：{{plan.unblocksList}}
 {{/if}}
@@ -89,7 +90,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 - 关联节点：\`{{plan.id}}\`（{{plan.ancestorPath}} > **{{plan.title}}**，rev={{plan.rev}}，worktree=\`{{plan.worktree}}\`）
 - 预期交付物：{{plan.deliverable}}
 - 验收标准（DoD）：{{plan.criteria}}
-{{#if plan.prereqDeliverables}}- 前置已完成产物：{{plan.prereqDeliverables}}
+{{#if plan.docCollection}}- 目标 Zotero 归档分类（强制）：\`{{plan.docCollection}}\`（入库命令必须显式传 \`--collection "{{plan.docCollection}}"\`，严禁自行猜测或放入其他目录）
+{{/if}}{{#if plan.prereqDeliverables}}- 前置已完成产物：{{plan.prereqDeliverables}}
 {{/if}}{{#if plan.docs}}- 关联参考文档：{{plan.docsList}}
 {{/if}}{{#if plan.unblocks}}- 下游门禁 / 后续节点：{{plan.unblocksList}}
 {{/if}}
@@ -102,7 +104,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
    - **末页底部 · 决策批注引导区**：清晰列出需用户在 \`1001\` 拍板的 1–3 项决策点（认可处划黄线点「已确认」放行下游；需改动处写红字批注点「已批注」打回重做）。
 3. **归档入库与挂卡闭环**：
    - 文件名与 Zotero 标题统一采用 \`YYYY-MM-DD <简洁核验主题>核验单\`（更新已有核验单时严守原首次创建日期前缀与 \`--based-on <oldKey>\`，绝不加 v2/v3）。
-   - 经 \`ssh 1001 '~/bin/zmind item import <pdf> --collection <分类> --source-dir <srcDir>'\` 将成品 PDF 与 \`.tex\` / \`figures/*\` 原生源码一并入库 \`1001\`。
+   - 经 \`ssh 1001 '~/bin/zmind item import <pdf> --collection "{{#if plan.docCollection}}{{plan.docCollection}}{{else}}<分类>{{/if}}" --source-dir <srcDir>'\` 将成品 PDF 与 \`.tex\` / \`figures/*\` 原生源码一并入库 \`1001\`。
    - 将新 \`<pdfKey>\` 挂到对应 \`humanGate\` 门禁节点（\`zmind plan update <gateId> --add-doc <pdfKey>\`）并同步更新本卡 \`--deliverable\`；严禁擅自关闭任何 \`humanGate\` 门禁。
 `,
 		'pdf-to-code': `# 任务：依据设计文档与批注在 {{target.repoName}} 中实现代码改动并同步更新 Plan
@@ -1888,6 +1890,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			deliverable: '',
 			criteria: '',
 			humanGate: '',
+			docCollection: '',
 			prereqDeliverables: '',
 			docs: false,
 			docsList: '',
@@ -1915,6 +1918,36 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				.slice(0, 6)
 				.map(n => `[${n.id}] ${n.title}`);
 			let docsList = (planNode.docs || []).map(d => `\`${d.key}\`《${d.title}》`).join('、');
+			// Resolve deterministic Zotero target collection:
+			// 1) Plan node / ancestor inheritance (`docCollection`)
+			// 2) Direct downstream humanGate node's explicit `docCollection`
+			// 3) Reverse lookup of `_config.bindings.collections` matching `target.repoId` (preferring deepest path)
+			let resolvedDocCollection = ZoteroMindPlan.resolveNodeDocCollection
+				? (ZoteroMindPlan.resolveNodeDocCollection(planNode.id, store)?.docCollection || '')
+				: (planNode.docCollection || '');
+			if (!resolvedDocCollection) {
+				let directDownstreamGates = store.nodes.filter(n =>
+					Array.isArray(n.dependsOn) && n.dependsOn.includes(planNode.id) && n.humanGate
+				);
+				for (let gn of directDownstreamGates) {
+					let gc = ZoteroMindPlan.resolveNodeDocCollection
+						? (ZoteroMindPlan.resolveNodeDocCollection(gn.id, store)?.docCollection || '')
+						: (gn.docCollection || '');
+					if (gc) {
+						resolvedDocCollection = gc;
+						break;
+					}
+				}
+			}
+			if (!resolvedDocCollection && target?.repoId && _config?.bindings?.collections) {
+				let matchedCols = Object.entries(_config.bindings.collections)
+					.filter(([, cfg]) => cfg && cfg.repoId === target.repoId && (!cfg.env || cfg.env === target.env))
+					.map(([colPath]) => colPath)
+					.sort((a, b) => b.split('/').length - a.split('/').length || b.length - a.length);
+				if (matchedCols.length) {
+					resolvedDocCollection = matchedCols[0];
+				}
+			}
 			planCtx = {
 				id: planNode.id,
 				title: planNode.title,
@@ -1924,6 +1957,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				deliverable: planNode.deliverable || '（待回写）',
 				criteria: planNode.criteria || '（按计划目标与高质量工程标准验收）',
 				humanGate: planNode.humanGate || 'none',
+				docCollection: resolvedDocCollection,
 				prereqDeliverables: prereqs.join('；'),
 				docs: (planNode.docs || []).length > 0,
 				docsList,

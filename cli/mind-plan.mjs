@@ -332,6 +332,7 @@ export function loadPlanFile() {
 					parallelGroup: String(n.parallelGroup ?? '').trim(),
 					worktree: String(n.worktree ?? '').trim(),
 					humanGate: normalizeHumanGate(n.humanGate),
+					docCollection: String(n.docCollection ?? '').trim().split('/').map(s => s.trim()).filter(Boolean).join('/'),
 					orcaTarget: n.orcaTarget && typeof n.orcaTarget === 'object' ? n.orcaTarget : null,
 					orcaRun: n.orcaRun && typeof n.orcaRun === 'object' ? n.orcaRun : null,
 					rev: Number.isFinite(Number(n.rev)) && Number(n.rev) >= 1 ? Math.round(Number(n.rev)) : 1,
@@ -1276,7 +1277,7 @@ function computeNextPosLocal(store, parentId) {
 	return avoidCollisionsLocal(store, Math.round(maxRight + LAYOUT_TREE_H_GAP), baseY);
 }
 
-function createNodeInStoreLocal(store, { title, kind = 'plan', parent = null, note = '', deliverable = '', criteria = '', status = 'todo', schedule = null, docs = [], dependsOn = [], parallelGroup = '', worktree = '', humanGate = '', x = null, y = null, actor = 'cli', allowOverlap = false, autoShift = false, enforceDailyCap = false }) {
+function createNodeInStoreLocal(store, { title, kind = 'plan', parent = null, note = '', deliverable = '', criteria = '', status = 'todo', schedule = null, docs = [], dependsOn = [], parallelGroup = '', worktree = '', humanGate = '', docCollection = '', x = null, y = null, actor = 'cli', allowOverlap = false, autoShift = false, enforceDailyCap = false }) {
 	const cleanStatus = VALID_STATUSES.has(status) ? status : 'todo';
 	const cleanHumanGate = normalizeHumanGate(humanGate);
 	const guarded = enforceHumanGateScheduleGuardLocal(store, {
@@ -1324,6 +1325,7 @@ function createNodeInStoreLocal(store, { title, kind = 'plan', parent = null, no
 		parallelGroup: String(parallelGroup || '').trim(),
 		worktree: String(worktree || '').trim(),
 		humanGate: cleanHumanGate,
+		docCollection: String(docCollection || '').trim().split('/').map(s => s.trim()).filter(Boolean).join('/'),
 		order: nextOrder,
 		rev: 1,
 		updatedBy: String(actor || 'cli'),
@@ -1435,6 +1437,7 @@ function updateNodeInStoreLocal(store, ref, patch = {}) {
 	if (patch.parallelGroup !== undefined) node.parallelGroup = String(patch.parallelGroup || '').trim();
 	if (patch.worktree !== undefined) node.worktree = String(patch.worktree || '').trim();
 	if (patch.humanGate !== undefined) node.humanGate = normalizeHumanGate(patch.humanGate);
+	if (patch.docCollection !== undefined) node.docCollection = String(patch.docCollection || '').trim().split('/').map(s => s.trim()).filter(Boolean).join('/');
 	if (Array.isArray(patch.dependsOn)) {
 		const nextDeps = [];
 		for (const rawDep of patch.dependsOn) {
@@ -1736,6 +1739,7 @@ export function applyPlanBatchLocal({ ops = [], actor = 'cli' } = {}) {
 					parallelGroup: step.parallelGroup || '',
 					worktree: step.worktree || '',
 					humanGate: step.humanGate || '',
+					docCollection: step.docCollection || '',
 					x: step.x !== undefined ? step.x : null,
 					y: step.y !== undefined ? step.y : null,
 					actor,
@@ -1749,7 +1753,7 @@ export function applyPlanBatchLocal({ ops = [], actor = 'cli' } = {}) {
 			else if (op === 'update' || op === 'done' || op === 'undone' || op === 'toggle' || op === 'status') {
 				const targetId = resolveRef(step.id || step.ref);
 				const patch = { ...(step.patch || {}), actor, ifRev: step.ifRev };
-				for (const k of ['title', 'kind', 'note', 'appendNote', 'deliverable', 'criteria', 'status', 'schedule', 'schedulePatch', 'addDocs', 'removeDocs', 'parallelGroup', 'worktree', 'humanGate', 'collapsed', 'x', 'y', 'allowOverlap', 'autoShift', 'enforceDailyCap']) {
+				for (const k of ['title', 'kind', 'note', 'appendNote', 'deliverable', 'criteria', 'status', 'schedule', 'schedulePatch', 'addDocs', 'removeDocs', 'parallelGroup', 'worktree', 'humanGate', 'docCollection', 'collapsed', 'x', 'y', 'allowOverlap', 'autoShift', 'enforceDailyCap']) {
 					if (step[k] !== undefined) patch[k] = step[k];
 				}
 				if (Array.isArray(step.dependsOn)) patch.dependsOn = step.dependsOn.map(d => resolveRef(d)).filter(Boolean);

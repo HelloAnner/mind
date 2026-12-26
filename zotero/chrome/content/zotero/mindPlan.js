@@ -43,6 +43,40 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		return VALID_HUMAN_GATES.has(g) ? g : '';
 	}
 
+	function normalizeDocCollection(raw) {
+		if (!raw) return '';
+		return String(raw)
+			.trim()
+			.split('/')
+			.map(s => s.trim())
+			.filter(Boolean)
+			.join('/');
+	}
+
+	function resolveNodeDocCollection(nodeId, store = _store) {
+		if (!store || !Array.isArray(store.nodes) || !nodeId) {
+			return { docCollection: '', sourceNodeId: '', sourceTitle: '', inherited: false };
+		}
+		let cur = store.nodes.find(n => n.id === nodeId);
+		let seen = new Set();
+		let depth = 0;
+		while (cur && !seen.has(cur.id)) {
+			seen.add(cur.id);
+			let col = normalizeDocCollection(cur.docCollection);
+			if (col) {
+				return {
+					docCollection: col,
+					sourceNodeId: cur.id,
+					sourceTitle: cur.title || '',
+					inherited: depth > 0,
+				};
+			}
+			cur = cur.parentId ? store.nodes.find(n => n.id === cur.parentId) : null;
+			depth++;
+		}
+		return { docCollection: '', sourceNodeId: '', sourceTitle: '', inherited: false };
+	}
+
 	function humanGateLabel(gate) {
 		if (gate === 'reading') return '待我阅读';
 		if (gate === 'annotate') return '待我批注';
@@ -411,6 +445,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			parallelGroup: String(n.parallelGroup ?? '').trim(),
 			worktree: String(n.worktree ?? '').trim(),
 			humanGate: normalizeHumanGate(n.humanGate),
+			docCollection: normalizeDocCollection(n.docCollection),
 			orcaTarget: normalizeOrcaTarget(n.orcaTarget),
 			orcaRun: normalizeOrcaRun(n.orcaRun),
 			order: Number.isFinite(Number(n.order)) ? Number(n.order) : idx,
@@ -1597,6 +1632,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		parallelGroup = '',
 		worktree = '',
 		humanGate = '',
+		docCollection = '',
 		orcaTarget = null,
 		orcaRun = null,
 		measuredSizes = null,
@@ -1660,6 +1696,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			parallelGroup: String(parallelGroup || '').trim(),
 			worktree: String(worktree || '').trim(),
 			humanGate: cleanHumanGate,
+			docCollection: normalizeDocCollection(docCollection),
 			orcaTarget: normalizeOrcaTarget(orcaTarget),
 			orcaRun: normalizeOrcaRun(orcaRun),
 			order: nextOrder,
@@ -1853,6 +1890,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		}
 		if (patch.humanGate !== undefined) {
 			node.humanGate = normalizeHumanGate(patch.humanGate);
+		}
+		if (patch.docCollection !== undefined) {
+			node.docCollection = normalizeDocCollection(patch.docCollection);
 		}
 		if (patch.orcaTarget !== undefined) {
 			node.orcaTarget = normalizeOrcaTarget(patch.orcaTarget);
@@ -2397,6 +2437,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 							parallelGroup: step.parallelGroup || '',
 							worktree: step.worktree || '',
 							humanGate: step.humanGate || '',
+							docCollection: step.docCollection || '',
 							x: step.x !== undefined ? step.x : null,
 							y: step.y !== undefined ? step.y : null,
 							measuredSizes,
@@ -2416,7 +2457,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 						let targetId = resolveRef(step.id || step.ref);
 						if (!targetId) throw new Error(`Batch step ${i} (${op}): plan node not found "${step.id || step.ref}"`);
 						let patch = { ...(step.patch || {}) };
-						for (let k of ['title', 'kind', 'note', 'appendNote', 'deliverable', 'criteria', 'status', 'schedule', 'schedulePatch', 'parallelGroup', 'worktree', 'humanGate', 'collapsed', 'x', 'y']) {
+						for (let k of ['title', 'kind', 'note', 'appendNote', 'deliverable', 'criteria', 'status', 'schedule', 'schedulePatch', 'parallelGroup', 'worktree', 'humanGate', 'docCollection', 'collapsed', 'x', 'y']) {
 							if (step[k] !== undefined) patch[k] = step[k];
 						}
 						if (Array.isArray(step.dependsOn)) {
@@ -3275,6 +3316,8 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		auditHumanGateScheduleConflicts,
 		normalizeHumanGate,
 		humanGateLabel,
+		normalizeDocCollection,
+		resolveNodeDocCollection,
 		getChildren,
 		getDescendantIDs,
 		getSubtreeProgress,

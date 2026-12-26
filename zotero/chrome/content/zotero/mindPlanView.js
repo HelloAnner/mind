@@ -1440,6 +1440,22 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			shelfItems.push(bindChip);
 		}
 
+		if (node.docCollection) {
+			let colChip = h('button', {
+				type: 'button',
+				className: 'zmp-micro',
+				style: { background: '#EDF3EE', color: '#2F6846', borderColor: 'rgba(94,138,106,0.34)' },
+				title: `此节点及子孙节点默认 PDF 归档目录：${node.docCollection}（点击修改）`,
+			}, `📂 ${node.docCollection}`);
+			colChip.addEventListener('mousedown', (e) => e.stopPropagation());
+			colChip.addEventListener('click', (e) => {
+				e.stopPropagation();
+				let rect = colChip.getBoundingClientRect();
+				openPopover('spec', node.id, rect.left, rect.bottom + 6);
+			});
+			shelfItems.push(colChip);
+		}
+
 		if (orcaState !== 'idle' && orcaRun?.runId) {
 			let isActiveOrca = orcaState === 'working' || orcaState === 'dispatching';
 			let isWaitingOrca = orcaState === 'waiting_input';
@@ -1527,7 +1543,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		shelfItems.push(moreChip);
 
 		let shelfEl = h('div', {
-			className: `zmp-node-shelf${(ev.hasSchedule || node.docs?.length || node.deliverable || node.criteria || node.worktree || node.parallelGroup || node.orcaTarget || (orcaState !== 'idle') || ex.dependsOn.length || (ex.unblocks.length && !isDone)) ? ' has-pinned' : ''}`,
+			className: `zmp-node-shelf${(ev.hasSchedule || node.docs?.length || node.deliverable || node.criteria || node.worktree || node.parallelGroup || node.orcaTarget || node.docCollection || (orcaState !== 'idle') || ex.dependsOn.length || (ex.unblocks.length && !isDone)) ? ' has-pinned' : ''}`,
 		}, shelfItems);
 
 		let wrapCls = [
@@ -2442,6 +2458,18 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		});
 		parInp.value = node.parallelGroup || '';
 
+		let resolvedCol = ZoteroMindPlan.resolveNodeDocCollection?.(node.id, _store);
+		let colPlaceholder = (resolvedCol?.inherited && resolvedCol.docCollection)
+			? `继承自「${resolvedCol.sourceTitle.slice(0, 12)}」：${resolvedCol.docCollection}`
+			: '例：职场/副业/外贸获客（留空继承父计划）';
+		let colInp = h('input', {
+			type: 'text',
+			className: 'zmp-pop-input',
+			placeholder: colPlaceholder,
+			spellcheck: 'false',
+		});
+		colInp.value = node.docCollection || '';
+
 		let exec = ZoteroMindPlan.evaluateNodeExecution(node, _store);
 		let depChipsWrap = h('div', { className: 'zmp-pop-dep-list' },
 			exec.dependsOn.length
@@ -2521,6 +2549,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				ZoteroMindPlan.updateNodeSync(node.id, {
 					worktree: wtInp.value,
 					parallelGroup: parInp.value,
+					docCollection: colInp.value,
 					deliverable: delivInp.value,
 					criteria: critInp.value,
 				}, { silent: false, immediatePersist: immediate });
@@ -2528,7 +2557,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			if (immediate) run();
 			else saveTimer = setTimeout(run, 180);
 		};
-		for (let ctrl of [wtInp, parInp, delivInp, critInp]) {
+		for (let ctrl of [wtInp, parInp, colInp, delivInp, critInp]) {
 			ctrl.addEventListener('keydown', (e) => {
 				let mod = Zotero.isMac ? e.metaKey : e.ctrlKey;
 				if (mod && !e.altKey && !e.shiftKey && e.code === 'KeyW') return;
@@ -2565,6 +2594,8 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 					parInp,
 				),
 			),
+			h('div', { className: 'zmp-pop-sec-lbl' }, '📂 Zotero 文档归档目录（整树继承，可按节点覆盖）'),
+			colInp,
 			h('div', { className: 'zmp-pop-sec-lbl is-dep' }, '⛓ 前置依赖（完成后解锁当前节点）'),
 			depChipsWrap,
 			depSelect,

@@ -2463,11 +2463,12 @@
 				execution: mp.evaluateNodeExecution(c, store),
 				subtreeProgress: mp.getSubtreeProgress(c.id),
 			}));
+			let resolvedDocCol = mp.resolveNodeDocCollection ? mp.resolveNodeDocCollection(node.id, store) : { docCollection: node.docCollection || '', sourceNodeId: '', sourceTitle: '', inherited: false };
 			return {
 				ok: true,
 				planPath: mp.getPlanPath(),
 				storeRev: store.rev || 1,
-				node: { ...node, time: mp.evaluateNodeTime(node, nowMs), execution: mp.evaluateNodeExecution(node, store), subtreeProgress: mp.getSubtreeProgress(node.id) },
+				node: { ...node, resolvedDocCollection: resolvedDocCol, time: mp.evaluateNodeTime(node, nowMs), execution: mp.evaluateNodeExecution(node, store), subtreeProgress: mp.getSubtreeProgress(node.id) },
 				parent: parent ? { ...parent, time: mp.evaluateNodeTime(parent, nowMs), execution: mp.evaluateNodeExecution(parent, store) } : null,
 				children,
 			};
@@ -2504,6 +2505,29 @@
 			let docs = await resolveZoteroDocs(body.docs || []);
 			let mv = Zotero.getMainWindow()?.ZoteroMindPlanView;
 			let measuredSizes = mv?.isOpen ? mv.measureNodes?.() : null;
+			let cleanDocCol = String(body.docCollection || '').trim();
+			let ensuredCol = null;
+			if (cleanDocCol && body.ensureCollection) {
+				let libraryID = getUserLibraryID();
+				let segments = cleanDocCol.split('/').map(s => s.trim()).filter(Boolean);
+				let curParent = null;
+				for (let seg of segments) {
+					let existing = findChildCollectionByName(seg, curParent ? curParent.id : null, libraryID);
+					if (existing) {
+						curParent = existing;
+					}
+					else {
+						let created = new Zotero.Collection({
+							libraryID,
+							name: seg,
+							parentKey: curParent ? curParent.key : false,
+						});
+						await created.saveTx();
+						curParent = created;
+					}
+				}
+				if (curParent) ensuredCol = serializeCollectionByID(curParent.id, libraryID);
+			}
 			let node = await mp.createNode({
 				parentId,
 				kind: body.kind || 'plan',
@@ -2518,6 +2542,7 @@
 				parallelGroup: body.parallelGroup || '',
 				worktree: body.worktree || '',
 				humanGate: body.humanGate || '',
+				docCollection: cleanDocCol,
 				x: body.x !== undefined ? body.x : null,
 				y: body.y !== undefined ? body.y : null,
 				measuredSizes,
@@ -2547,10 +2572,12 @@
 					autoShifted: autoShifted ? { from: body.schedule, to: node.schedule } : null,
 				};
 			}
+			let resolvedDocCol = mp.resolveNodeDocCollection ? mp.resolveNodeDocCollection(node.id, store) : { docCollection: node.docCollection || '', sourceNodeId: '', sourceTitle: '', inherited: false };
 			return {
 				ok: true,
 				storeRev: store.rev || 1,
-				node: { ...node, time: mp.evaluateNodeTime(node, nowMs), execution: mp.evaluateNodeExecution(node, store), subtreeProgress: mp.getSubtreeProgress(node.id) },
+				node: { ...node, resolvedDocCollection: resolvedDocCol, time: mp.evaluateNodeTime(node, nowMs), execution: mp.evaluateNodeExecution(node, store), subtreeProgress: mp.getSubtreeProgress(node.id) },
+				...(ensuredCol ? { collection: ensuredCol } : {}),
 				...(scheduleCheck ? { scheduleCheck } : {}),
 			};
 		},
@@ -2599,6 +2626,31 @@
 			if (body.parallelGroup !== undefined) patch.parallelGroup = body.parallelGroup;
 			if (body.worktree !== undefined) patch.worktree = body.worktree;
 			if (body.humanGate !== undefined) patch.humanGate = body.humanGate;
+			let ensuredCol = null;
+			if (body.docCollection !== undefined) {
+				patch.docCollection = String(body.docCollection || '').trim();
+				if (patch.docCollection && body.ensureCollection) {
+					let libraryID = getUserLibraryID();
+					let segments = patch.docCollection.split('/').map(s => s.trim()).filter(Boolean);
+					let curParent = null;
+					for (let seg of segments) {
+						let existing = findChildCollectionByName(seg, curParent ? curParent.id : null, libraryID);
+						if (existing) {
+							curParent = existing;
+						}
+						else {
+							let created = new Zotero.Collection({
+								libraryID,
+								name: seg,
+								parentKey: curParent ? curParent.key : false,
+							});
+							await created.saveTx();
+							curParent = created;
+						}
+					}
+					if (curParent) ensuredCol = serializeCollectionByID(curParent.id, libraryID);
+				}
+			}
 			if (Array.isArray(body.dependsOn)) {
 				patch.dependsOn = body.dependsOn.map(d => resolveAnyRef(d).id);
 			}
@@ -2657,10 +2709,12 @@
 					autoShifted: autoShifted ? { from: { date: reqDate, startTime: reqStart, endTime: reqEnd }, to: updated.schedule } : null,
 				};
 			}
+			let resolvedDocCol = mp.resolveNodeDocCollection ? mp.resolveNodeDocCollection(updated.id, store) : { docCollection: updated.docCollection || '', sourceNodeId: '', sourceTitle: '', inherited: false };
 			let resp = {
 				ok: true,
 				storeRev: store.rev || 1,
-				node: { ...updated, time: mp.evaluateNodeTime(updated, nowMs), execution: mp.evaluateNodeExecution(updated, store), subtreeProgress: mp.getSubtreeProgress(updated.id) },
+				node: { ...updated, resolvedDocCollection: resolvedDocCol, time: mp.evaluateNodeTime(updated, nowMs), execution: mp.evaluateNodeExecution(updated, store), subtreeProgress: mp.getSubtreeProgress(updated.id) },
+				...(ensuredCol ? { collection: ensuredCol } : {}),
 				...(scheduleCheck ? { scheduleCheck } : {}),
 			};
 			if (willBecomeDone && updated?.status === 'done') {
