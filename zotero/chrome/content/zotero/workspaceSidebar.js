@@ -3560,6 +3560,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		stepActiveListDocument,
 		closeActiveDocument,
 		closeAndRemoveFromReading,
+		getWaitingFilter: () => _waitingFilter,
 		getReadingFilePath,
 		onAutoCloseTab,
 		offAutoCloseTab,

@@ -4257,6 +4257,58 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		};
 	}
 
+	async function advanceAfterReaderAction(closedDocKey, { preferredBucket = '' } = {}) {
+		let nextDocKey = '';
+		let nextTitle = '';
+		try {
+			let wq = await getWaitingQueue();
+			let items = (wq?.items || []).filter(item =>
+				item.source !== 'orca'
+				&& item.docs?.length > 0
+				&& item.docs[0]?.key
+				&& item.docs[0].key !== closedDocKey
+			);
+			let activeFilter = '';
+			try { activeFilter = window.ZoteroWorkspaceSidebar?.getWaitingFilter?.() || ''; } catch (_) {}
+			let pick = null;
+			if (preferredBucket) {
+				pick = items.find(x => x.bucket === preferredBucket) || null;
+			}
+			if (!pick && activeFilter && activeFilter !== 'all' && activeFilter !== 'agent') {
+				pick = items.find(x => x.bucket === activeFilter) || null;
+			}
+			if (!pick) {
+				pick = items[0] || null;
+			}
+			if (pick?.docs?.[0]?.key) {
+				let libID = Zotero.Libraries.userLibraryID;
+				let candKey = pick.docs[0].key;
+				try {
+					let latestK = await resolveLatestDocKey(candKey, { healPlanId: pick.planId || '' });
+					if (latestK && latestK !== closedDocKey) candKey = latestK;
+				}
+				catch (_) {}
+				let target = await Zotero.Items.getByLibraryAndKeyAsync(libID, candKey);
+				if (target && !target.deleted) {
+					let openID = target.isAttachment() ? target.id : (await target.getBestAttachment?.())?.id || target.id;
+					if (openID) {
+						// Open next document FIRST to avoid flashing back to empty library view
+						await Zotero.Reader.open(openID);
+						nextDocKey = candKey;
+						nextTitle = pick.docs[0].title || pick.docTitle || pick.title || '';
+					}
+				}
+			}
+		}
+		catch (e) {
+			Zotero.debug(`[MindOrca] advanceAfterReaderAction next-open skipped: ${e?.message || e}`);
+		}
+		// Always close the finished document tab & remove it from 「正在阅读」
+		try { window.ZoteroWorkspaceSidebar?.closeAndRemoveFromReading?.(closedDocKey); } catch (_) {}
+		try { window.ZoteroWorkspaceSidebar?.refresh?.(); } catch (_) {}
+		return { openedNext: Boolean(nextDocKey), nextDocKey, nextTitle };
+	}
+
 	async function handleReaderDecision({ docKey = '', planId = '', decision = 'confirmed', anchorX = null, anchorY = null, openPopover = false } = {}) {
 		await ensureLoaded();
 		let docInfo = docKey ? await inspectDocument(docKey) : null;
@@ -4317,8 +4369,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 					actor: 'ui',
 				});
 				emitStateChange({ reason: 'srs-review', decision, docKey: effDocKey, srs: res });
-				// Inbox Zero: close Reader tab & remove from 「正在阅读」 immediately
-				try { window.ZoteroWorkspaceSidebar?.closeAndRemoveFromReading?.(effDocKey); } catch (_) {}
+				// Close finished review tab, remove from 「正在阅读」, and smoothly open next waiting doc
+				await advanceAfterReaderAction(effDocKey, { preferredBucket: 'spaced' });
 				if (res.graduated) {
 					let msg = outcome === 'graduate'
 						? '🎓 已结束复习 · 不再提醒'
@@ -4351,7 +4403,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 						dispatch: true,
 					});
 					if (derived.ok) {
-						try { window.ZoteroWorkspaceSidebar?.closeAndRemoveFromReading?.(effDocKey); } catch (_) {}
+						await advanceAfterReaderAction(effDocKey);
 						showToast(
 							`已打回 v${derived.fromVersion}，自动派生 v${derived.toVersion} 重剪与确认节点${derived.run ? `并派发至 ${derived.run.env}` : ''}`,
 							'ok',
@@ -4390,8 +4442,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 					prevPlanStatus: prevStatus,
 					note: '用户已完成批注并点击「已批注」将文档打回更新；请逐条修订批注意见、原样式保留认可高亮、覆盖入库并同步更新关联 Plan 状态。',
 				});
-				// Close Reader tab & remove from 「正在阅读」 immediately (and 「等待处理」 auto-hides it while AI works!)
-				try { window.ZoteroWorkspaceSidebar?.closeAndRemoveFromReading?.(effDocKey); } catch (_) {}
+				// Close Reader tab, remove from 「正在阅读」, and smoothly open next waiting doc
+				await advanceAfterReaderAction(effDocKey);
 				showToast(
 					`已交由 ${res.run.env} 后台修订，改完自动放回「等待处理」`,
 					'info',
@@ -4486,7 +4538,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			emitStateChange({ reason: 'decision', decision, docKey: effDocKey });
 		}
 
-		// Keep the Reader tab & 「正在阅读」 intact: clicking 「已确认」/「已阅读」 only updates Plan/waiting state, never closes the document.
+		// Close finished document tab, remove from 「正在阅读」, and automatically open the next waiting document
+		let adv = await advanceAfterReaderAction(effDocKey);
 
 		let toastParts = [`已标记「${decisionLabel}」`];
 		if (unlockedRuns.length > 0) {
@@ -4495,8 +4548,11 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		else if (unlockedCount > 0) {
 			toastParts.push(`已解锁 ${unlockedCount} 项下游`);
 		}
+		if (adv?.openedNext && adv.nextTitle) {
+			toastParts.push(`已打开下一篇`);
+		}
 		showToast(toastParts.join(' · '), 'ok', 3600);
-		return { ok: true, decision, unlockedCount, unlockedRuns };
+		return { ok: true, decision, unlockedCount, unlockedRuns, nextDocKey: adv?.nextDocKey || '' };
 	}
 
 	async function completeLinkedPlan(planId) {

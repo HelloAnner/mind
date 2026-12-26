@@ -249,7 +249,7 @@ function Toolbar(props) {
 														className={cx('orca-btn', {
 															'is-complete': orcaState?.linkedPlanHumanGate === 'review' || (orcaState?.canCompletePlan && !orcaState?.linkedPlanHumanGate),
 														})}
-														title={`已确认通过${orcaState?.linkedPlanTitle ? `「${orcaState.linkedPlanTitle}」` : ''}：Plan 标完成、携本文档批注自动触发下一轮（保留当前文档标签）`}
+														title={`已确认通过${orcaState?.linkedPlanTitle ? `「${orcaState.linkedPlanTitle}」` : ''}：Plan 标完成、移出列表、关闭当前并自动打开下一篇`}
 														tabIndex={-1}
 														onClick={(e) => handleOrcaClick('decision-confirmed', e)}
 													>
@@ -261,7 +261,7 @@ function Toolbar(props) {
 														className={cx('orca-btn', {
 															'is-read-focus': orcaState?.linkedPlanHumanGate === 'reading',
 														})}
-														title={`已阅读完毕${orcaState?.linkedPlanTitle ? `「${orcaState.linkedPlanTitle}」` : ''}：Plan 标完成、若解锁下游则携批注触发下一轮（保留当前文档标签）`}
+														title={`已阅读完毕${orcaState?.linkedPlanTitle ? `「${orcaState.linkedPlanTitle}」` : ''}：Plan 标完成、移出列表、关闭当前并自动打开下一篇`}
 														tabIndex={-1}
 														onClick={(e) => handleOrcaClick('decision-read', e)}
 													>
