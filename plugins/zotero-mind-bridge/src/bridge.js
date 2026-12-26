@@ -637,6 +637,130 @@
 		return list.find(r => r.active) || list[list.length - 1] || null;
 	}
 
+	const ZOTERO_KEY_RE = /^[A-Z0-9]{8}$/i;
+	const INVALID_KEY_LITERALS = new Set(['none', 'null', 'undefined', 'nan', 'false', 'true']);
+
+	function assertExplicitItemKey(rawKey, { body = null, fieldName = 'key', allowActive = false } = {}) {
+		let hasRaw = rawKey !== undefined && rawKey !== null && String(rawKey).trim() !== '';
+		if (!hasRaw) {
+			if (body && typeof body === 'object') {
+				for (let alias of ['itemKey', 'attachmentKey', 'docKey', 'targetKey']) {
+					if (alias !== fieldName && body[alias] !== undefined) {
+						throw new Error(
+							`Invalid request: "${fieldName}" is required (received "${alias}"=${JSON.stringify(body[alias])} instead). Active-tab fallback is disabled for write endpoints.`
+						);
+					}
+				}
+			}
+			if (allowActive && body?.useActive === true && !body?.position) {
+				return null;
+			}
+			throw new Error(
+				`Invalid request: explicit 8-character Zotero "${fieldName}" is required (active-tab fallback is disabled for write endpoints).`
+			);
+		}
+		let normalized = String(rawKey).trim();
+		if (INVALID_KEY_LITERALS.has(normalized.toLowerCase()) || !ZOTERO_KEY_RE.test(normalized)) {
+			throw new Error(
+				`Invalid Zotero "${fieldName}": ${JSON.stringify(rawKey)} (expected an 8-character Zotero key).`
+			);
+		}
+		return normalized.toUpperCase();
+	}
+
+	function getAttachmentDisplayTitle(att) {
+		return String(
+			att?.parentItem?.getField?.('title')
+			|| att?.getField?.('title')
+			|| att?.attachmentFilename
+			|| att?.key
+			|| ''
+		).trim();
+	}
+
+	function normalizeAnnotationSpec(spec, { requirePositionForGeometric = false, indexLabel = '' } = {}) {
+		let {
+			type = 'note',
+			page = 1,
+			pageIndex = null,
+			pageLabel = null,
+			text = '',
+			comment = '',
+			color = 'yellow',
+			tags = [],
+			position = null,
+			sortIndex = null,
+		} = spec || {};
+
+		let resolvedType = ['highlight', 'underline', 'note', 'text', 'image'].includes(type) ? type : 'note';
+		let resolvedColor = resolveColor(color);
+		let resolvedPageIndex = null;
+		if (position && typeof position === 'object' && typeof position.pageIndex === 'number' && Number.isFinite(position.pageIndex)) {
+			resolvedPageIndex = Math.max(0, Math.floor(position.pageIndex));
+		}
+		else if (typeof pageIndex === 'number' && Number.isFinite(pageIndex)) {
+			resolvedPageIndex = Math.max(0, Math.floor(pageIndex));
+		}
+		else {
+			resolvedPageIndex = Math.max(0, (parseInt(page, 10) || 1) - 1);
+		}
+
+		let resolvedPosition = null;
+		if (position !== null && position !== undefined) {
+			if (typeof position !== 'object' || Array.isArray(position)) {
+				throw new Error(`Invalid annotation${indexLabel}: position must be an object with pageIndex and rects.`);
+			}
+			if (!Array.isArray(position.rects) || position.rects.length === 0) {
+				throw new Error(`Invalid annotation${indexLabel}: position.rects must be a non-empty array of [x0, y0, x1, y1].`);
+			}
+			let normalizedRects = position.rects.map((r, rIdx) => {
+				if (!Array.isArray(r) || r.length !== 4 || r.some(v => typeof v !== 'number' || !Number.isFinite(v))) {
+					throw new Error(`Invalid annotation${indexLabel}: position.rects[${rIdx}] must be 4 finite numbers [x0, y0, x1, y1].`);
+				}
+				let [x0, y0, x1, y1] = r;
+				if (x1 < x0 || y1 < y0) {
+					throw new Error(`Invalid annotation${indexLabel}: position.rects[${rIdx}] has inverted bounds (${JSON.stringify(r)}).`);
+				}
+				return [x0, y0, x1, y1];
+			});
+			resolvedPosition = {
+				...position,
+				pageIndex: resolvedPageIndex,
+				rects: normalizedRects,
+			};
+		}
+		else if (requirePositionForGeometric && ['highlight', 'underline', 'image'].includes(resolvedType)) {
+			throw new Error(`Invalid annotation${indexLabel}: type "${resolvedType}" requires explicit position.rects.`);
+		}
+		else {
+			// Default anchor near upper-right margin for note annotations, or top reading band for highlight
+			resolvedPosition = {
+				pageIndex: resolvedPageIndex,
+				rects: resolvedType === 'note'
+					? [[540, 740, 562, 762]]
+					: [[72, 720, 540, 740]],
+			};
+		}
+
+		let resolvedPageLabel = pageLabel !== null && pageLabel !== undefined && String(pageLabel).trim() !== ''
+			? String(pageLabel)
+			: String(resolvedPageIndex + 1);
+		let resolvedSortIndex = sortIndex && String(sortIndex).trim()
+			? String(sortIndex).trim()
+			: `${String(resolvedPageIndex).padStart(5, '0')}|000000|00000`;
+
+		return {
+			type: resolvedType,
+			color: resolvedColor,
+			text: ['highlight', 'underline'].includes(resolvedType) ? String(text || '') : '',
+			comment: String(comment || ''),
+			pageLabel: resolvedPageLabel,
+			sortIndex: resolvedSortIndex,
+			position: resolvedPosition,
+			tags: (Array.isArray(tags) ? tags : []).filter(Boolean).map(t => ({ name: String(t).trim() })),
+		};
+	}
+
 	async function resolveTargetAttachment(keyOrNull, libraryID = getUserLibraryID()) {
 		if (!keyOrNull) {
 			let active = getActiveReaderInfo();
@@ -1873,55 +1997,75 @@
 		},
 
 		'POST /mind/annotations/add': async (req) => {
-			let {
-				key = null,
-				type = 'note',
-				page = 1,
-				pageIndex = null,
-				pageLabel = null,
-				text = '',
-				comment = '',
-				color = 'yellow',
-				tags = [],
-				position = null,
-			} = req.data || {};
+			let body = req.data || {};
+			let explicitKey = assertExplicitItemKey(body.key, {
+				body,
+				fieldName: 'key',
+				allowActive: true,
+			});
 
-			let att = await resolveTargetAttachment(key);
-			let resolvedPageIndex = typeof pageIndex === 'number'
-				? Math.max(0, Math.floor(pageIndex))
-				: Math.max(0, (parseInt(page, 10) || 1) - 1);
-			let resolvedPageLabel = pageLabel ? String(pageLabel) : String(resolvedPageIndex + 1);
-			let resolvedColor = resolveColor(color);
-			let resolvedType = ['highlight', 'underline', 'note', 'text', 'image'].includes(type) ? type : 'note';
-
-			let resolvedPosition = position;
-			if (!resolvedPosition) {
-				// Default anchor near upper-right margin for note annotations, or top reading band for highlight
-				resolvedPosition = {
-					pageIndex: resolvedPageIndex,
-					rects: resolvedType === 'note'
-						? [[540, 740, 562, 762]]
-						: [[72, 720, 540, 740]],
-				};
+			let att = await resolveTargetAttachment(explicitKey);
+			if (att.deleted) {
+				throw new Error(`Target attachment is in Trash / deleted: ${att.key}`);
 			}
 
-			let sortIndex = `${String(resolvedPageIndex).padStart(5, '0')}|000000|00000`;
+			let spec = normalizeAnnotationSpec(body, { requirePositionForGeometric: false });
 			let newKey = Zotero.Utilities.generateObjectKey();
 			let saved = await Zotero.Annotations.saveFromJSON(att, {
 				key: newKey,
-				type: resolvedType,
-				text: ['highlight', 'underline'].includes(resolvedType) ? String(text || '') : '',
-				comment: String(comment || ''),
-				color: resolvedColor,
-				pageLabel: resolvedPageLabel,
-				sortIndex,
-				position: resolvedPosition,
-				tags: (Array.isArray(tags) ? tags : []).filter(Boolean).map(t => ({ name: String(t).trim() })),
+				...spec,
 			});
 
 			return {
 				ok: true,
+				targetKey: att.key,
+				targetTitle: getAttachmentDisplayTitle(att),
 				annotation: serializeAnnotation(saved),
+			};
+		},
+
+		'POST /mind/annotations/batch-add': async (req) => {
+			let body = req.data || {};
+			let explicitKey = assertExplicitItemKey(body.key, {
+				body,
+				fieldName: 'key',
+				allowActive: false,
+			});
+			let list = body.annotations;
+			if (!Array.isArray(list) || list.length === 0) {
+				throw new Error('annotations must be a non-empty array.');
+			}
+			if (list.length > 500) {
+				throw new Error(`Too many annotations in a single batch (${list.length} > 500).`);
+			}
+
+			let att = await resolveTargetAttachment(explicitKey);
+			if (att.deleted) {
+				throw new Error(`Target attachment is in Trash / deleted: ${att.key}`);
+			}
+
+			// Pre-validate every entry before writing anything to Zotero
+			let specs = list.map((entry, idx) => normalizeAnnotationSpec(entry, {
+				requirePositionForGeometric: true,
+				indexLabel: `[${idx}]`,
+			}));
+
+			let created = [];
+			for (let spec of specs) {
+				let newKey = Zotero.Utilities.generateObjectKey();
+				let saved = await Zotero.Annotations.saveFromJSON(att, {
+					key: newKey,
+					...spec,
+				});
+				created.push(serializeAnnotation(saved));
+			}
+
+			return {
+				ok: true,
+				targetKey: att.key,
+				targetTitle: getAttachmentDisplayTitle(att),
+				count: created.length,
+				annotations: created,
 			};
 		},
 
@@ -2069,6 +2213,7 @@
 		},
 
 		'POST /mind/notes/create': async (req) => {
+			let body = req.data || {};
 			let {
 				parentKey = null,
 				title = '',
@@ -2077,7 +2222,8 @@
 				tags = [],
 				collection = null,
 				standalone = false,
-			} = req.data || {};
+				useActive = false,
+			} = body;
 
 			let libraryID = getUserLibraryID();
 			let note = new Zotero.Item('note');
@@ -2085,18 +2231,27 @@
 
 			if (!standalone && !collection) {
 				let parent = null;
-				if (parentKey) {
-					parent = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, parentKey);
-					if (!parent) throw new Error(`Parent item not found: ${parentKey}`);
+				if (parentKey !== null && parentKey !== undefined && String(parentKey).trim() !== '') {
+					let validParentKey = assertExplicitItemKey(parentKey, {
+						body,
+						fieldName: 'parentKey',
+						allowActive: false,
+					});
+					parent = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, validParentKey);
+					if (!parent || parent.deleted) throw new Error(`Parent item not found: ${validParentKey}`);
 					if (parent.isAttachment() && parent.parentItem) {
 						parent = parent.parentItem;
 					}
 				}
-				else {
+				else if (useActive === true) {
 					let active = getActiveReaderInfo();
-					if (active?._attachment?.parentItem) {
-						parent = active._attachment.parentItem;
+					if (!active?._attachment?.parentItem) {
+						throw new Error('No active Reader tab with a parent item is open.');
 					}
+					parent = active._attachment.parentItem;
+				}
+				else {
+					throw new Error('parentKey, collection, standalone=true, or explicit useActive=true is required for note creation.');
 				}
 				if (parent && parent.isRegularItem()) {
 					note.parentID = parent.id;

@@ -156,8 +156,13 @@ Commands:
                          [--color yellow|red|green|blue|purple|magenta|orange|gray|#hex]
                          [--page <N>] [--tag <t>] [--type highlight|note|underline|image]
   ann get <annKey>       Show full annotation details
-  ann add [key]          Add annotation/note [--page N] [--type note|highlight] [--color yellow]
-                                             [--text "..."] [--comment "..."] [--tags a,b]
+  ann add <itemKey>      Add annotation (explicit key required; pass --active for active reader note)
+                         [--page N] [--page-index N] [--page-label L] [--type note|highlight|underline|image]
+                         [--color yellow|#hex] [--text "..."] [--comment "..."] [--position-json '<json>'] [--tags a,b]
+  ann batch-add <itemKey> (--file <annotations.json> | --stdin)
+                         Batch-create annotations with exact PDF position.rects on an explicit target item
+  ann update <annKey>    Update annotation [--comment "..."] [--append-comment "..."] [--color ...] [--add-tag ...]
+  ann delete <annKey...> Delete one or more annotations [--permanent]
   ann update <annKey>    Update annotation [--comment "..."] [--append-comment "..."]
                                            [--text "..."] [--color <c>] [--add-tag a,b] [--remove-tag c]
   ann delete <annKey>    Move annotation to trash [--permanent]
@@ -1425,26 +1430,108 @@ async function main() {
 			return;
 		}
 		if (sub === 'add') {
-			const key = rest[0] || null;
+			const rawKey = rest[0] || null;
+			const useActive = Boolean(flags.active);
+			const posRaw = flags['position-json'] || flags.position || null;
+			let position = null;
+			if (posRaw && posRaw !== true) {
+				try {
+					position = JSON.parse(String(posRaw));
+				}
+				catch (err) {
+					throw new Error(`Invalid --position-json: ${err.message}`);
+				}
+				if (!position || typeof position !== 'object' || !Array.isArray(position.rects) || position.rects.length === 0) {
+					throw new Error('--position-json must be an object with non-empty rects: [[x0, y0, x1, y1], ...]');
+				}
+			}
+			let key = null;
+			if (rawKey) {
+				const trimmed = String(rawKey).trim();
+				if (/^(none|null|undefined|nan)$/i.test(trimmed) || !/^[A-Z0-9]{8}$/i.test(trimmed)) {
+					throw new Error(`Invalid Zotero itemKey: "${rawKey}" (expected 8-character Zotero key).`);
+				}
+				key = trimmed.toUpperCase();
+			}
+			else if (!useActive) {
+				throw new Error('Usage: zmind ann add <itemKey> [--type ...] [--position-json \'...\'] (explicit <itemKey> required; pass --active only for interactive active-tab notes without --position-json)');
+			}
+			else if (position) {
+				throw new Error('Cannot combine --active with --position-json; pass explicit <itemKey>.');
+			}
 			const comment = flags.comment && flags.comment !== true
 				? String(flags.comment)
 				: (flags.file || flags.stdin ? readTextInput(flags) : '');
-			const data = await apiRequest('POST', '/mind/annotations/add', {
-				port,
-				body: {
-					key,
-					type: flags.type || 'note',
-					page: flags.page ? parseInt(flags.page, 10) : 1,
-					pageLabel: flags['page-label'] || null,
-					color: flags.color || 'yellow',
-					text: flags.text && flags.text !== true ? String(flags.text) : '',
-					comment,
-					tags: splitCsv(flags.tags),
-				},
-			});
+			const body = {
+				key,
+				useActive,
+				type: flags.type || 'note',
+				page: flags.page ? parseInt(flags.page, 10) : 1,
+				pageLabel: flags['page-label'] || null,
+				color: flags.color || 'yellow',
+				text: flags.text && flags.text !== true ? String(flags.text) : '',
+				comment,
+				tags: splitCsv(flags.tags),
+			};
+			if (flags['page-index'] !== undefined && flags['page-index'] !== true) {
+				body.pageIndex = parseInt(flags['page-index'], 10);
+			}
+			if (flags['sort-index'] && flags['sort-index'] !== true) {
+				body.sortIndex = String(flags['sort-index']);
+			}
+			if (position) body.position = position;
+
+			const data = await apiRequest('POST', '/mind/annotations/add', { port, body });
 			outputResult(data, asJson, (d) => {
 				const a = d.annotation;
-				console.log(`Created annotation [${a.key}] on [${a.parentKey}] p.${a.pageLabel} (${a.type}/${a.colorName})`);
+				const titlePart = d.targetTitle ? ` "${truncate(d.targetTitle, 60)}"` : '';
+				console.log(`Created annotation [${a.key}] on [${a.parentKey}]${titlePart} p.${a.pageLabel} (${a.type}/${a.colorName})`);
+			});
+			return;
+		}
+		if (sub === 'batch-add' || sub === 'batch') {
+			const rawKey = rest[0] || '';
+			const trimmed = String(rawKey).trim();
+			if (!trimmed || /^(none|null|undefined|nan)$/i.test(trimmed) || !/^[A-Z0-9]{8}$/i.test(trimmed)) {
+				throw new Error(`Usage: zmind ann batch-add <itemKey> (--file <annotations.json> | --stdin)\nInvalid or missing Zotero itemKey: "${rawKey}"`);
+			}
+			const key = trimmed.toUpperCase();
+			if (!flags.file && !flags.stdin) {
+				throw new Error('Usage: zmind ann batch-add <itemKey> (--file <annotations.json> | --stdin)');
+			}
+			const rawText = readTextInput(flags);
+			let parsed;
+			try {
+				parsed = JSON.parse(rawText);
+			}
+			catch (err) {
+				throw new Error(`Invalid JSON input for ann batch-add: ${err.message}`);
+			}
+			const annotations = Array.isArray(parsed)
+				? parsed
+				: (Array.isArray(parsed?.annotations) ? parsed.annotations : null);
+			if (!annotations || annotations.length === 0) {
+				throw new Error('JSON input must be a non-empty array of annotations (or { "annotations": [...] }).');
+			}
+			for (let i = 0; i < annotations.length; i++) {
+				const entry = annotations[i];
+				const t = entry?.type || 'note';
+				if (['highlight', 'underline', 'image'].includes(t)) {
+					const rects = entry?.position?.rects;
+					if (!Array.isArray(rects) || rects.length === 0) {
+						throw new Error(`Annotation[${i}] (type=${t}) is missing non-empty position.rects.`);
+					}
+				}
+			}
+			const data = await apiRequest('POST', '/mind/annotations/batch-add', {
+				port,
+				body: { key, annotations },
+			});
+			outputResult(data, asJson, (d) => {
+				console.log(`Created ${d.count} annotations on [${d.targetKey}] "${truncate(d.targetTitle || '', 70)}":`);
+				for (const a of d.annotations || []) {
+					console.log(`  [${a.key}] p.${a.pageLabel} (${a.type}/${a.colorName || a.color}) ${truncate(a.text || a.comment || '', 60)}`);
+				}
 			});
 			return;
 		}
@@ -1471,14 +1558,29 @@ async function main() {
 			return;
 		}
 		if (sub === 'delete') {
-			const key = rest[0];
-			if (!key) throw new Error('Usage: zmind ann delete <annKey> [--permanent]');
-			const data = await apiRequest('POST', '/mind/annotations/delete', {
-				port,
-				body: { key, permanent: Boolean(flags.permanent) },
-			});
-			outputResult(data, asJson, (d) => {
-				console.log(`Deleted annotation [${d.deletedKey}] (${d.permanent ? 'permanent' : 'moved to trash'})`);
+			const keys = rest.flatMap(k => String(k).split(',')).map(s => s.trim()).filter(Boolean);
+			if (keys.length === 0) throw new Error('Usage: zmind ann delete <annKey> [annKey2...] [--permanent]');
+			const permanent = Boolean(flags.permanent);
+			if (keys.length === 1) {
+				const data = await apiRequest('POST', '/mind/annotations/delete', {
+					port,
+					body: { key: keys[0], permanent },
+				});
+				outputResult(data, asJson, (d) => {
+					console.log(`Deleted annotation [${d.deletedKey}] (${d.permanent ? 'permanent' : 'moved to trash'})`);
+				});
+				return;
+			}
+			const results = [];
+			for (const k of keys) {
+				const data = await apiRequest('POST', '/mind/annotations/delete', {
+					port,
+					body: { key: k, permanent },
+				});
+				results.push(data);
+			}
+			outputResult({ ok: true, count: results.length, deleted: results }, asJson, (d) => {
+				console.log(`Deleted ${d.count} annotations (${permanent ? 'permanent' : 'moved to trash'}): ${results.map(r => r.deletedKey).join(', ')}`);
 			});
 			return;
 		}
@@ -1514,7 +1616,15 @@ async function main() {
 			return;
 		}
 		if (sub === 'create') {
-			const parentKey = rest[0] || null;
+			const rawParent = rest[0] || null;
+			let parentKey = null;
+			if (rawParent) {
+				const trimmed = String(rawParent).trim();
+				if (/^(none|null|undefined|nan)$/i.test(trimmed) || !/^[A-Z0-9]{8}$/i.test(trimmed)) {
+					throw new Error(`Invalid parentKey: "${rawParent}" (expected 8-character Zotero key).`);
+				}
+				parentKey = trimmed.toUpperCase();
+			}
 			const content = readTextInput(flags);
 			const data = await apiRequest('POST', '/mind/notes/create', {
 				port,
@@ -1526,6 +1636,7 @@ async function main() {
 					tags: splitCsv(flags.tags),
 					collection: flags.collection || null,
 					standalone: Boolean(flags.standalone),
+					useActive: Boolean(flags.active),
 				},
 			});
 			outputResult(data, asJson, (d) => {

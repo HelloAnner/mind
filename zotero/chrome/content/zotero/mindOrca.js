@@ -57,7 +57,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 1. 在本算力机（{{target.env}}）完成全部源码拉取、增量编辑、SVG/LaTeX 编译与逐页视觉核验，严禁在 1001 执行编译渲染。
 2. 先查 1-hop 图谱与 \`source get\`，增量改原 \`.tex\` 与 \`figures/*.svg\`，严禁丢弃原版重写。
 3. 沿用原首次创建日期前缀与原干净标题/文件名（绝不加 v2/v3），经 \`--based-on {{doc.itemKey}} --source-dir\` 导入 1001。
-4. 保留类标注必须按原 \`type\`（highlight/image/underline/note）、原 \`color\` 与新版精确 PDF 坐标重建，严禁降级为普通便签。
+4. 保留类标注必须按原 \`type\`（highlight/image/underline/note）、原 \`color\` 与新版精确 PDF 坐标重建，严禁降级为普通便签；重建时必须使用 \`zmind ann batch-add <newKey> --file <migrated.json>\`（严禁手写脚本直调底层 HTTP \`/mind/annotations/add\`）。注意：**带肯定/认可评论的黄色高亮**（如「对，这个思路可以」「赞同」「很好」）属于保留类标注，须连同原评论一并迁入新版，严禁按 \`comment != ""\` 一刀切当成修改意见丢弃。
 5. 用 \`ann list <newKey>\` 核验无误后，迁移 \`mind-plan\` 与 \`mind-graph\` 引用到 \`<newKey>\`，再执行 \`zmind item delete {{doc.itemKey}}\`。
 6. {{#if plan.autoCloseGate}}修订并核验完成后，将关联门禁节点 \`{{plan.id}}\` 标为 \`done\` 并更新产物 Key。{{else}}修订入库后将关联 Plan 节点 \`{{plan.id}}\` 挂上新文档 Key、追加修订备注，并确保其 \`humanGate\` 设为 \`review\`（待我确认）等待人工复读放行（\`--based-on\` 入库后控制面会自动把新版 PDF 放回左侧「等待处理」顶部；若未走 \`--based-on\`，完工前执行 \`ssh 1001 '~/bin/zmind orca waiting add <newKey>'\` 将其重新加回「等待处理」）。{{/if}}
 7. 交付汇报三项：(1) 新旧 Key 与源码版本；(2) 每条修改意见的改法；(3) 保留类标注重建核验结果。
