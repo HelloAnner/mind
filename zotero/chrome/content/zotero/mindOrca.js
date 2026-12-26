@@ -2005,7 +2005,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		}) || null;
 	}
 
-	async function syncRunToPlanNode(run, { markInProgress = false } = {}) {
+	async function syncRunToPlanNode(run, { markInProgress = false, revertToStatus = '' } = {}) {
 		if (!run?.planId || !window.ZoteroMindPlan) return;
 		try {
 			let store = await ZoteroMindPlan.ensureLoaded();
@@ -2032,6 +2032,9 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			};
 			if (markInProgress && node.status === 'todo') {
 				patch.status = 'in_progress';
+			}
+			else if (revertToStatus && node.status === 'in_progress' && revertToStatus !== 'in_progress') {
+				patch.status = revertToStatus;
 			}
 			await ZoteroMindPlan.updateNode(node.id, patch, { origin: 'cli', actor: 'mind-orca', immediatePersist: true });
 		}
@@ -2171,9 +2174,16 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 
 		_runs.unshift(run);
 		void persistRuns();
-		// Immediately sync Plan card to in_progress for plan-execute, pdf-to-code & action-brief-pdf
-		let shouldMarkInProgress = (preset === 'plan-execute' || preset === 'pdf-to-code' || preset === 'action-brief-pdf') && !!run.planId;
-		void syncRunToPlanNode(run, { markInProgress: shouldMarkInProgress });
+		// Record dispatching state on the card WITHOUT flipping Plan status to `in_progress` yet:
+		// only mark `in_progress` once Orca actually confirms a live Chat session (`working`), so failed launches never leave zombie `in_progress` cards!
+		let shouldMarkInProgress = Boolean(
+			(opts.markInProgress !== undefined
+				? opts.markInProgress
+				: (preset === 'plan-execute' || preset === 'pdf-to-code' || preset === 'action-brief-pdf' || preset === 'pdf-revise'))
+			&& run.planId
+		);
+		let prevPlanStatus = opts.prevPlanStatus || planNode?.status || '';
+		void syncRunToPlanNode(run, { markInProgress: false });
 		emitStateChange({ reason: 'dispatching', run });
 		scheduleNextPollIfNeeded();
 
@@ -2183,6 +2193,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			focus: focusOrca,
 			retryOperationId: opts.retryOperationId || '',
 			forceNew: !!opts.forceNew,
+			markInProgress: shouldMarkInProgress,
+			prevPlanStatus,
 		});
 
 		return {
@@ -2191,7 +2203,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		};
 	}
 
-	async function executeLaunchAsync(run, target, prompt, { focus = false, retryOperationId = '', forceNew = false } = {}) {
+	async function executeLaunchAsync(run, target, prompt, { focus = false, retryOperationId = '', forceNew = false, markInProgress = false, prevPlanStatus = '' } = {}) {
 		try {
 			// 0. Check persisted sticky Chat session map: reuse the SAME Orca Chat Tab for iterative doc/card revisions!
 			//    Fallback: if mapping exists in sessions.json but session is gone in Orca, drop it and open a fresh Chat Tab overwriting the mapping.
@@ -2227,7 +2239,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 							}
 							await recordStickySession(run, { reused: true });
 							await persistRuns();
-							await syncRunToPlanNode(run);
+							await syncRunToPlanNode(run, { markInProgress });
 							emitStateChange({ reason: 'working', run, reusedSession: true });
 							scheduleNextPollIfNeeded();
 							scheduleNextAutoCloseCheck();
@@ -2363,7 +2375,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 
 			await recordStickySession(run, { reused: false });
 			await persistRuns();
-			await syncRunToPlanNode(run);
+			await syncRunToPlanNode(run, { markInProgress });
 			emitStateChange({ reason: 'working', run });
 			scheduleNextPollIfNeeded();
 			scheduleNextAutoCloseCheck();
@@ -2375,7 +2387,9 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			if (e?.operationId) run.operationId = e.operationId;
 			run.updatedAt = new Date().toISOString();
 			await persistRuns();
-			await syncRunToPlanNode(run);
+			// Never leave a Plan card stuck in `in_progress` when Orca launch failed with no live session
+			let revertStatus = (!run.orcaSessionId && prevPlanStatus && prevPlanStatus !== 'in_progress') ? prevPlanStatus : '';
+			await syncRunToPlanNode(run, { revertToStatus: revertStatus });
 			emitStateChange({ reason: 'error', run });
 			scheduleNextPollIfNeeded();
 			showToast(`Orca Chat 启动失败（${run.env}）：${run.error.slice(0, 140)}`, 'err', 5500);
@@ -3856,10 +3870,10 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				});
 			}
 			try {
+				let prevStatus = targetPlan?.status || '';
 				if (targetPlan && targetPlan.status !== 'done') {
 					await ZoteroMindPlan.updateNode(targetPlan.id, {
-						status: 'in_progress',
-						appendNote: `[${new Date().toISOString().slice(0, 16).replace('T', ' ')}] 用户点击「已批注」，已派发 Orca 修订文档`,
+						appendNote: `[${new Date().toISOString().slice(0, 16).replace('T', ' ')}] 用户点击「已批注」，正在派发 Orca 修订文档`,
 					}, { origin: 'ui', actor: 'mind-orca', immediatePersist: true });
 				}
 				let res = await trigger({
@@ -3867,6 +3881,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 					docKey: docInfo?.attachmentKey || docKey,
 					planId: targetPlan?.id || '',
 					preset: 'pdf-revise',
+					markInProgress: Boolean(targetPlan && targetPlan.status !== 'done'),
+					prevPlanStatus: prevStatus,
 					note: '用户已完成批注并点击「已批注」将文档打回更新；请逐条修订批注意见、原样式保留认可高亮、覆盖入库并同步更新关联 Plan 状态。',
 				});
 				showToast(
@@ -3892,13 +3908,16 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		let unlockedCount = 0;
 
 		if (targetPlan && window.ZoteroMindPlan) {
+			let wasAlreadyDone = targetPlan.status === 'done';
 			let beforeReady = new Set((ZoteroMindPlan.getExecutionPlan()?.ready || []).map(x => x.id));
-			let noteLine = `[${new Date().toISOString().slice(0, 16).replace('T', ' ')}] 用户点击「${decisionLabel}」放行`
-				+ (docInfo?.annotations?.length ? `（附 ${docInfo.annotations.length} 条批注/高亮）` : '');
-			await ZoteroMindPlan.updateNode(targetPlan.id, {
-				status: 'done',
-				appendNote: noteLine,
-			}, { origin: 'ui', actor: 'mind-orca', immediatePersist: true });
+			if (!wasAlreadyDone) {
+				let noteLine = `[${new Date().toISOString().slice(0, 16).replace('T', ' ')}] 用户点击「${decisionLabel}」放行`
+					+ (docInfo?.annotations?.length ? `（附 ${docInfo.annotations.length} 条批注/高亮）` : '');
+				await ZoteroMindPlan.updateNode(targetPlan.id, {
+					status: 'done',
+					appendNote: noteLine,
+				}, { origin: 'ui', actor: 'mind-orca', immediatePersist: true });
+			}
 			// Immediately release persisted sticky session mapping once this Plan node passes!
 			await removeStickySessionForPlan(targetPlan.id, {
 				docKeys: [docInfo?.attachmentKey, docInfo?.itemKey, docKey].filter(Boolean),
@@ -3907,9 +3926,14 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			});
 
 			// Find newly unlocked non-humanGate downstream tasks -> auto-launch next round in parallel!
+			// Also if retrying「已确认」on an already-done gate whose downstream tasks rolled back to `todo`, pick them up cleanly.
 			let afterExec = ZoteroMindPlan.getExecutionPlan();
+			let directlyDependsOnTarget = (n) => Array.isArray(n.dependsOn) && n.dependsOn.includes(targetPlan.id);
 			let newlyUnlocked = (afterExec?.ready || []).filter(n =>
-				n.status === 'todo' && !beforeReady.has(n.id) && !n.humanGate && !n.execution?.isWaitingHuman
+				n.status === 'todo'
+				&& (!beforeReady.has(n.id) || (wasAlreadyDone && directlyDependsOnTarget(n)))
+				&& !n.humanGate
+				&& !n.execution?.isWaitingHuman
 			);
 			unlockedCount = newlyUnlocked.length;
 			let seenWt = new Set();
