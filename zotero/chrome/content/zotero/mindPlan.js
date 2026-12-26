@@ -1892,6 +1892,13 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			node.status = patch.status;
 		}
 		if (transitionedToDone) {
+			if (patch.orcaRun === undefined && node.orcaRun && (node.orcaRun.state === 'dispatching' || node.orcaRun.state === 'working' || node.orcaRun.state === 'waiting_input')) {
+				node.orcaRun = {
+					...node.orcaRun,
+					state: 'done',
+					updatedAt: node.completedAt || new Date().toISOString(),
+				};
+			}
 			let doneDocKeys = (node.docs || []).map(d => d?.key).filter(Boolean);
 			try {
 				if (typeof window !== 'undefined' && window.ZoteroMindOrca?.removeStickySessionForPlan) {

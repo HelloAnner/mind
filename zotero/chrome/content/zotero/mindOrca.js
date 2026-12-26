@@ -166,6 +166,9 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 	let _autoCloseInFlight = false;
 	let _autoCloseCallbacks = new Set();
 	let _relayInFlightPlanIds = new Set();
+	let _relayInFlightWorktrees = new Set();
+	let _relayChain = Promise.resolve();
+	let _deferredWorktreeRelay = new Map(); // worktreeKey -> Map<planId, { planId, title, worktree, triggerPlanIds, ts, reason }>
 	let _relayHistory = [];
 	const MAX_RELAY_HISTORY = 30;
 	let _sessionPruneTimer = null;
@@ -2264,7 +2267,10 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 							run.reusedSession = true;
 							run.worktreeId = places[0]?.worktreeId || sticky.entry.worktreeId || '';
 							run.paneKey = String(places[0]?.paneKey || '');
-							run.state = 'working';
+							let reuseStore = window.ZoteroMindPlan?.getCachedState?.() || null;
+							let reuseSuperseded = isRunSupersededByPlanDone(run, buildPlanNodeMap(reuseStore));
+							run.state = reuseSuperseded ? 'done' : 'working';
+							if (reuseSuperseded) run.closedByPlanDone = true;
 							run.error = '';
 							run.updatedAt = new Date().toISOString();
 							let closeHours = Number(_config?.ui?.autoCloseTabHours ?? 12);
@@ -2274,8 +2280,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 							}
 							await recordStickySession(run, { reused: true });
 							await persistRuns();
-							await syncRunToPlanNode(run, { markInProgress });
-							emitStateChange({ reason: 'working', run, reusedSession: true });
+							await syncRunToPlanNode(run, { markInProgress: !reuseSuperseded && markInProgress });
+							emitStateChange({ reason: reuseSuperseded ? 'plan-done' : 'working', run, reusedSession: true });
 							scheduleNextPollIfNeeded();
 							scheduleNextAutoCloseCheck();
 							showToast(`已复用原 Orca 对话 → ${run.env}（${run.title}）`, 'ok', 3600);
@@ -2391,7 +2397,10 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			run.paneKey = String(outcome.paneKey || '');
 
 			run.worktreeId = res?.result?.worktreeId || matchedWt?.id || (target.repoId && target.worktreePath ? `${target.repoId}::${target.worktreePath}` : '');
-			run.state = 'working';
+			let launchStore = window.ZoteroMindPlan?.getCachedState?.() || null;
+			let launchSuperseded = isRunSupersededByPlanDone(run, buildPlanNodeMap(launchStore));
+			run.state = launchSuperseded ? 'done' : 'working';
+			if (launchSuperseded) run.closedByPlanDone = true;
 			run.error = '';
 			run.updatedAt = new Date().toISOString();
 			let closeHours = Number(_config?.ui?.autoCloseTabHours ?? 12);
@@ -2410,8 +2419,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 
 			await recordStickySession(run, { reused: false });
 			await persistRuns();
-			await syncRunToPlanNode(run, { markInProgress });
-			emitStateChange({ reason: 'working', run });
+			await syncRunToPlanNode(run, { markInProgress: !launchSuperseded && markInProgress });
+			emitStateChange({ reason: launchSuperseded ? 'plan-done' : 'working', run });
 			scheduleNextPollIfNeeded();
 			scheduleNextAutoCloseCheck();
 			showToast(`已启动 Orca 对话 → ${run.env}（${run.title}）`, 'ok', 3600);
@@ -2444,6 +2453,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		if (now) args.push('--now');
 		let res = await runOrca(args, { env: run.env, timeoutMs: 20000 });
 		run.state = 'working';
+		run.closedByPlanDone = false;
+		run.userReopenedAfterDone = true;
 		run.error = '';
 		run.updatedAt = new Date().toISOString();
 		await persistRuns();
@@ -2544,12 +2555,17 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				let showRes = await runOrca(['agent', 'show', `orca_session_id:${run.orcaSessionId}`, '--json'], { env: run.env, timeoutMs: 10000 });
 				let places = showRes?.result?.places || [];
 				if (!places.length) {
+					let wasActive = ACTIVE_STATES.has(run.state);
 					run.autoCloseState = 'already_closed';
 					run.autoClosedAt = nowIso;
-					if (ACTIVE_STATES.has(run.state)) run.state = 'stale';
+					if (wasActive) run.state = 'stale';
 					await removeStickySessionById(run.orcaSessionId, 'already-closed');
 					await persistRuns();
+					if (wasActive && run.planId) await syncRunToPlanNode(run);
 					emitAutoCloseEvent({ runId: run.runId, outcome: 'already_closed', reason, title: run.title });
+					if (wasActive && run.worktreeSlug && _deferredWorktreeRelay.size > 0) {
+						void sweepDeferredWorktreeRelays({ worktrees: [run.worktreeSlug], reason: 'tab-closed' });
+					}
 					return { ok: true, outcome: 'already_closed' };
 				}
 				let remoteState = String(places[0]?.state || '').toLowerCase();
@@ -2741,7 +2757,178 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		return /[？?]\s*$/.test(tail) && /(请确认|是否|需要你|你更倾向|请选择|哪一种|要不要|等待你)/.test(tail);
 	}
 
-	function applyRemoteAgentSnapshot(r, match) {
+	function buildPlanNodeMap(store) {
+		let map = new Map();
+		for (let n of (store?.nodes || [])) {
+			if (n?.id) map.set(n.id, n);
+		}
+		return map;
+	}
+
+	function normalizeWorktreeKey(wt) {
+		return String(wt || '').trim().toLowerCase();
+	}
+
+	function isRunSupersededByPlanDone(r, planNodeMap = null) {
+		if (!r) return false;
+		if (r.userReopenedAfterDone) return false;
+		if (r.closedByPlanDone) return true;
+		if (!r.planId || !planNodeMap) return false;
+		let node = planNodeMap.get(r.planId);
+		if (!node || node.status !== 'done') return false;
+		// For plan execution runs, a `done` Plan node always supersedes active Orca run states
+		if (r.kind === 'plan' || r.preset === 'plan-execute' || r.preset === 'pdf-to-code' || r.preset === 'action-brief-pdf') {
+			return true;
+		}
+		// For doc-level runs (pdf-revise / pdf-discuss), only if the linked Plan became done after this run started
+		let nodeTs = Date.parse(node.completedAt || node.updatedAt || '');
+		let runTs = Date.parse(r.startedAt || '');
+		if (Number.isFinite(nodeTs) && Number.isFinite(runTs) && nodeTs >= runTs) {
+			return true;
+		}
+		return false;
+	}
+
+	async function reconcileRunsWithPlanStore(store = null, { persist = true, syncNodes = true } = {}) {
+		await ensureLoaded();
+		if (!store && window.ZoteroMindPlan) {
+			try {
+				store = await ZoteroMindPlan.ensureLoaded();
+			}
+			catch (_) {
+				store = window.ZoteroMindPlan.getCachedState?.() || null;
+			}
+		}
+		if (!store?.nodes?.length || !_runs?.length) {
+			return { reconciledRuns: [], freedWorktrees: [] };
+		}
+		let planNodeMap = buildPlanNodeMap(store);
+		let nowIso = new Date().toISOString();
+		let reconciledRuns = [];
+		let freedWorktreeSet = new Set();
+		for (let r of _runs) {
+			if (!ACTIVE_STATES.has(r.state)) continue;
+			if (!isRunSupersededByPlanDone(r, planNodeMap)) continue;
+			let dn = r.planId ? planNodeMap.get(r.planId) : null;
+			r.state = 'done';
+			r.closedByPlanDone = true;
+			if (!r.closedAt) r.closedAt = nowIso;
+			if (!r.lastMessage) {
+				r.lastMessage = `已完成并回写 Plan（${dn?.deliverable || dn?.title || r.planId}）`;
+			}
+			r.updatedAt = nowIso;
+			reconciledRuns.push(r);
+			let wtKey = normalizeWorktreeKey(r.worktreeSlug || dn?.worktree || '');
+			if (wtKey) freedWorktreeSet.add(wtKey);
+		}
+		if (reconciledRuns.length) {
+			if (persist) await persistRuns();
+			if (syncNodes) {
+				for (let r of reconciledRuns) {
+					await syncRunToPlanNode(r);
+				}
+			}
+			emitStateChange({ reason: 'reconcile-plan-done', changed: reconciledRuns });
+			scheduleNextPollIfNeeded();
+		}
+		return { reconciledRuns, freedWorktrees: Array.from(freedWorktreeSet) };
+	}
+
+	function collectBusyWorktrees(store, { excludePlanIds = null } = {}) {
+		let excluded = excludePlanIds instanceof Set
+			? excludePlanIds
+			: new Set(Array.isArray(excludePlanIds) ? excludePlanIds : []);
+		let planNodeMap = buildPlanNodeMap(store);
+		let busy = new Set();
+
+		for (let wk of _relayInFlightWorktrees) {
+			if (wk) busy.add(wk);
+		}
+		for (let n of (store?.nodes || [])) {
+			if (n.status === 'in_progress' && !excluded.has(n.id) && n.worktree) {
+				let wk = normalizeWorktreeKey(n.worktree);
+				if (wk) busy.add(wk);
+			}
+		}
+		for (let r of getActiveRuns()) {
+			let wk = normalizeWorktreeKey(r.worktreeSlug);
+			if (!wk) continue;
+			if (r.planId) {
+				if (excluded.has(r.planId)) continue;
+				if (isRunSupersededByPlanDone(r, planNodeMap)) continue;
+				let owner = planNodeMap.get(r.planId);
+				// A done, paused, or deleted Plan node must never keep its worktree locked via a lingering run
+				if (!owner || owner.status === 'done' || owner.status === 'paused') continue;
+			}
+			busy.add(wk);
+		}
+		return busy;
+	}
+
+	function queueDeferredWorktreeNode(wtKey, nextNode, triggerPlanIds = [], reason = 'worktree_busy') {
+		let wk = normalizeWorktreeKey(wtKey || nextNode?.worktree);
+		if (!wk || !nextNode?.id) return;
+		if (!_deferredWorktreeRelay.has(wk)) {
+			_deferredWorktreeRelay.set(wk, new Map());
+		}
+		let bucket = _deferredWorktreeRelay.get(wk);
+		let prev = bucket.get(nextNode.id);
+		let mergedTriggers = Array.from(new Set([
+			...(prev?.triggerPlanIds || []),
+			...(Array.isArray(triggerPlanIds) ? triggerPlanIds : []),
+		].filter(Boolean)));
+		bucket.set(nextNode.id, {
+			planId: nextNode.id,
+			title: nextNode.title || prev?.title || '',
+			worktree: nextNode.worktree || prev?.worktree || wk,
+			triggerPlanIds: mergedTriggers,
+			ts: prev?.ts || new Date().toISOString(),
+			reason,
+		});
+	}
+
+	function removeDeferredWorktreeNode(planId) {
+		if (!planId || !_deferredWorktreeRelay.size) return;
+		for (let [wk, bucket] of Array.from(_deferredWorktreeRelay.entries())) {
+			if (bucket.delete(planId) && bucket.size === 0) {
+				_deferredWorktreeRelay.delete(wk);
+			}
+		}
+	}
+
+	function snapshotDeferredWorktrees() {
+		let out = {};
+		for (let [wk, bucket] of _deferredWorktreeRelay.entries()) {
+			if (!bucket.size) continue;
+			out[wk] = Array.from(bucket.values()).map(item => ({ ...item }));
+		}
+		return out;
+	}
+
+	function applyRemoteAgentSnapshot(r, match, { planNodeMap = null } = {}) {
+		// Plan-done supremacy: once a Plan node is marked `done`, a lingering Orca turn (still emitting
+		// its closing summary in `working` state) must NEVER regress `r.state` from `done` back to `working`.
+		if (isRunSupersededByPlanDone(r, planNodeMap)) {
+			let nowIso = new Date().toISOString();
+			let changed = false;
+			if (!r.closedByPlanDone) {
+				r.closedByPlanDone = true;
+				if (!r.closedAt) r.closedAt = nowIso;
+			}
+			if (ACTIVE_STATES.has(r.state)) {
+				r.state = 'done';
+				r.updatedAt = nowIso;
+				changed = true;
+			}
+			let remoteState = String(match?.state || '').toLowerCase();
+			let nextMsg = String(match?.lastAssistantMessage || '').slice(0, 600);
+			if (nextMsg && (remoteState === 'done' || remoteState === 'idle') && nextMsg !== r.lastMessage) {
+				r.lastMessage = nextMsg;
+				r.updatedAt = nowIso;
+				changed = true;
+			}
+			return changed;
+		}
 		if (!match) {
 			let age = Date.now() - Date.parse(r.updatedAt || r.startedAt || Date.now());
 			if (age > 60000 && r.state !== 'stale') {
@@ -2780,26 +2967,46 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 
 	async function syncActiveRuns({ env = null, runId = null, focusOnly = false } = {}) {
 		await ensureLoaded();
-		if (_pollingInFlight && !runId) return { ok: true, skipped: true };
-		_pollingInFlight = true;
+		let ownsPollLock = !runId;
+		if (_pollingInFlight && ownsPollLock) return { ok: true, skipped: true };
+		if (ownsPollLock) _pollingInFlight = true;
 		let changed = [];
+		let freedWorktrees = new Set();
 		try {
+			// 0. Reconcile any runs whose owning Plan node is already `done` BEFORE querying Orca
+			let reconciled = await reconcileRunsWithPlanStore();
+			for (let wk of reconciled.freedWorktrees) freedWorktrees.add(wk);
+
 			let scope = focusOnly ? getCurrentFocusScope() : null;
 			let targets = runId
 				? _runs.filter(r => r.runId === runId || r.orcaSessionId === runId)
 				: (focusOnly ? getFocusScopedActiveRuns(scope) : getActiveRuns());
 			if (env) targets = targets.filter(r => r.env === env);
-			let withSession = targets.filter(r => !!r.orcaSessionId);
+
+			// Filter out runs already superseded by `plan-done` so we don't issue redundant `agent show` calls
+			let preStore = window.ZoteroMindPlan?.getCachedState?.() || null;
+			let prePlanMap = buildPlanNodeMap(preStore);
+			let withSession = targets.filter(r => Boolean(r.orcaSessionId) && !(isRunSupersededByPlanDone(r, prePlanMap) && !ACTIVE_STATES.has(r.state)));
+
+			let getFreshPlanNodeMap = () => {
+				let st = window.ZoteroMindPlan?.getCachedState?.() || preStore;
+				return buildPlanNodeMap(st);
+			};
 
 			// Single-target fast path for chat runs: query ONLY that single session via `agent show`!
 			if (withSession.length === 1) {
 				let r = withSession[0];
+				let prevState = r.state;
 				try {
 					let res = await runOrca(['agent', 'show', `orca_session_id:${r.orcaSessionId}`, '--json'], { env: r.env, timeoutMs: 10000 });
 					let places = res?.result?.places || [];
 					let match = places[0] || null;
-					if (applyRemoteAgentSnapshot(r, match)) {
+					// Re-read fresh planNodeMap AFTER awaiting subprocess in case `plan done` fired mid-flight!
+					if (applyRemoteAgentSnapshot(r, match, { planNodeMap: getFreshPlanNodeMap() })) {
 						changed.push(r);
+						if (ACTIVE_STATES.has(prevState) && !ACTIVE_STATES.has(r.state) && r.worktreeSlug) {
+							freedWorktrees.add(normalizeWorktreeKey(r.worktreeSlug));
+						}
 					}
 				}
 				catch (e) {
@@ -2818,9 +3025,14 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 						let res = await runOrca(['agent', 'list', '--json'], { env: envKey, timeoutMs: 12000 });
 						let agents = res?.result?.agents || [];
 						let bySession = new Map(agents.map(a => [a.orcaSessionId, a]));
+						let freshPlanMap = getFreshPlanNodeMap();
 						for (let r of envRuns) {
-							if (applyRemoteAgentSnapshot(r, bySession.get(r.orcaSessionId) || null)) {
+							let prevState = r.state;
+							if (applyRemoteAgentSnapshot(r, bySession.get(r.orcaSessionId) || null, { planNodeMap: freshPlanMap })) {
 								changed.push(r);
+								if (ACTIVE_STATES.has(prevState) && !ACTIVE_STATES.has(r.state) && r.worktreeSlug) {
+									freedWorktrees.add(normalizeWorktreeKey(r.worktreeSlug));
+								}
 							}
 						}
 					}
@@ -2849,10 +3061,22 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				// Keep elapsedMin fresh in the currently focused Reader / Plan view
 				emitStateChange({ reason: 'tick', scope: scope?.key || 'focus' });
 			}
-			return { ok: true, checked: totalChecked, changedCount: changed.length, runs: changed };
+			if (freedWorktrees.size > 0 && _deferredWorktreeRelay.size > 0) {
+				void sweepDeferredWorktreeRelays({
+					worktrees: Array.from(freedWorktrees),
+					reason: 'run-completed',
+				});
+			}
+			return {
+				ok: true,
+				checked: totalChecked,
+				changedCount: changed.length + reconciled.reconciledRuns.length,
+				reconciledCount: reconciled.reconciledRuns.length,
+				runs: [...reconciled.reconciledRuns, ...changed],
+			};
 		}
 		finally {
-			_pollingInFlight = false;
+			if (ownsPollLock) _pollingInFlight = false;
 			scheduleNextPollIfNeeded();
 		}
 	}
@@ -3004,7 +3228,20 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		return toAdd;
 	}
 
-	async function handlePlanDoneAutoRelay({
+	function enqueueRelayTask(fn) {
+		let next = _relayChain.then(() => fn());
+		_relayChain = next.catch(() => {});
+		return next;
+	}
+
+	async function handlePlanDoneAutoRelay(opts = {}) {
+		if (opts?.dryRun) {
+			return handlePlanDoneAutoRelayImpl(opts);
+		}
+		return enqueueRelayTask(() => handlePlanDoneAutoRelayImpl(opts));
+	}
+
+	async function handlePlanDoneAutoRelayImpl({
 		newlyDoneIds = [],
 		beforeReadyIds = null,
 		beforeWaitingHumanIds = null,
@@ -3020,24 +3257,33 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		let doneIdSet = new Set(doneIds);
 		let nowIso = new Date().toISOString();
 
-		// 1. Mark active Orca runs for newly completed plans as `done` immediately (stops focus poller when idle!)
+		// 1. Mark active Orca runs for newly completed plans as `done` (with closedByPlanDone=true so in-flight
+		//    `agent show` polls can never regress them back to `working`) AND self-heal any earlier done plans' zombie runs.
 		let store = window.ZoteroMindPlan ? await ZoteroMindPlan.ensureLoaded() : null;
 		let doneNodes = store
 			? doneIds.map(id => store.nodes.find(n => n.id === id)).filter(Boolean)
 			: [];
 		let closedRuns = [];
+		let freedWorktrees = new Set();
+		for (let dn of doneNodes) {
+			if (dn?.worktree) freedWorktrees.add(normalizeWorktreeKey(dn.worktree));
+		}
 		if (!dryRun) {
+			for (let id of doneIds) removeDeferredWorktreeNode(id);
 			// Immediately release persisted sticky session mappings for completed Plan nodes & their bound docs
 			await removeStickySessionsForPlans(doneIds, 'plan-done');
 			for (let r of _runs) {
 				if (r.planId && doneIdSet.has(r.planId) && ACTIVE_STATES.has(r.state)) {
 					let dn = doneNodes.find(n => n.id === r.planId);
 					r.state = 'done';
+					r.closedByPlanDone = true;
+					r.closedAt = nowIso;
 					if (!r.lastMessage) {
 						r.lastMessage = `已完成并回写 Plan（${dn?.deliverable || dn?.title || r.planId}）`;
 					}
 					r.updatedAt = nowIso;
 					closedRuns.push(r);
+					if (r.worktreeSlug) freedWorktrees.add(normalizeWorktreeKey(r.worktreeSlug));
 				}
 			}
 			if (closedRuns.length) {
@@ -3047,6 +3293,12 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				}
 				emitStateChange({ reason: 'plan-done', planIds: doneIds, changed: closedRuns });
 				scheduleNextPollIfNeeded();
+			}
+			// Reconcile any previously completed Plan nodes whose runs stayed in active state
+			if (store) {
+				let rec = await reconcileRunsWithPlanStore(store);
+				for (let rr of rec.reconciledRuns) closedRuns.push(rr);
+				for (let wk of rec.freedWorktrees) freedWorktrees.add(wk);
 			}
 		}
 
@@ -3098,6 +3350,33 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			return dependsOnNewlyDone(n);
 		});
 
+		// 2c. Also re-include any previously worktree-deferred ready tasks whose worktree was just freed!
+		let candidateIdSet = new Set(candidateReady.map(n => n.id));
+		let deferredSourcesByPlanId = new Map();
+		if (freedWorktrees.size > 0 && _deferredWorktreeRelay.size > 0) {
+			let readyById = new Map((afterExec?.ready || []).map(n => [n.id, n]));
+			for (let wk of freedWorktrees) {
+				let bucket = _deferredWorktreeRelay.get(wk);
+				if (!bucket || !bucket.size) continue;
+				for (let [pid, info] of Array.from(bucket.entries())) {
+					let readyNode = readyById.get(pid);
+					let currentNode = store.nodes.find(x => x.id === pid);
+					if (!currentNode || currentNode.status !== 'todo' || currentNode.humanGate) {
+						if (!dryRun) removeDeferredWorktreeNode(pid);
+						continue;
+					}
+					if (!readyNode || readyNode.execution?.isWaitingHuman || readyNode.execution?.needsHuman) {
+						continue;
+					}
+					if (!candidateIdSet.has(pid)) {
+						candidateIdSet.add(pid);
+						candidateReady.push(readyNode);
+						deferredSourcesByPlanId.set(pid, info.triggerPlanIds || []);
+					}
+				}
+			}
+		}
+
 		let relayEnabled = _config?.autoRelay?.enabled !== false;
 		if (!relayEnabled || noAutoRelay) {
 			let entry = {
@@ -3126,18 +3405,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			return { ok: true, ...entry };
 		}
 
-		// 3. Guard same-worktree conflicts (against already-running nodes/runs AND intra-wave)
-		let busyWorktrees = new Set();
-		for (let n of (store.nodes || [])) {
-			if (n.status === 'in_progress' && !doneIdSet.has(n.id) && n.worktree) {
-				busyWorktrees.add(String(n.worktree).trim().toLowerCase());
-			}
-		}
-		for (let r of getActiveRuns()) {
-			if (r.worktreeSlug && !doneIdSet.has(r.planId)) {
-				busyWorktrees.add(String(r.worktreeSlug).trim().toLowerCase());
-			}
-		}
+		// 3. Guard same-worktree conflicts (only genuinely in_progress nodes / non-done active runs block a worktree!)
+		let busyWorktrees = collectBusyWorktrees(store, { excludePlanIds: doneIdSet });
 
 		let maxDispatch = Math.max(1, Number(_config?.autoRelay?.maxConcurrentDispatch || 6));
 		let dispatched = [];
@@ -3150,9 +3419,13 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				skippedActive.push({ id: nextNode.id, title: nextNode.title, reason: 'active_run_exists' });
 				continue;
 			}
-			let wtKey = nextNode.worktree ? String(nextNode.worktree).trim().toLowerCase() : '';
+			let wtKey = normalizeWorktreeKey(nextNode.worktree);
 			if (wtKey && busyWorktrees.has(wtKey)) {
 				skippedConflicts.push({ id: nextNode.id, title: nextNode.title, worktree: nextNode.worktree, reason: 'worktree_busy' });
+				if (!dryRun) {
+					let trigIds = deferredSourcesByPlanId.get(nextNode.id) || doneIds;
+					queueDeferredWorktreeNode(wtKey, nextNode, trigIds, 'worktree_busy');
+				}
 				continue;
 			}
 			if (dispatched.length >= maxDispatch) {
@@ -3170,14 +3443,23 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				continue;
 			}
 			_relayInFlightPlanIds.add(nextNode.id);
+			if (wtKey) _relayInFlightWorktrees.add(wtKey);
 			try {
-				let relayNote = formatAutoRelayBrief(doneNodes, nextNode);
+				let extraDoneIds = deferredSourcesByPlanId.get(nextNode.id) || [];
+				let briefDoneNodes = extraDoneIds.length
+					? Array.from(new Map([
+						...extraDoneIds.map(id => store.nodes.find(n => n.id === id)).filter(Boolean).map(n => [n.id, n]),
+						...doneNodes.map(n => [n.id, n]),
+					]).values())
+					: doneNodes;
+				let relayNote = formatAutoRelayBrief(briefDoneNodes, nextNode);
 				let res = await trigger({
 					kind: 'plan',
 					planId: nextNode.id,
 					preset: 'plan-execute',
 					note: relayNote,
 				});
+				removeDeferredWorktreeNode(nextNode.id);
 				dispatched.push({
 					runId: res.run.runId,
 					planId: nextNode.id,
@@ -3185,11 +3467,13 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 					env: res.run.env,
 					repoName: res.run.repoName || '',
 					worktree: nextNode.worktree || '',
+					fromDeferredQueue: deferredSourcesByPlanId.has(nextNode.id) || undefined,
 				});
 			}
 			catch (err) {
 				if (err?.code === 'ACTIVE_RUN_EXISTS') {
 					skippedActive.push({ id: nextNode.id, title: nextNode.title, reason: 'active_run_exists' });
+					removeDeferredWorktreeNode(nextNode.id);
 				}
 				else {
 					errors.push({ id: nextNode.id, title: nextNode.title, error: err?.message || String(err) });
@@ -3198,6 +3482,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			}
 			finally {
 				_relayInFlightPlanIds.delete(nextNode.id);
+				if (wtKey) _relayInFlightWorktrees.delete(wtKey);
 			}
 		}
 
@@ -3233,12 +3518,128 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		return { ok: true, ...entry };
 	}
 
+	async function sweepDeferredWorktreeRelays({ worktrees = [], reason = 'run-completed', actor = 'mind-orca-sweep' } = {}) {
+		return enqueueRelayTask(async () => {
+			await ensureLoaded();
+			if (_config?.autoRelay?.enabled === false) {
+				return { ok: true, skipped: true, reason: 'disabled', dispatched: [] };
+			}
+			if (!_deferredWorktreeRelay.size || !window.ZoteroMindPlan) {
+				return { ok: true, skipped: true, reason: 'no_deferred_nodes', dispatched: [] };
+			}
+			let targetWts = (Array.isArray(worktrees) && worktrees.length)
+				? Array.from(new Set(worktrees.map(normalizeWorktreeKey).filter(Boolean)))
+				: Array.from(_deferredWorktreeRelay.keys());
+			let store = await ZoteroMindPlan.ensureLoaded();
+			await reconcileRunsWithPlanStore(store);
+			let afterExec = ZoteroMindPlan.getExecutionPlan();
+			let readyById = new Map((afterExec?.ready || []).map(n => [n.id, n]));
+			let busyWorktrees = collectBusyWorktrees(store);
+			let maxDispatch = Math.max(1, Number(_config?.autoRelay?.maxConcurrentDispatch || 6));
+
+			let dispatched = [];
+			let skippedConflicts = [];
+			let errors = [];
+			let nowIso = new Date().toISOString();
+
+			for (let wk of targetWts) {
+				let bucket = _deferredWorktreeRelay.get(wk);
+				if (!bucket || !bucket.size) continue;
+				if (busyWorktrees.has(wk)) continue;
+				for (let [pid, info] of Array.from(bucket.entries())) {
+					let currentNode = store.nodes.find(x => x.id === pid);
+					if (!currentNode || currentNode.status !== 'todo' || currentNode.humanGate) {
+						removeDeferredWorktreeNode(pid);
+						continue;
+					}
+					let readyNode = readyById.get(pid);
+					if (!readyNode || readyNode.execution?.isWaitingHuman || readyNode.execution?.needsHuman) {
+						continue;
+					}
+					if (_relayInFlightPlanIds.has(pid) || findActiveRunFor({ kind: 'plan', preset: 'plan-execute', planId: pid })) {
+						removeDeferredWorktreeNode(pid);
+						continue;
+					}
+					if (dispatched.length >= maxDispatch) {
+						skippedConflicts.push({ id: readyNode.id, title: readyNode.title, worktree: readyNode.worktree || wk, reason: 'max_concurrent_cap' });
+						break;
+					}
+					busyWorktrees.add(wk);
+					_relayInFlightPlanIds.add(pid);
+					_relayInFlightWorktrees.add(wk);
+					try {
+						let doneNodes = (info.triggerPlanIds || [])
+							.map(id => store.nodes.find(n => n.id === id))
+							.filter(Boolean);
+						let relayNote = formatAutoRelayBrief(doneNodes, readyNode);
+						let res = await trigger({
+							kind: 'plan',
+							planId: readyNode.id,
+							preset: 'plan-execute',
+							note: relayNote,
+						});
+						removeDeferredWorktreeNode(pid);
+						dispatched.push({
+							runId: res.run.runId,
+							planId: readyNode.id,
+							title: readyNode.title,
+							env: res.run.env,
+							repoName: res.run.repoName || '',
+							worktree: readyNode.worktree || wk,
+							fromDeferredQueue: true,
+						});
+						// Only dispatch ONE task per freed worktree at a time!
+						break;
+					}
+					catch (err) {
+						if (err?.code === 'ACTIVE_RUN_EXISTS') {
+							removeDeferredWorktreeNode(pid);
+						}
+						else {
+							errors.push({ id: readyNode.id, title: readyNode.title, error: err?.message || String(err) });
+							Zotero.debug(`[MindOrca] Deferred worktree sweep trigger failed for ${pid}: ${err?.message || err}`);
+						}
+					}
+					finally {
+						_relayInFlightPlanIds.delete(pid);
+						_relayInFlightWorktrees.delete(wk);
+					}
+				}
+			}
+
+			if (dispatched.length || errors.length) {
+				let entry = {
+					ts: nowIso,
+					actor,
+					triggerPlanIds: [],
+					dryRun: false,
+					reason: dispatched.length ? 'deferred_worktree_resweep' : reason,
+					closedRunIds: [],
+					candidateCount: dispatched.length + skippedConflicts.length + errors.length,
+					dispatched,
+					stoppedAtGates: [],
+					skippedConflicts,
+					skippedActive: [],
+					errors,
+				};
+				recordRelayHistory(entry);
+				emitStateChange({ reason: 'auto-relay-deferred-sweep', ...entry });
+				scheduleNextPollIfNeeded();
+				if (dispatched.length > 0) {
+					showToast(`Worktree 释放，Auto-Relay 已补扫接力 ${dispatched.length} 项延后任务`, 'ok', 3800);
+				}
+			}
+			return { ok: true, reason, dispatched, skippedConflicts, errors };
+		});
+	}
+
 	async function getAutoRelayStatus({ limit = 20 } = {}) {
 		await ensureLoaded();
 		return {
 			ok: true,
 			config: { ...(_config.autoRelay || defaultConfig().autoRelay) },
 			inFlightPlanIds: Array.from(_relayInFlightPlanIds),
+			deferredWorktrees: snapshotDeferredWorktrees(),
 			history: _relayHistory.slice(0, Math.max(1, Math.min(MAX_RELAY_HISTORY, Number(limit) || 20))),
 		};
 	}
@@ -3254,15 +3655,10 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			resolvedParentId = pNode.id;
 		}
 		let exec = ZoteroMindPlan.getExecutionPlan({ parentId: resolvedParentId });
-		let busyWorktrees = new Set();
-		for (let n of (store.nodes || [])) {
-			if (n.status === 'in_progress' && n.worktree) {
-				busyWorktrees.add(String(n.worktree).trim().toLowerCase());
-			}
+		if (!dryRun) {
+			await reconcileRunsWithPlanStore(store);
 		}
-		for (let r of getActiveRuns()) {
-			if (r.worktreeSlug) busyWorktrees.add(String(r.worktreeSlug).trim().toLowerCase());
-		}
+		let busyWorktrees = collectBusyWorktrees(store);
 
 		let candidates = [];
 		let skippedConflicts = [];
@@ -3432,6 +3828,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		newKey = '',
 		deletedKey = '',
 		planId = '',
+		nodeStatus = '',
 		newlyDoneIds = [],
 		beforeReadyIds = null,
 		beforeWaitingHumanIds = null,
@@ -3532,10 +3929,23 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				noAutoRelay,
 			});
 		}
+		if (type === 'plan-updated' && planId) {
+			let cachedStore = window.ZoteroMindPlan?.getCachedState?.() || null;
+			let updatedNode = cachedStore?.nodes?.find(n => n.id === planId) || null;
+			let effectiveStatus = nodeStatus || updatedNode?.status || '';
+			if (effectiveStatus === 'done') {
+				await reconcileRunsWithPlanStore(cachedStore);
+				return;
+			}
+		}
 		if (getActiveRuns().length) {
-			let targetRun = planId ? _runs.find(r => r.planId === planId && ACTIVE_STATES.has(r.state)) : null;
+			let cachedStore = window.ZoteroMindPlan?.getCachedState?.() || null;
+			let planMap = buildPlanNodeMap(cachedStore);
+			let targetRun = planId
+				? _runs.find(r => r.planId === planId && ACTIVE_STATES.has(r.state) && !isRunSupersededByPlanDone(r, planMap))
+				: null;
 			if (!targetRun && (oldKey || newKey)) {
-				targetRun = _runs.find(r => ACTIVE_STATES.has(r.state) && (r.docKey === oldKey || r.attachmentKey === oldKey || r.docKey === newKey || r.attachmentKey === newKey)) || null;
+				targetRun = _runs.find(r => ACTIVE_STATES.has(r.state) && !isRunSupersededByPlanDone(r, planMap) && (r.docKey === oldKey || r.attachmentKey === oldKey || r.docKey === newKey || r.attachmentKey === newKey)) || null;
 			}
 			if (targetRun) {
 				void syncActiveRuns({ runId: targetRun.runId });
@@ -4483,6 +4893,8 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				seriesId: docInfo?.seriesId || '',
 				reason: 'plan-done',
 			});
+			// Close any active Orca runs for targetPlan & reconcile previously done Plan nodes before checking worktrees
+			await reconcileRunsWithPlanStore(planStore);
 
 			// Find newly unlocked non-humanGate downstream tasks -> auto-launch next round in parallel!
 			// Also if retrying「已确认」on an already-done gate whose downstream tasks rolled back to `todo`, pick them up cleanly.
@@ -4495,21 +4907,14 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				&& !n.execution?.isWaitingHuman
 			);
 			unlockedCount = newlyUnlocked.length;
-			let seenWt = new Set();
-			for (let existingNode of (planStore?.nodes || [])) {
-				if (existingNode.status === 'in_progress' && existingNode.id !== targetPlan.id && existingNode.worktree) {
-					seenWt.add(String(existingNode.worktree).trim().toLowerCase());
-				}
-			}
-			for (let r of getActiveRuns()) {
-				if (r.worktreeSlug && r.planId !== targetPlan.id) {
-					seenWt.add(String(r.worktreeSlug).trim().toLowerCase());
-				}
-			}
+			let seenWt = collectBusyWorktrees(planStore, { excludePlanIds: [targetPlan.id] });
 			for (let nextNode of newlyUnlocked) {
 				if (nextNode.worktree) {
-					let wk = nextNode.worktree.trim().toLowerCase();
-					if (seenWt.has(wk)) continue;
+					let wk = normalizeWorktreeKey(nextNode.worktree);
+					if (seenWt.has(wk)) {
+						queueDeferredWorktreeNode(wk, nextNode, [targetPlan.id], 'worktree_busy');
+						continue;
+					}
 					seenWt.add(wk);
 				}
 				try {
@@ -5307,16 +5712,9 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 			return null;
 		}
 
-		// Filter out same-worktree conflicts (both already-running and intra-wave)
-		let seenWt = new Set();
-		for (let existingNode of (store?.nodes || [])) {
-			if (existingNode.status === 'in_progress' && existingNode.worktree) {
-				seenWt.add(String(existingNode.worktree).trim().toLowerCase());
-			}
-		}
-		for (let r of getActiveRuns()) {
-			if (r.worktreeSlug) seenWt.add(String(r.worktreeSlug).trim().toLowerCase());
-		}
+		// Filter out same-worktree conflicts (only genuinely in_progress nodes / non-done active runs block a worktree)
+		await reconcileRunsWithPlanStore(store);
+		let seenWt = collectBusyWorktrees(store);
 		let waveBatch = [];
 		let skippedConflict = [];
 		for (let n of ready) {
@@ -5437,7 +5835,12 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 				scheduleNextPollIfNeeded();
 			});
 		}
-		void ensureLoaded().then(() => onFocusChanged());
+		void ensureLoaded().then(async () => {
+			if (window.ZoteroMindPlan) {
+				await reconcileRunsWithPlanStore().catch(() => {});
+			}
+			onFocusChanged();
+		});
 	}
 
 	if (typeof window !== 'undefined') {
@@ -5455,6 +5858,8 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 		listBindings,
 		getAutoRelayStatus,
 		handlePlanDoneAutoRelay,
+		reconcileRunsWithPlanStore,
+		sweepDeferredWorktreeRelays,
 		dispatchWaveHeadless,
 		parseMotionGateMeta,
 		deriveNextVideoVersionOnRejection,

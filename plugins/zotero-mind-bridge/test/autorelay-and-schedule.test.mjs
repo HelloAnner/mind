@@ -12,7 +12,7 @@ const MIND_PLAN_PATH = path.join(REPO_ROOT, 'zotero/chrome/content/zotero/mindPl
 const MIND_ORCA_PATH = path.join(REPO_ROOT, 'zotero/chrome/content/zotero/mindOrca.js');
 const BRIDGE_PATH = path.join(REPO_ROOT, 'plugins/zotero-mind-bridge/src/bridge.js');
 
-function createHarness() {
+function createHarness({ agentShowDelayMs = 0, agentShowStateResolver = null } = {}) {
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mind-autorelay-test-'));
 	const dataDir = path.join(tmpDir, 'Zotero');
 	fs.mkdirSync(dataDir, { recursive: true });
@@ -125,63 +125,107 @@ function createHarness() {
 	}, null, 2));
 
 	const Subprocess = {
-		async call({ command, arguments: args }) {
-			orcaCalls.push({ command, args: [...args] });
-			const envIdx = args.indexOf('--environment');
-			const env = envIdx >= 0 ? args[envIdx + 1] : 'local';
-			let payload = { ok: true, result: {} };
+		async call({ command, arguments: rawArgs }) {
+			const isSshRemote = command === '/bin/sh' && rawArgs.some(a => String(a).includes('/usr/bin/ssh'));
+			let stdinBuf = '';
+			let resolvePayload = null;
+			let payloadReady = new Promise(r => { resolvePayload = r; });
 
-			if (args.includes('environment') && args.includes('list')) {
-				payload = { ok: true, result: { environments: [{ name: 'local', kind: 'local' }, { name: '1002', kind: 'remote' }] } };
-			}
-			else if (args.includes('repo') && args.includes('list')) {
-				payload = {
-					ok: true,
-					result: {
-						repos: [
-							{ id: 'repo-mind', name: 'mind', kind: 'git', path: '/Users/anner/mind' },
-							{ id: 'repo-cv', name: 'cv', kind: 'git', path: '/Users/anner/notes/cv' },
-							{ id: 'repo-radar', name: 'opportunity-radar-system', kind: 'git', path: '/Users/anner/opportunity-radar-system' },
-						],
-					},
-				};
-			}
-			else if (args.includes('worktree') && args.includes('list')) {
-				payload = { ok: true, result: { worktrees: [] } };
-			}
-			else if (args.includes('agent') && args.includes('installed')) {
-				payload = { ok: true, result: { agents: [{ id: 'antigravity', name: 'Antigravity' }] } };
-			}
-			else if (args.includes('agent') && args.includes('launch')) {
-				const sid = `sess-${env}-${sessionCounter++}`;
-				payload = { ok: true, result: { orcaSessionId: sid, worktreeId: 'wt-1', paneKey: `pane-${sid}` } };
-			}
-			else if (args.includes('worktree') && args.includes('create')) {
-				const sid = `sess-wt-${env}-${sessionCounter++}`;
-				payload = { ok: true, result: { orcaSessionId: sid, worktreeId: `wt-${sessionCounter}`, paneKey: `pane-${sid}` } };
-			}
-			else if (args.includes('chat') && args.includes('rename')) {
-				payload = { ok: true, result: { renamed: true } };
-			}
-			else if (args.includes('agent') && args.includes('show')) {
-				const target = args.find(a => a.startsWith('orca_session_id:')) || '';
-				payload = { ok: true, result: { places: [{ orcaSessionId: target.replace('orca_session_id:', ''), state: 'working', worktreeId: 'wt-1' }] } };
-			}
-			else if (args.includes('agent') && args.includes('send')) {
-				payload = { ok: true, result: { sent: true } };
-			}
-			else if (args.includes('agent') && args.includes('list')) {
-				payload = { ok: true, result: { agents: [] } };
+			const computePayload = async (args, envOverride = null) => {
+				orcaCalls.push({ command, args: [...args], env: envOverride || undefined });
+				const envIdx = args.indexOf('--environment');
+				const env = envOverride || (envIdx >= 0 ? args[envIdx + 1] : 'local');
+				let payload = { ok: true, result: {} };
+
+				if (args.includes('environment') && args.includes('list')) {
+					payload = { ok: true, result: { environments: [{ name: 'local', kind: 'local' }, { name: '1002', kind: 'remote' }] } };
+				}
+				else if (args.includes('repo') && args.includes('list')) {
+					payload = {
+						ok: true,
+						result: {
+							repos: [
+								{ id: 'repo-mind', name: 'mind', kind: 'git', path: '/Users/anner/mind' },
+								{ id: 'repo-cv', name: 'cv', kind: 'git', path: '/Users/anner/notes/cv' },
+								{ id: 'repo-cnpc', name: 'cnpc', kind: 'git', path: '/Users/anner/cnpc' },
+								{ id: 'repo-radar', name: 'opportunity-radar-system', kind: 'git', path: '/Users/anner/opportunity-radar-system' },
+							],
+						},
+					};
+				}
+				else if (args.includes('worktree') && args.includes('list')) {
+					payload = { ok: true, result: { worktrees: [] } };
+				}
+				else if (args.includes('agent') && args.includes('installed')) {
+					payload = { ok: true, result: { agents: [{ id: 'antigravity', name: 'Antigravity' }] } };
+				}
+				else if (args.includes('agent') && args.includes('launch')) {
+					const sid = `sess-${env}-${sessionCounter++}`;
+					payload = { ok: true, result: { outcome: { kind: 'chat', handle: sid, paneKey: `pane-${sid}` }, orcaSessionId: sid, worktreeId: 'wt-1', paneKey: `pane-${sid}` } };
+				}
+				else if (args.includes('worktree') && args.includes('create')) {
+					const sid = `sess-wt-${env}-${sessionCounter++}`;
+					payload = { ok: true, result: { launch: { outcome: { kind: 'chat', handle: sid, paneKey: `pane-${sid}` } }, orcaSessionId: sid, worktreeId: `wt-${sessionCounter}`, paneKey: `pane-${sid}` } };
+				}
+				else if (args.includes('chat') && args.includes('rename')) {
+					payload = { ok: true, result: { renamed: true } };
+				}
+				else if (args.includes('agent') && args.includes('show')) {
+					const target = args.find(a => a.startsWith('orca_session_id:')) || '';
+					const sid = target.replace('orca_session_id:', '');
+					if (agentShowDelayMs > 0) {
+						await new Promise(r => setTimeout(r, agentShowDelayMs));
+					}
+					const resolved = typeof agentShowStateResolver === 'function'
+						? agentShowStateResolver(sid, env)
+						: null;
+					const placeState = resolved?.state || 'working';
+					const lastMsg = resolved?.lastAssistantMessage || '';
+					payload = {
+						ok: true,
+						result: {
+							kind: 'chat',
+							places: resolved?.closed ? [] : [{ orcaSessionId: sid, state: placeState, lastAssistantMessage: lastMsg, worktreeId: 'wt-1' }],
+						},
+					};
+				}
+				else if (args.includes('agent') && args.includes('send')) {
+					payload = { ok: true, result: { sent: true } };
+				}
+				else if (args.includes('agent') && args.includes('list')) {
+					const resolvedAgents = typeof agentShowStateResolver === 'function'
+						? (agentShowStateResolver('*', env)?.agents || [])
+						: [];
+					payload = { ok: true, result: { agents: resolvedAgents } };
+				}
+				return JSON.stringify(payload);
+			};
+
+			if (!isSshRemote) {
+				payloadReady = computePayload(rawArgs, null);
 			}
 
-			const outStr = JSON.stringify(payload);
 			let readOnce = false;
 			return {
+				stdin: {
+					async write(chunk) {
+						stdinBuf += String(chunk || '');
+					},
+					async close() {
+						if (isSshRemote) {
+							let parsedArgs = [];
+							try { parsedArgs = JSON.parse(stdinBuf); } catch (_) {}
+							const sshHost = rawArgs[rawArgs.length - 2] || '1002';
+							const outStr = await computePayload(parsedArgs, sshHost);
+							resolvePayload(outStr);
+						}
+					},
+				},
 				stdout: {
 					async readString() {
 						if (readOnce) return '';
 						readOnce = true;
-						return outStr;
+						return await payloadReady;
 					},
 				},
 				stderr: {
@@ -190,6 +234,7 @@ function createHarness() {
 					},
 				},
 				async wait() {
+					await payloadReady;
 					return { exitCode: 0 };
 				},
 				async kill() {},
@@ -770,5 +815,193 @@ test('HumanGate Schedule Mutual-Exclusion Lock: offline cli/mind-plan.mjs fallba
 	finally {
 		process.env.HOME = origHome;
 		fs.rmSync(tmpHome, { recursive: true, force: true });
+	}
+});
+
+test('Auto-Relay Same-Worktree Chain Race: slow in-flight agent show after plan update must NOT revert done->working or block downstream relay (D3.2 -> D4.2 -> D5.2)', async () => {
+	// Reproduce exact production race:
+	// 1. Agent runs `plan update --deliverable ...` -> triggers slow async `agent show` returning `working`
+	// 2. Agent runs `plan done` 5ms later -> closes run & relays next same-worktree card
+	// 3. Slow `agent show` resolves 60ms later with `working` -> MUST NOT revert run.state back to `working`
+	// 4. Next card finishes (`plan update` + `plan done`) -> third same-worktree card MUST relay cleanly!
+	const h = createHarness({
+		agentShowDelayMs: 60,
+		agentShowStateResolver: () => ({ state: 'working', lastAssistantMessage: '仍在输出最后一段收尾总结…' }),
+	});
+	try {
+		const token = await h.start();
+
+		const root = await h.mp.createNode({ title: 'CNPC Northline 特性①', origin: 'api' });
+		await h.mo.bindTarget({
+			scope: 'plan',
+			ref: root.id,
+			target: { env: '1002', repoId: 'repo-cnpc', repoName: 'cnpc', worktreePath: '/Users/anner/cnpc' },
+		});
+
+		const d32 = await h.mp.createNode({ parentId: root.id, title: 'D3.2 后端一期', status: 'in_progress', worktree: 'wt-cnpc-feature', origin: 'api' });
+		const d42 = await h.mp.createNode({ parentId: root.id, title: 'D4.2 前端一期', dependsOn: [d32.id], worktree: 'wt-cnpc-feature', origin: 'api' });
+		const d52 = await h.mp.createNode({ parentId: root.id, title: 'D5.2 收官验收', dependsOn: [d42.id], worktree: 'wt-cnpc-feature', origin: 'api' });
+
+		// Start D3.2 active run
+		await h.mo.trigger({ kind: 'plan', planId: d32.id, preset: 'plan-execute' });
+		await h.flushAsync(40);
+		assert.equal((await h.mo.getRuns({ ref: d32.id }))[0].state, 'working');
+
+		// Step 1: D3.2 calls `plan update` (kicks off 60ms in-flight `agent show` returning `working`)
+		const upd32 = await h.callBridge(token, 'POST', '/mind/plan/update', {
+			body: { ref: d32.id, deliverable: 'commit aaa111', appendNote: '后端验证通过', actor: `orca-${d32.id}` },
+		});
+		assert.equal(upd32.status, 200);
+
+		// Step 2: 5ms later D3.2 calls `plan done` BEFORE the 60ms `agent show` returns!
+		await h.flushAsync(5);
+		const done32 = await h.callBridge(token, 'POST', '/mind/plan/update', {
+			body: { ref: d32.id, status: 'done', actor: `orca-${d32.id}` },
+		});
+		assert.equal(done32.status, 200);
+		assert.equal(done32.body.autoRelay?.scheduled, true);
+
+		// Wait long enough for both Auto-Relay AND the slow 60ms `agent show` to finish
+		await h.flushAsync(140);
+
+		// Assert D3.2 run STAYS `done` in both runs.json and plans.json (NOT regressed to `working`!)
+		const d32RunAfter = (await h.mo.getRuns({ ref: d32.id }))[0];
+		assert.equal(d32RunAfter.state, 'done', 'D3.2 run must stay done even after slow in-flight agent show returns working');
+		const d32NodeAfter = (await h.mp.ensureLoaded()).nodes.find(n => n.id === d32.id);
+		assert.equal(d32NodeAfter.orcaRun?.state, 'done', 'D3.2 plan.orcaRun must stay done');
+
+		// Assert D4.2 was auto-relayed and is now working
+		const d42Runs = await h.mo.getRuns({ ref: d42.id });
+		assert.equal(d42Runs.length, 1, 'D4.2 must be auto-relayed on wt-cnpc-feature');
+		assert.equal(d42Runs[0].state, 'working');
+
+		// Step 3: Now D4.2 calls `plan update` then `plan done` under the exact same race!
+		await h.callBridge(token, 'POST', '/mind/plan/update', {
+			body: { ref: d42.id, deliverable: 'commit bbb222', appendNote: '前端验证通过', actor: `orca-${d42.id}` },
+		});
+		await h.flushAsync(5);
+		const done42 = await h.callBridge(token, 'POST', '/mind/plan/update', {
+			body: { ref: d42.id, status: 'done', actor: `orca-${d42.id}` },
+		});
+		assert.equal(done42.status, 200);
+
+		await h.flushAsync(140);
+
+		// Assert D4.2 run stays `done` AND D5.2 WAS auto-relayed (NOT dropped with worktree_busy!)
+		const d42RunAfter = (await h.mo.getRuns({ ref: d42.id }))[0];
+		assert.equal(d42RunAfter.state, 'done', 'D4.2 run must stay done after slow in-flight agent show returns working');
+		const d42NodeAfter = (await h.mp.ensureLoaded()).nodes.find(n => n.id === d42.id);
+		assert.equal(d42NodeAfter.orcaRun?.state, 'done');
+
+		const d52Runs = await h.mo.getRuns({ ref: d52.id });
+		assert.equal(d52Runs.length, 1, 'D5.2 MUST be auto-relayed on wt-cnpc-feature without worktree_busy drop');
+		assert.equal(d52Runs[0].state, 'working');
+	}
+	finally {
+		h.cleanup();
+	}
+});
+
+test('Auto-Relay Legacy Zombie Run Self-Healing: a pre-existing done plan whose orcaRun is stuck in working must self-heal and never block same-worktree relay', async () => {
+	const h = createHarness();
+	try {
+		const token = await h.start();
+
+		const root = await h.mp.createNode({ title: 'Zombie Healing Root', origin: 'api' });
+		const oldDone = await h.mp.createNode({ parentId: root.id, title: 'Old Done Card', status: 'in_progress', worktree: 'wt-heal', origin: 'api' });
+		const curNode = await h.mp.createNode({ parentId: root.id, title: 'Current Card', status: 'in_progress', worktree: 'wt-heal', origin: 'api' });
+		const nextNode = await h.mp.createNode({ parentId: root.id, title: 'Next Card', dependsOn: [curNode.id], worktree: 'wt-heal', origin: 'api' });
+
+		// Launch run for oldDone so it is `working` in runs.json, then flip oldDone to `done` directly
+		// (simulating legacy pre-fix zombie state where plan=done while runs.json still says working)
+		await h.mo.trigger({ kind: 'plan', planId: oldDone.id, preset: 'plan-execute' });
+		await h.flushAsync(40);
+		await h.mp.updateNode(oldDone.id, { status: 'done' }, { origin: 'api', actor: 'legacy' });
+		// Verify legacy zombie state exists in runs.json before curNode finishes
+		assert.equal((await h.mo.getRuns({ ref: oldDone.id }))[0].state, 'working');
+
+		// Now curNode finishes -> Auto-Relay MUST self-heal oldDone's zombie run to `done` AND dispatch nextNode!
+		const doneCur = await h.callBridge(token, 'POST', '/mind/plan/update', {
+			body: { ref: curNode.id, status: 'done', actor: 'test' },
+		});
+		assert.equal(doneCur.status, 200);
+		await h.flushAsync(120);
+
+		assert.equal((await h.mo.getRuns({ ref: oldDone.id }))[0].state, 'done', 'Legacy zombie run must self-heal to done');
+		const nextRuns = await h.mo.getRuns({ ref: nextNode.id });
+		assert.equal(nextRuns.length, 1, 'Next card on wt-heal must be dispatched without being blocked by legacy done card');
+		assert.equal(nextRuns[0].state, 'working');
+	}
+	finally {
+		h.cleanup();
+	}
+});
+
+test('Auto-Relay Deferred Worktree Re-Sweep: prevents same-worktree concurrent collision AND automatically dispatches deferred tasks when worktree frees via plan-done OR syncActiveRuns', async () => {
+	const sessionStates = new Map();
+	const h = createHarness({
+		agentShowStateResolver: (sid) => ({
+			state: sessionStates.get(sid) || 'working',
+			lastAssistantMessage: sessionStates.get(sid) === 'done' ? '已完工' : '运行中',
+		}),
+	});
+	try {
+		const token = await h.start();
+		const root = await h.mp.createNode({ title: 'Deferred Sweep Root', origin: 'api' });
+
+		// Part 1: Intra-wave same-worktree serialization (P unlocks S1 & S2 on wt-serial)
+		const p = await h.mp.createNode({ parentId: root.id, title: 'P: Unlock Pair', status: 'in_progress', origin: 'api' });
+		const s1 = await h.mp.createNode({ parentId: root.id, title: 'S1: First on wt-serial', dependsOn: [p.id], worktree: 'wt-serial', origin: 'api' });
+		const s2 = await h.mp.createNode({ parentId: root.id, title: 'S2: Second on wt-serial', dependsOn: [p.id], worktree: 'wt-serial', origin: 'api' });
+
+		await h.callBridge(token, 'POST', '/mind/plan/update', { body: { ref: p.id, status: 'done' } });
+		await h.flushAsync(100);
+
+		// Only S1 is running; S2 MUST NOT collide concurrently into wt-serial, and MUST be queued in deferredWorktrees!
+		assert.equal((await h.mo.getRuns({ ref: s1.id })).length, 1);
+		assert.equal((await h.mo.getRuns({ ref: s1.id }))[0].state, 'working');
+		assert.equal((await h.mo.getRuns({ ref: s2.id })).length, 0, 'S2 must not collide concurrently with active S1 on wt-serial');
+
+		const relayMid = await h.callBridge(token, 'GET', '/mind/orca/relay');
+		assert.ok(relayMid.body.deferredWorktrees?.['wt-serial']?.some(x => x.planId === s2.id), 'S2 must be recorded in deferredWorktrees');
+
+		// Now S1 finishes (`plan done S1`) -> wt-serial frees up -> S2 MUST automatically re-sweep and dispatch!
+		await h.callBridge(token, 'POST', '/mind/plan/update', { body: { ref: s1.id, status: 'done' } });
+		await h.flushAsync(120);
+
+		assert.equal((await h.mo.getRuns({ ref: s1.id }))[0].state, 'done');
+		const s2Runs = await h.mo.getRuns({ ref: s2.id });
+		assert.equal(s2Runs.length, 1, 'S2 must be automatically dispatched once S1 frees wt-serial');
+		assert.equal(s2Runs[0].state, 'working');
+		const relayAfterS1 = await h.callBridge(token, 'GET', '/mind/orca/relay');
+		assert.equal(relayAfterS1.body.deferredWorktrees?.['wt-serial'], undefined, 'Deferred queue for wt-serial should be empty after S2 dispatches');
+
+		// Part 2: Worktree held by a standalone/non-in_progress active run -> when `syncActiveRuns` sees it transition `working -> done`, deferred task re-sweeps!
+		const holder = await h.mp.createNode({ parentId: root.id, title: 'Holder Card (read-only/non-in_progress)', status: 'todo', worktree: 'wt-ext', origin: 'api' });
+		const holderRunRes = await h.mo.trigger({ kind: 'plan', planId: holder.id, preset: 'plan-execute', markInProgress: false });
+		await h.flushAsync(50);
+		assert.equal(holderRunRes.run.state, 'working');
+		const holderSid = holderRunRes.run.orcaSessionId;
+		sessionStates.set(holderSid, 'working');
+
+		const q = await h.mp.createNode({ parentId: root.id, title: 'Q: Unlock AfterExt', status: 'in_progress', origin: 'api' });
+		const afterExt = await h.mp.createNode({ parentId: root.id, title: 'AfterExt on wt-ext', dependsOn: [q.id], worktree: 'wt-ext', origin: 'api' });
+
+		await h.callBridge(token, 'POST', '/mind/plan/update', { body: { ref: q.id, status: 'done' } });
+		await h.flushAsync(100);
+		assert.equal((await h.mo.getRuns({ ref: afterExt.id })).length, 0, 'AfterExt must wait while holder run is working on wt-ext');
+
+		// Now Orca reports holder run finished (`done`) during `syncActiveRuns`!
+		sessionStates.set(holderSid, 'done');
+		await h.mo.syncActiveRuns({ runId: holderRunRes.run.runId });
+		await h.flushAsync(120);
+
+		assert.equal((await h.mo.getRuns({ ref: holder.id }))[0].state, 'done');
+		const afterExtRuns = await h.mo.getRuns({ ref: afterExt.id });
+		assert.equal(afterExtRuns.length, 1, 'AfterExt must automatically dispatch when syncActiveRuns transitions holder run from working -> done');
+		assert.equal(afterExtRuns[0].state, 'working');
+	}
+	finally {
+		h.cleanup();
 	}
 });

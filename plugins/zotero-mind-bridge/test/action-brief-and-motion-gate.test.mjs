@@ -127,52 +127,75 @@ function createHarness() {
 	]);
 
 	const Subprocess = {
-		async call({ command, arguments: args }) {
-			orcaCalls.push({ command, args: [...args] });
-			const envIdx = args.indexOf('--environment');
-			const env = envIdx >= 0 ? args[envIdx + 1] : 'local';
-			let payload = { ok: true, result: {} };
-			if (args.includes('environment') && args.includes('list')) {
-				payload = { ok: true, result: { environments: [{ name: 'local', kind: 'local' }, { name: '1002', kind: 'remote' }, { name: '1003', kind: 'remote' }] } };
+		async call({ command, arguments: rawArgs }) {
+			const isSshRemote = command === '/bin/sh' && rawArgs.some(a => String(a).includes('/usr/bin/ssh'));
+			let stdinBuf = '';
+			let resolvePayload = null;
+			let payloadReady = new Promise(r => { resolvePayload = r; });
+
+			const computePayload = (args, envOverride = null) => {
+				const envIdx = args.indexOf('--environment');
+				const env = envOverride || (envIdx >= 0 ? args[envIdx + 1] : 'local');
+				orcaCalls.push({ command, args: [...args, ...(envOverride ? ['--environment', envOverride] : [])], env });
+				let payload = { ok: true, result: {} };
+				if (args.includes('environment') && args.includes('list')) {
+					payload = { ok: true, result: { environments: [{ name: 'local', kind: 'local' }, { name: '1002', kind: 'remote' }, { name: '1003', kind: 'remote' }] } };
+				}
+				else if (args.includes('repo') && args.includes('list')) {
+					payload = {
+						ok: true,
+						result: {
+							repos: env === '1003'
+								? [{ id: 'e450bad6-d980-4e8d-972c-5aa5ceed8391', name: 'motion', kind: 'git', path: '/Users/anner/motion' }]
+								: [
+									{ id: '51d665e7-5f69-4bbd-95c7-ac687449c419', name: 'mind', kind: 'git', path: '/Users/anner/mind' },
+									{ id: '202ebe8b-dee3-40d1-bb66-f2cbef643963', name: '1002 用户目录', kind: 'dir', path: '/Users/anner' },
+								],
+						},
+					};
+				}
+				else if (args.includes('worktree') && args.includes('list')) {
+					payload = { ok: true, result: { worktrees: [] } };
+				}
+				else if (args.includes('agent') && args.includes('installed')) {
+					payload = { ok: true, result: { agents: [{ id: 'antigravity', name: 'Antigravity' }] } };
+				}
+				else if (args.includes('agent') && args.includes('launch')) {
+					const sid = `sess-${env}-${sessionCounter++}`;
+					payload = { ok: true, result: { outcome: { kind: 'chat', handle: sid, paneKey: `pane-${sid}` }, orcaSessionId: sid, worktreeId: 'wt-1', paneKey: `pane-${sid}` } };
+				}
+				else if (args.includes('chat') && args.includes('rename')) {
+					payload = { ok: true, result: { renamed: true } };
+				}
+				return JSON.stringify(payload);
+			};
+
+			if (!isSshRemote) {
+				payloadReady = Promise.resolve(computePayload(rawArgs, null));
 			}
-			else if (args.includes('repo') && args.includes('list')) {
-				payload = {
-					ok: true,
-					result: {
-						repos: env === '1003'
-							? [{ id: 'e450bad6-d980-4e8d-972c-5aa5ceed8391', name: 'motion', kind: 'git', path: '/Users/anner/motion' }]
-							: [
-								{ id: '51d665e7-5f69-4bbd-95c7-ac687449c419', name: 'mind', kind: 'git', path: '/Users/anner/mind' },
-								{ id: '202ebe8b-dee3-40d1-bb66-f2cbef643963', name: '1002 用户目录', kind: 'dir', path: '/Users/anner' },
-							],
-					},
-				};
-			}
-			else if (args.includes('worktree') && args.includes('list')) {
-				payload = { ok: true, result: { worktrees: [] } };
-			}
-			else if (args.includes('agent') && args.includes('installed')) {
-				payload = { ok: true, result: { agents: [{ id: 'antigravity', name: 'Antigravity' }] } };
-			}
-			else if (args.includes('agent') && args.includes('launch')) {
-				const sid = `sess-${env}-${sessionCounter++}`;
-				payload = { ok: true, result: { orcaSessionId: sid, worktreeId: 'wt-1', paneKey: `pane-${sid}` } };
-			}
-			else if (args.includes('chat') && args.includes('rename')) {
-				payload = { ok: true, result: { renamed: true } };
-			}
-			const outStr = JSON.stringify(payload);
+
 			let readOnce = false;
 			return {
+				stdin: {
+					async write(chunk) { stdinBuf += String(chunk || ''); },
+					async close() {
+						if (isSshRemote) {
+							let parsedArgs = [];
+							try { parsedArgs = JSON.parse(stdinBuf); } catch (_) {}
+							const sshHost = rawArgs[rawArgs.length - 2] || '1002';
+							resolvePayload(computePayload(parsedArgs, sshHost));
+						}
+					},
+				},
 				stdout: {
 					async readString() {
 						if (readOnce) return '';
 						readOnce = true;
-						return outStr;
+						return await payloadReady;
 					},
 				},
 				stderr: { async readString() { return ''; } },
-				async wait() { return { exitCode: 0 }; },
+				async wait() { await payloadReady; return { exitCode: 0 }; },
 				kill() {},
 			};
 		},
@@ -567,13 +590,14 @@ test('5. Auto-Relay hitting a newly unlocked humanGate auto-inherits upstream de
 			origin: 'cli',
 		});
 
-		// Downstream humanGate card Gate-A1: initially has NO docs attached!
+		// Downstream humanGate card Gate-A1: initially has NO docs attached! (scheduled today so Inbox Zero surfaces it immediately)
+		const todayStr = new Date().toISOString().slice(0, 10);
 		const gateA1 = await h.mp.createNode({
 			parentId: root.id,
 			title: 'Gate-A1 核准双语简历与投递作战表',
 			humanGate: 'annotate',
 			dependsOn: [a2.id],
-			schedule: { date: '2026-12-28', startTime: '21:00', endTime: '21:50' },
+			schedule: { date: todayStr, startTime: '21:00', endTime: '21:50' },
 			docs: [],
 			origin: 'cli',
 		});

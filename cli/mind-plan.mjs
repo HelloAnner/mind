@@ -1402,6 +1402,9 @@ function updateNodeInStoreLocal(store, ref, patch = {}) {
 		if (patch.status === 'done' && node.status !== 'done') {
 			node.prevStatus = node.status;
 			node.completedAt = new Date().toISOString();
+			if (node.orcaRun && (node.orcaRun.state === 'dispatching' || node.orcaRun.state === 'working' || node.orcaRun.state === 'waiting_input')) {
+				node.orcaRun = { ...node.orcaRun, state: 'done', updatedAt: node.completedAt };
+			}
 		}
 		else if (patch.status !== 'done') {
 			node.prevStatus = patch.status;

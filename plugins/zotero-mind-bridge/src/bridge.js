@@ -3660,7 +3660,11 @@
 										if (relayEvt) {
 											return mo.notifyExternalWrite(relayEvt);
 										}
-										return mo.notifyExternalWrite({ type: 'plan-updated', planId: result?.node?.id || '' });
+										return mo.notifyExternalWrite({
+											type: 'plan-updated',
+											planId: result?.node?.id || '',
+											nodeStatus: result?.node?.status || '',
+										});
 									}).catch((err) => {
 										try { Zotero.logError(err); } catch (_) {}
 									});
