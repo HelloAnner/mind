@@ -146,7 +146,8 @@ Commands:
   orca sessions          List 7-day sticky Orca chat sessions
   orca prompt list|get|set [preset]
                          Inspect or update ~/Zotero/mind-orca/prompts/*.md [--file path | --content "..."]
-  orca waiting           List unified "等待处理" queue (human gates + Agent waiting/error)
+  orca waiting [add <ref>]
+                         List today/overdue "等待处理" queue, or push a revised doc/plan back to top [--bucket review|annotate|reading] [--note "..."]
   orca config [get|set]  Print or update ~/Zotero/mind-orca/config.json [--auto-relay on|off] [--max-relay N]
                          [--notify-gate on|off] [--click-mode popover|instant] [--focus-on-launch on|off]
                          [--auto-close-hours N] [--stickiness-days N]
@@ -3000,11 +3001,33 @@ async function main() {
 		}
 
 		if (action === 'waiting') {
+			const wAct = String(rest[0] || '').trim().toLowerCase();
+			if (wAct === 'add' || wAct === 'push') {
+				const targetRef = rest[1] || (flags.doc && flags.doc !== true ? String(flags.doc) : '') || (flags.plan && flags.plan !== true ? String(flags.plan) : '');
+				if (!targetRef) {
+					throw new Error('Usage: zmind orca waiting add <docKey|planId> [--bucket review|annotate|reading] [--note "..."]');
+				}
+				const data = await apiRequest('POST', '/mind/orca/waiting/add', {
+					port,
+					body: {
+						ref: targetRef,
+						docKey: flags.doc && flags.doc !== true ? String(flags.doc) : '',
+						planId: flags.plan && flags.plan !== true ? String(flags.plan) : '',
+						bucket: flags.bucket && flags.bucket !== true ? String(flags.bucket) : 'review',
+						note: flags.note && flags.note !== true ? String(flags.note) : '',
+					},
+				});
+				outputResult(data, asJson, (d) => {
+					console.log(`已放回「等待处理」顶部：[${d.bucket}] ${d.title}${d.docKey ? ` (${d.docKey})` : ''}${d.planId ? ` [${d.planId}]` : ''}`);
+				});
+				return;
+			}
 			const data = await apiRequest('GET', '/mind/orca/waiting', { port });
 			outputResult(data, asJson, (d) => {
-				console.log(`等待处理队列：共 ${d.counts.total} 项（批注 ${d.counts.annotate} · 阅读 ${d.counts.reading} · 确认 ${d.counts.review} · Agent ${d.counts.agent}）`);
+				console.log(`等待处理队列（仅今日与过期）：共 ${d.counts.total} 项（批注 ${d.counts.annotate} · 阅读 ${d.counts.reading} · 确认 ${d.counts.review} · Agent ${d.counts.agent}）`);
 				for (const item of (d.items || [])) {
-					console.log(`  [${item.bucketLabel}] ${item.title}${item.scheduleLabel ? ` — ${item.scheduleLabel}` : ''}`);
+					const tag = item.justRevised ? '✨ ' : '';
+					console.log(`  [${item.bucketLabel}] ${tag}${item.title}${item.scheduleLabel ? ` — ${item.scheduleLabel}` : ''}`);
 				}
 			});
 			return;

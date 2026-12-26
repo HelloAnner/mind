@@ -199,6 +199,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	let _waitingFilter = 'all'; // 'all' | 'annotate' | 'reading' | 'review' | 'agent'
 	let _waitingData = { counts: { total: 0, annotate: 0, reading: 0, review: 0, agent: 0 }, items: [] };
 	let _waitingRefreshInFlight = false;
+	let _waitingRefreshPending = false;
 	let _selectedSiblingColID = null;
 	let _browseColID = null; // null (auto-follow) | '__root__' (library root) | collection.id
 	let _browseLibraryID = null;
@@ -1828,8 +1829,13 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	}
 
 	async function refreshWaitingQueueData(rerender = true) {
-		if (_waitingRefreshInFlight || !window.ZoteroMindOrca) return;
+		if (!window.ZoteroMindOrca) return;
+		if (_waitingRefreshInFlight) {
+			_waitingRefreshPending = true;
+			return;
+		}
 		_waitingRefreshInFlight = true;
+		_waitingRefreshPending = false;
 		try {
 			let res = await window.ZoteroMindOrca.getWaitingQueue();
 			if (res && res.counts) {
@@ -1842,6 +1848,10 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		}
 		finally {
 			_waitingRefreshInFlight = false;
+			if (_waitingRefreshPending) {
+				_waitingRefreshPending = false;
+				void refreshWaitingQueueData(rerender);
+			}
 		}
 	}
 
@@ -1936,6 +1946,22 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			}
 			else if (openTab) {
 				metaNodes.push(h('span', { className: 'zws-open-tag' }, '正在阅读'));
+			}
+			if (item.justRevised) {
+				metaNodes.push(
+					h('span', {
+						style: {
+							display: 'inline-flex',
+							alignItems: 'center',
+							padding: '0 5px',
+							borderRadius: '4px',
+							background: '#EDF3EE',
+							color: '#2F6846',
+							fontWeight: '700',
+							fontSize: '10.5px',
+						},
+					}, '✨ 已修订')
+				);
 			}
 			if (item.orcaRun && ['dispatching', 'working', 'waiting_input'].includes(item.orcaRun.state)) {
 				metaNodes.push(
@@ -2321,6 +2347,54 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		}
 		scheduleRender(40);
 		return true;
+	}
+
+	function closeAndRemoveFromReading(keyOrId) {
+		if (!keyOrId) return closeActiveDocument();
+		let targetIds = new Set();
+		if (typeof keyOrId === 'number' || /^\d+$/.test(String(keyOrId))) {
+			targetIds.add(Number(keyOrId));
+		}
+		else {
+			try {
+				let libID = Zotero.Libraries.userLibraryID;
+				let it = Zotero.Items.getByLibraryAndKey(libID, String(keyOrId).trim());
+				if (it) {
+					targetIds.add(it.id);
+					if (it.parentItemID) targetIds.add(it.parentItemID);
+					if (!it.isAttachment?.() && typeof it.getAttachments === 'function') {
+						for (let attId of it.getAttachments()) targetIds.add(attId);
+					}
+				}
+			}
+			catch (_) {}
+		}
+		let closedAny = false;
+		for (let id of targetIds) {
+			if (_readingQueue.has(id)) {
+				removeFromReadingQueue(id);
+				closedAny = true;
+			}
+		}
+		if (window.Zotero_Tabs) {
+			let entries = getReaderTabEntries();
+			for (let e of entries) {
+				let matches = (e.itemID && targetIds.has(e.itemID))
+					|| (e.parentItemID && targetIds.has(e.parentItemID))
+					|| (!targetIds.size && e.active);
+				if (!matches) continue;
+				if (e.itemID) removeFromReadingQueue(e.itemID);
+				if (e.pinned && e.tabID && Zotero_Tabs.setPinned) {
+					try { Zotero_Tabs.setPinned(e.tabID, false); } catch (_) {}
+				}
+				if (e.tabID) {
+					try { Zotero_Tabs.close(e.tabID); } catch (_) {}
+					closedAny = true;
+				}
+			}
+		}
+		scheduleRender(40);
+		return closedAny;
 	}
 
 	function setupResizer() {
@@ -3451,6 +3525,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		stepSidebarPanel,
 		stepActiveListDocument,
 		closeActiveDocument,
+		closeAndRemoveFromReading,
 		getReadingFilePath,
 		onAutoCloseTab,
 		offAutoCloseTab,

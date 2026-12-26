@@ -3338,6 +3338,12 @@
 			return await mo.getWaitingQueue();
 		},
 
+		'POST /mind/orca/waiting/add': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+			return await mo.pushToWaitingQueue(req.data || {});
+		},
+
 		'GET /mind/debug/status': async () => {
 			let win = Zotero.getMainWindow();
 			let doc = win?.document;
