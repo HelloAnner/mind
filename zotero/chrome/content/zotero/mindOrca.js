@@ -893,9 +893,15 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			'ORCA_USER_DATA_PATH="$HOME/.orca" ORCA_REMOTE_CLI="$CLI" "$NODE" -e \'const fs=require("fs"),cp=require("child_process");const a=JSON.parse(fs.readFileSync(0,"utf8"));const r=cp.spawnSync(process.execPath,[process.env.ORCA_REMOTE_CLI,...a],{env:process.env,stdio:["ignore","inherit","inherit"]});process.exit(r.status===null?1:r.status);\'',
 		].join(' ');
 
+		// Wrap `/usr/bin/ssh` in `/bin/sh` with a trailing `; rc=$?; exit $rc` (disabling bash's implicit `exec`
+		// optimization): OpenSSH calls `closefrom(3)` on startup, which otherwise closes Gecko `Subprocess.call`'s
+		// sentinel pipe on fd 3 and causes `subprocess_unix.worker.js` to immediately SIGKILL (-9) ssh in ~18ms!
 		let proc = await Subprocess.call({
-			command: '/usr/bin/ssh',
+			command: '/bin/sh',
 			arguments: [
+				'-c',
+				'/usr/bin/ssh "$@"; rc=$?; exit $rc',
+				'_',
 				'-T',
 				'-o', 'BatchMode=yes',
 				'-o', 'ForwardX11=no',
