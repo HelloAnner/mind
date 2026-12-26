@@ -16,7 +16,10 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 	const SCHEMA_VERSION = 1;
 	const VALID_STATUSES = new Set(['todo', 'in_progress', 'done', 'paused']);
 	const VALID_KINDS = new Set(['plan', 'deliverable', 'criterion']);
-	const VALID_HUMAN_GATES = new Set(['', 'reading', 'annotate', 'review']);
+	const VALID_HUMAN_GATES = new Set(['', 'reading', 'annotate', 'review', 'spaced']);
+	const SRS_ROOT_TITLE = '📚 艾宾浩斯复习';
+	const DEFAULT_SRS_INTERVALS = [1, 3, 7, 15, 30];
+	const DEFAULT_SRS_DAILY_CAP = 3;
 
 	const DEFAULT_NODE_W = 268;
 	const DEFAULT_NODE_H = 104;
@@ -40,6 +43,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		if (g === 'read' || g === 'reading' || g === 'pdf' || g === 'doc' || g === '阅读' || g === '待阅读' || g === '待我阅读') return 'reading';
 		if (g === 'annotate' || g === 'annotation' || g === 'comment' || g === 'mark' || g === '批注' || g === '待批注' || g === '待我批注') return 'annotate';
 		if (g === 'review' || g === 'approve' || g === 'confirm' || g === 'check' || g === 'human' || g === '审阅' || g === '待审阅' || g === '确认' || g === '待确认' || g === '待我确认' || g === '人工') return 'review';
+		if (g === 'spaced' || g === 'srs' || g === 'ebbinghaus' || g === 'memory' || g === '复习' || g === '待复习' || g === '待我复习' || g === '艾宾浩斯') return 'spaced';
 		return VALID_HUMAN_GATES.has(g) ? g : '';
 	}
 
@@ -81,7 +85,58 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		if (gate === 'reading') return '待我阅读';
 		if (gate === 'annotate') return '待我批注';
 		if (gate === 'review') return '待我确认';
+		if (gate === 'spaced') return '待复习';
 		return '';
+	}
+
+	function normalizeSrsIntervals(raw) {
+		let arr = Array.isArray(raw)
+			? raw
+			: (typeof raw === 'string' ? raw.split(/[,，\s]+/) : []);
+		let nums = arr
+			.map(v => Math.round(Number(v)))
+			.filter(n => Number.isFinite(n) && n >= 1 && n <= 365);
+		return nums.length ? nums.slice(0, 12) : [...DEFAULT_SRS_INTERVALS];
+	}
+
+	function normalizeSrsMeta(raw) {
+		if (!raw || typeof raw !== 'object') return null;
+		let role = ['root', 'doc', 'round'].includes(raw.role) ? raw.role : '';
+		if (!role) return null;
+		let intervals = normalizeSrsIntervals(raw.intervals);
+		let out = {
+			role,
+			intervals,
+		};
+		if (role === 'root') {
+			let cap = Math.round(Number(raw.dailyCap));
+			out.dailyCap = Number.isFinite(cap) && cap >= 1 && cap <= 50 ? cap : DEFAULT_SRS_DAILY_CAP;
+			return out;
+		}
+		out.docKey = String(raw.docKey || '').trim();
+		out.seriesId = String(raw.seriesId || '').trim();
+		out.totalRounds = Math.max(1, Math.round(Number(raw.totalRounds)) || intervals.length);
+		if (role === 'doc') {
+			out.currentRound = Math.max(1, Math.round(Number(raw.currentRound)) || 1);
+			out.graduated = Boolean(raw.graduated);
+			out.lapses = Math.max(0, Math.round(Number(raw.lapses)) || 0);
+			out.history = Array.isArray(raw.history)
+				? raw.history.slice(-30).map(h => ({
+					round: Math.max(1, Math.round(Number(h?.round)) || 1),
+					result: String(h?.result || 'remember'),
+					date: String(h?.date || ''),
+					nextDate: String(h?.nextDate || ''),
+					at: String(h?.at || ''),
+				}))
+				: [];
+		}
+		else {
+			out.round = Math.max(1, Math.round(Number(raw.round)) || 1);
+			out.intervalDays = Math.max(1, Math.round(Number(raw.intervalDays)) || intervals[Math.min(out.round - 1, intervals.length - 1)] || 1);
+			out.isConsolidation = Boolean(raw.isConsolidation);
+			if (raw.outcome) out.outcome = String(raw.outcome);
+		}
+		return out;
 	}
 
 	let _store = null;
@@ -448,6 +503,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			docCollection: normalizeDocCollection(n.docCollection),
 			orcaTarget: normalizeOrcaTarget(n.orcaTarget),
 			orcaRun: normalizeOrcaRun(n.orcaRun),
+			srs: normalizeSrsMeta(n.srs),
 			order: Number.isFinite(Number(n.order)) ? Number(n.order) : idx,
 			rev: Number.isFinite(Number(n.rev)) && Number(n.rev) >= 1 ? Math.round(Number(n.rev)) : 1,
 			updatedBy: String(n.updatedBy || 'ui'),
@@ -716,7 +772,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			if (!n || n.id === excludeId) continue;
 			if (n.status === 'done' || n.status === 'paused') continue;
 			let gate = normalizeHumanGate(n.humanGate);
-			if (!gate) continue;
+			if (!gate || gate === 'spaced') continue;
 			let iv = computeHumanScheduleInterval(n.schedule);
 			if (!iv) continue;
 			out.push({ node: n, gate, interval: iv });
@@ -774,7 +830,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		dailyCapMinutes = DEFAULT_HUMAN_DAILY_CAP_MINUTES,
 	} = {}) {
 		let gate = normalizeHumanGate(humanGate);
-		if (!gate || status === 'done' || status === 'paused') {
+		if (!gate || gate === 'spaced' || status === 'done' || status === 'paused') {
 			return {
 				hasConflict: false,
 				conflicts: [],
@@ -1343,7 +1399,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		let normGate = gate ? normalizeHumanGate(gate) : '';
 		let byId = new Map(store.nodes.map(n => [n.id, n]));
 		let todayStr = formatLocalDate(new Date(nowMs));
-		let gatePriority = { annotate: 0, reading: 1, review: 2 };
+		let gatePriority = { annotate: 0, reading: 1, review: 2, spaced: 3 };
 
 		let readyNow = [];
 		let upcoming = [];
@@ -1635,6 +1691,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		docCollection = '',
 		orcaTarget = null,
 		orcaRun = null,
+		srs = null,
+		collapsed = false,
+		preserveParentCollapsed = false,
 		measuredSizes = null,
 		origin = 'ui',
 		actor = 'ui',
@@ -1666,8 +1725,8 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			? { x: Math.round(Number(x)), y: Math.round(Number(y)) }
 			: computeNextPosition(pId, measuredSizes);
 
-		// Auto-expand parent if collapsed so new child is immediately visible
-		if (pId) {
+		// Auto-expand parent if collapsed so new child is immediately visible (unless caller preserves collapsed)
+		if (pId && !preserveParentCollapsed) {
 			let parent = store.nodes.find(n => n.id === pId);
 			if (parent && parent.collapsed) parent.collapsed = false;
 		}
@@ -1689,7 +1748,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			prevStatus: cleanStatus === 'done' ? 'todo' : cleanStatus,
 			x: pos.x,
 			y: pos.y,
-			collapsed: false,
+			collapsed: Boolean(collapsed),
 			schedule: guarded.schedule,
 			docs: normalizeDocs(docs),
 			dependsOn: cleanDeps,
@@ -1699,6 +1758,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			docCollection: normalizeDocCollection(docCollection),
 			orcaTarget: normalizeOrcaTarget(orcaTarget),
 			orcaRun: normalizeOrcaRun(orcaRun),
+			srs: normalizeSrsMeta(srs),
 			order: nextOrder,
 			rev: 1,
 			updatedBy: String(actor || (origin === 'ui' ? 'ui' : 'cli')),
@@ -1899,6 +1959,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		}
 		if (patch.orcaRun !== undefined) {
 			node.orcaRun = normalizeOrcaRun(patch.orcaRun);
+		}
+		if (patch.srs !== undefined) {
+			node.srs = normalizeSrsMeta(patch.srs);
 		}
 		if (patch.dependsOn !== undefined) {
 			let idSet = new Set(_store.nodes.map(n => n.id));
@@ -3231,6 +3294,638 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		return results;
 	}
 
+	// ---- Ebbinghaus Spaced Repetition (SRS · 「待复习」) Engine ----
+
+	function addDaysToLocalDate(dateStr, offsetDays) {
+		let m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || '').trim());
+		let base = m
+			? new Date(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10))
+			: new Date();
+		base.setDate(base.getDate() + Math.round(Number(offsetDays) || 0));
+		return formatLocalDate(base);
+	}
+
+	function compactSrsDocTitle(rawTitle, maxLen = 34) {
+		let t = String(rawTitle || '').trim().replace(/^\d{4}-\d{2}-\d{2}\s+/, '');
+		if (!t) t = String(rawTitle || '未命名文档').trim();
+		return t.length > maxLen ? `${t.slice(0, maxLen)}…` : t;
+	}
+
+	function findSrsRootNode(store) {
+		if (!store || !Array.isArray(store.nodes)) return null;
+		return store.nodes.find(n => n.srs?.role === 'root')
+			|| store.nodes.find(n => !n.parentId && String(n.title || '').trim() === SRS_ROOT_TITLE)
+			|| null;
+	}
+
+	function getSrsSettings(store) {
+		let root = findSrsRootNode(store);
+		let cap = Math.round(Number(root?.srs?.dailyCap));
+		return {
+			dailyCap: Number.isFinite(cap) && cap >= 1 && cap <= 50 ? cap : DEFAULT_SRS_DAILY_CAP,
+			intervals: normalizeSrsIntervals(root?.srs?.intervals),
+		};
+	}
+
+	function countActiveSrsOnDate(store, dateStr, excludeNodeId = null) {
+		let count = 0;
+		for (let n of (store?.nodes || [])) {
+			if (!n || n.id === excludeNodeId) continue;
+			if (n.status === 'done' || n.status === 'paused') continue;
+			if (normalizeHumanGate(n.humanGate) !== 'spaced') continue;
+			if ((n.schedule?.date || '') === dateStr) count++;
+		}
+		return count;
+	}
+
+	function findNextAvailableSrsDate(store, baseDateStr, offsetDays, dailyCap = DEFAULT_SRS_DAILY_CAP, excludeNodeId = null) {
+		let cap = Math.max(1, Math.round(Number(dailyCap) || DEFAULT_SRS_DAILY_CAP));
+		let idealDate = addDaysToLocalDate(baseDateStr, offsetDays);
+		for (let shift = 0; shift <= 90; shift++) {
+			let cand = addDaysToLocalDate(idealDate, shift);
+			let cnt = countActiveSrsOnDate(store, cand, excludeNodeId);
+			if (cnt < cap) {
+				return { date: cand, idealDate, shiftedDays: shift, countOnDate: cnt };
+			}
+		}
+		return { date: idealDate, idealDate, shiftedDays: 0, countOnDate: countActiveSrsOnDate(store, idealDate, excludeNodeId) };
+	}
+
+	function ensureSrsRootInStore(store, { dailyCap = null, intervals = null, actor = 'ui' } = {}) {
+		let root = findSrsRootNode(store);
+		if (root) {
+			if (!root.srs || root.srs.role !== 'root') {
+				root.srs = normalizeSrsMeta({
+					role: 'root',
+					dailyCap: dailyCap || DEFAULT_SRS_DAILY_CAP,
+					intervals: intervals || DEFAULT_SRS_INTERVALS,
+				});
+			}
+			return root;
+		}
+		let cap = Number.isFinite(Number(dailyCap)) && Number(dailyCap) >= 1
+			? Math.min(50, Math.round(Number(dailyCap)))
+			: DEFAULT_SRS_DAILY_CAP;
+		let ivs = normalizeSrsIntervals(intervals);
+		return createNodeUnlocked(store, {
+			title: SRS_ROOT_TITLE,
+			kind: 'plan',
+			parentId: null,
+			status: 'in_progress',
+			collapsed: true,
+			note: '艾宾浩斯间隔复习总池（默认曲线 1→3→7→15→30 天，每日软上限 3 篇，按需懒裂变 R1→R5）。平时保持折叠，到期当天自动浮现于左侧「等待处理 → 复习」。',
+			deliverable: `默认曲线 ${ivs.join('→')} 天 · 每日上限 ${cap} 篇`,
+			srs: { role: 'root', dailyCap: cap, intervals: ivs },
+			origin: 'system',
+			actor,
+			skipUndo: true,
+			skipPersist: true,
+			silent: true,
+		});
+	}
+
+	function nodeMatchesSrsDoc(node, docKey, seriesId = '') {
+		if (!node) return false;
+		if (docKey) {
+			if (node.srs?.docKey === docKey) return true;
+			if (Array.isArray(node.docs) && node.docs.some(d => d?.key === docKey)) return true;
+		}
+		if (seriesId && node.srs?.seriesId && node.srs.seriesId === seriesId) return true;
+		return false;
+	}
+
+	function findSrsDocNode(store, docKey, seriesId = '') {
+		if (!store || !Array.isArray(store.nodes)) return null;
+		let root = findSrsRootNode(store);
+		let rootId = root?.id || '';
+		let candidates = store.nodes.filter(n =>
+			(n.srs?.role === 'doc' || (rootId && n.parentId === rootId))
+			&& nodeMatchesSrsDoc(n, docKey, seriesId)
+		);
+		if (!candidates.length) return null;
+		return candidates.find(n => n.status !== 'done' && !n.srs?.graduated) || candidates[0];
+	}
+
+	function findActiveSrsRoundNode(store, { nodeId = '', docKey = '', seriesId = '' } = {}) {
+		if (!store || !Array.isArray(store.nodes)) return null;
+		if (nodeId) {
+			let direct = store.nodes.find(n => n.id === nodeId);
+			if (direct && normalizeHumanGate(direct.humanGate) === 'spaced' && direct.status !== 'done' && direct.status !== 'paused') {
+				return direct;
+			}
+		}
+		let docNode = (docKey || seriesId) ? findSrsDocNode(store, docKey, seriesId) : null;
+		if (docNode) {
+			let childRound = store.nodes.find(n =>
+				n.parentId === docNode.id
+				&& normalizeHumanGate(n.humanGate) === 'spaced'
+				&& n.status !== 'done'
+				&& n.status !== 'paused'
+			);
+			if (childRound) return childRound;
+		}
+		return store.nodes.find(n =>
+			normalizeHumanGate(n.humanGate) === 'spaced'
+			&& n.status !== 'done'
+			&& n.status !== 'paused'
+			&& nodeMatchesSrsDoc(n, docKey, seriesId)
+		) || null;
+	}
+
+	function getSrsStatus({ docKey = '', seriesId = '', nowMs = Date.now() } = {}) {
+		let store = _store;
+		let settings = getSrsSettings(store);
+		if (!store || (!docKey && !seriesId)) {
+			return {
+				enrolled: false,
+				active: false,
+				graduated: false,
+				dueNow: false,
+				overdue: false,
+				docKey: docKey || '',
+				docNode: null,
+				activeRoundNode: null,
+				round: 0,
+				totalRounds: settings.intervals.length,
+				intervalDays: 0,
+				isConsolidation: false,
+				nextDate: '',
+				intervals: settings.intervals,
+				dailyCap: settings.dailyCap,
+				lapses: 0,
+				history: [],
+			};
+		}
+		let todayStr = formatLocalDate(new Date(nowMs));
+		let docNode = findSrsDocNode(store, docKey, seriesId);
+		let activeRoundNode = findActiveSrsRoundNode(store, { docKey, seriesId });
+		let enrolled = Boolean(docNode || activeRoundNode);
+		let active = Boolean(activeRoundNode);
+		let graduated = Boolean(docNode && !activeRoundNode && (docNode.srs?.graduated || docNode.status === 'done'));
+		let nextDate = activeRoundNode?.schedule?.date || '';
+		let dueNow = Boolean(activeRoundNode && (!nextDate || nextDate <= todayStr));
+		let overdue = Boolean(activeRoundNode && nextDate && nextDate < todayStr);
+		let intervals = normalizeSrsIntervals(activeRoundNode?.srs?.intervals || docNode?.srs?.intervals || settings.intervals);
+		let round = activeRoundNode?.srs?.round || docNode?.srs?.currentRound || 0;
+		let totalRounds = activeRoundNode?.srs?.totalRounds || docNode?.srs?.totalRounds || intervals.length;
+		let intervalDays = activeRoundNode?.srs?.intervalDays || intervals[Math.max(0, Math.min(round - 1, intervals.length - 1))] || 1;
+		return {
+			enrolled,
+			active,
+			graduated,
+			dueNow,
+			overdue,
+			docKey: activeRoundNode?.srs?.docKey || docNode?.srs?.docKey || docKey || '',
+			seriesId: activeRoundNode?.srs?.seriesId || docNode?.srs?.seriesId || seriesId || '',
+			docNode,
+			activeRoundNode,
+			round,
+			totalRounds,
+			intervalDays,
+			isConsolidation: Boolean(activeRoundNode?.srs?.isConsolidation),
+			nextDate,
+			intervals,
+			dailyCap: settings.dailyCap,
+			lapses: docNode?.srs?.lapses || 0,
+			history: docNode?.srs?.history || [],
+		};
+	}
+
+	function getSrsOverview({ nowMs = Date.now() } = {}) {
+		let store = _store;
+		let settings = getSrsSettings(store);
+		let root = findSrsRootNode(store);
+		if (!store || !root) {
+			return {
+				ok: true,
+				rootId: '',
+				dailyCap: settings.dailyCap,
+				intervals: settings.intervals,
+				totalEnrolled: 0,
+				activeCount: 0,
+				graduatedCount: 0,
+				dueTodayCount: 0,
+				upcomingCount: 0,
+				dueNow: [],
+				upcoming: [],
+				graduated: [],
+			};
+		}
+		let docNodes = store.nodes.filter(n => n.parentId === root.id || n.srs?.role === 'doc');
+		let dueNow = [];
+		let upcoming = [];
+		let graduated = [];
+		for (let dn of docNodes) {
+			let dk = dn.srs?.docKey || dn.docs?.[0]?.key || '';
+			let st = getSrsStatus({ docKey: dk, seriesId: dn.srs?.seriesId || '', nowMs });
+			let entry = {
+				docNodeId: dn.id,
+				roundNodeId: st.activeRoundNode?.id || '',
+				docKey: dk,
+				title: dn.docs?.[0]?.title || dn.title,
+				round: st.round,
+				totalRounds: st.totalRounds,
+				intervalDays: st.intervalDays,
+				isConsolidation: st.isConsolidation,
+				nextDate: st.nextDate,
+				dueNow: st.dueNow,
+				overdue: st.overdue,
+				graduated: st.graduated,
+				lapses: st.lapses,
+				historyCount: (st.history || []).length,
+			};
+			if (st.graduated) {
+				graduated.push(entry);
+			}
+			else if (st.active && st.dueNow) {
+				dueNow.push(entry);
+			}
+			else if (st.active) {
+				upcoming.push(entry);
+			}
+		}
+		dueNow.sort((a, b) => String(a.nextDate || '').localeCompare(String(b.nextDate || '')));
+		upcoming.sort((a, b) => String(a.nextDate || '9999-99-99').localeCompare(String(b.nextDate || '9999-99-99')));
+		return {
+			ok: true,
+			rootId: root.id,
+			dailyCap: settings.dailyCap,
+			intervals: settings.intervals,
+			totalEnrolled: docNodes.length,
+			activeCount: dueNow.length + upcoming.length,
+			graduatedCount: graduated.length,
+			dueTodayCount: dueNow.length,
+			upcomingCount: upcoming.length,
+			dueNow,
+			upcoming,
+			graduated,
+		};
+	}
+
+	async function enrollSrsDocument({
+		docKey = '',
+		title = '',
+		format = 'PDF',
+		seriesId = '',
+		intervals = null,
+		dailyCap = null,
+		startOffsetDays = null,
+		actor = 'ui',
+	} = {}) {
+		let cleanKey = String(docKey || '').trim();
+		if (!cleanKey) throw new Error('docKey is required to enroll in Ebbinghaus SRS.');
+		return withWriteLock(async () => {
+			let store = _store || await ensureLoaded();
+			let root = ensureSrsRootInStore(store, { dailyCap, intervals, actor });
+			let settings = getSrsSettings(store);
+			let effIntervals = intervals ? normalizeSrsIntervals(intervals) : settings.intervals;
+			let effCap = Number.isFinite(Number(dailyCap)) && Number(dailyCap) >= 1
+				? Math.min(50, Math.round(Number(dailyCap)))
+				: settings.dailyCap;
+			let todayStr = formatLocalDate(new Date());
+
+			let docTitle = String(title || '').trim();
+			let docFormat = String(format || 'PDF').trim() || 'PDF';
+			if (!docTitle && typeof Zotero !== 'undefined' && Zotero.Items) {
+				try {
+					let zItem = await Zotero.Items.getByLibraryAndKeyAsync(Zotero.Libraries.userLibraryID, cleanKey);
+					if (zItem) {
+						docTitle = String(zItem.parentItem?.getField?.('title') || zItem.getField?.('title') || zItem.attachmentFilename || cleanKey).trim();
+						if (zItem.attachmentContentType === 'application/epub+zip') docFormat = 'EPUB';
+					}
+				}
+				catch (_) {}
+			}
+			if (!docTitle) docTitle = cleanKey;
+
+			let existingActive = findActiveSrsRoundNode(store, { docKey: cleanKey, seriesId });
+			let existingDoc = findSrsDocNode(store, cleanKey, seriesId);
+			if (existingActive && existingDoc) {
+				return {
+					ok: true,
+					alreadyEnrolled: true,
+					docNode: existingDoc,
+					roundNode: existingActive,
+					nextDate: existingActive.schedule?.date || '',
+					round: existingActive.srs?.round || 1,
+					totalRounds: existingActive.srs?.totalRounds || effIntervals.length,
+					intervalDays: existingActive.srs?.intervalDays || effIntervals[0],
+					dailyCap: effCap,
+					intervals: effIntervals,
+				};
+			}
+
+			let firstOffset = Number.isFinite(Number(startOffsetDays)) && Number(startOffsetDays) >= 0
+				? Math.round(Number(startOffsetDays))
+				: effIntervals[0];
+			let slot = findNextAvailableSrsDate(store, todayStr, firstOffset, effCap);
+			let docRef = [{ key: cleanKey, title: docTitle, format: docFormat, path: '' }];
+			let nowIso = new Date().toISOString();
+
+			let docNode = existingDoc;
+			if (!docNode) {
+				docNode = createNodeUnlocked(store, {
+					title: docTitle,
+					kind: 'plan',
+					parentId: root.id,
+					status: 'in_progress',
+					collapsed: false,
+					preserveParentCollapsed: true,
+					docs: docRef,
+					deliverable: `R1/${effIntervals.length} (+${effIntervals[0]}天) · 排期 ${slot.date}`,
+					criteria: `完成全部 ${effIntervals.length} 轮间隔复习（${effIntervals.join('→')} 天）后毕业`,
+					srs: {
+						role: 'doc',
+						docKey: cleanKey,
+						seriesId: String(seriesId || ''),
+						intervals: effIntervals,
+						totalRounds: effIntervals.length,
+						currentRound: 1,
+						graduated: false,
+						lapses: 0,
+						history: [],
+					},
+					origin: 'system',
+					actor,
+					skipUndo: true,
+					skipPersist: true,
+					silent: true,
+				});
+			}
+			else {
+				docNode.status = 'in_progress';
+				docNode.completedAt = null;
+				docNode.docs = docRef;
+				docNode.deliverable = `R1/${effIntervals.length} (+${effIntervals[0]}天) · 排期 ${slot.date}`;
+				docNode.srs = normalizeSrsMeta({
+					...(docNode.srs || {}),
+					role: 'doc',
+					docKey: cleanKey,
+					seriesId: String(seriesId || docNode.srs?.seriesId || ''),
+					intervals: effIntervals,
+					totalRounds: effIntervals.length,
+					currentRound: 1,
+					graduated: false,
+				});
+				docNode.rev = (Number(docNode.rev) || 1) + 1;
+				docNode.updatedAt = nowIso;
+				docNode.updatedBy = actor;
+			}
+
+			let shortTitle = compactSrsDocTitle(docTitle);
+			let roundNode = createNodeUnlocked(store, {
+				title: `R1 (+${effIntervals[0]}天) · ${shortTitle}`,
+				kind: 'plan',
+				parentId: docNode.id,
+				status: 'todo',
+				humanGate: 'spaced',
+				preserveParentCollapsed: true,
+				schedule: { date: slot.date },
+				docs: docRef,
+				deliverable: `完成第 1/${effIntervals.length} 轮艾宾浩斯复习（+${effIntervals[0]} 天）`,
+				criteria: '5–10 分钟速览核心高亮与关键图表，验证能否脱稿复述核心结论与关键取舍',
+				srs: {
+					role: 'round',
+					docKey: cleanKey,
+					seriesId: String(seriesId || ''),
+					round: 1,
+					totalRounds: effIntervals.length,
+					intervals: effIntervals,
+					intervalDays: effIntervals[0],
+					isConsolidation: false,
+				},
+				origin: 'system',
+				actor,
+				skipUndo: true,
+				skipPersist: true,
+				silent: true,
+			});
+
+			store.rev = (Number(store.rev) || 1) + 1;
+			store.updatedAt = nowIso;
+			await persistNow({ op: { type: 'srs.enroll', actor, docKey: cleanKey, docNodeId: docNode.id, roundNodeId: roundNode.id, nextDate: slot.date } });
+			emitUpdated('srs-enroll');
+			return {
+				ok: true,
+				alreadyEnrolled: false,
+				docNode,
+				roundNode,
+				nextDate: slot.date,
+				shiftedDays: slot.shiftedDays,
+				round: 1,
+				totalRounds: effIntervals.length,
+				intervalDays: effIntervals[0],
+				dailyCap: effCap,
+				intervals: effIntervals,
+			};
+		});
+	}
+
+	async function completeSrsRound({
+		nodeId = '',
+		docKey = '',
+		seriesId = '',
+		outcome = 'remember',
+		note = '',
+		actor = 'ui',
+	} = {}) {
+		let cleanOutcome = String(outcome || 'remember').trim().toLowerCase();
+		if (cleanOutcome === 'good' || cleanOutcome === 'pass' || cleanOutcome === 'ok' || cleanOutcome === '记住了') cleanOutcome = 'remember';
+		if (cleanOutcome === 'hard' || cleanOutcome === 'again' || cleanOutcome === 'forgot' || cleanOutcome === '模糊') cleanOutcome = 'fuzzy';
+		if (cleanOutcome === 'done' || cleanOutcome === 'end' || cleanOutcome === 'stop' || cleanOutcome === '结束复习') cleanOutcome = 'graduate';
+		if (!['remember', 'fuzzy', 'graduate'].includes(cleanOutcome)) {
+			throw new Error(`Invalid SRS outcome: "${outcome}" (expected remember, fuzzy, or graduate).`);
+		}
+
+		return withWriteLock(async () => {
+			let store = _store || await ensureLoaded();
+			let roundNode = findActiveSrsRoundNode(store, { nodeId, docKey, seriesId });
+			if (!roundNode) {
+				throw new Error(`No active spaced-review round found for ${nodeId || docKey || seriesId}.`);
+			}
+			let settings = getSrsSettings(store);
+			let effDocKey = roundNode.srs?.docKey || roundNode.docs?.[0]?.key || docKey || '';
+			let effSeriesId = roundNode.srs?.seriesId || seriesId || '';
+			let docNode = (roundNode.parentId ? store.nodes.find(n => n.id === roundNode.parentId) : null)
+				|| findSrsDocNode(store, effDocKey, effSeriesId);
+			let intervals = normalizeSrsIntervals(roundNode.srs?.intervals || docNode?.srs?.intervals || settings.intervals);
+			let totalRounds = roundNode.srs?.totalRounds || docNode?.srs?.totalRounds || intervals.length;
+			let curRound = Math.max(1, roundNode.srs?.round || 1);
+			let nowIso = new Date().toISOString();
+			let todayStr = formatLocalDate(new Date());
+			let tsLabel = nowIso.slice(0, 16).replace('T', ' ');
+
+			let outcomeLabel = cleanOutcome === 'remember'
+				? '✓ 记住了'
+				: (cleanOutcome === 'fuzzy' ? '↻ 模糊（+1天巩固）' : '🎓 提前毕业 / 结束复习');
+
+			roundNode.status = 'done';
+			roundNode.completedAt = nowIso;
+			roundNode.updatedAt = nowIso;
+			roundNode.updatedBy = actor;
+			roundNode.rev = (Number(roundNode.rev) || 1) + 1;
+			roundNode.srs = normalizeSrsMeta({
+				...(roundNode.srs || { role: 'round', docKey: effDocKey, seriesId: effSeriesId, round: curRound, totalRounds, intervals }),
+				outcome: cleanOutcome,
+			});
+			let noteLine = `[${tsLabel}] ${outcomeLabel}${note ? ` — ${String(note).trim()}` : ''}`;
+			roundNode.note = roundNode.note ? `${roundNode.note}\n${noteLine}` : noteLine;
+
+			let nextNode = null;
+			let graduated = false;
+			let nextDate = '';
+			let shiftedDays = 0;
+			let nextRound = curRound;
+			let nextInterval = intervals[0] || 1;
+			let docTitle = docNode?.docs?.[0]?.title || roundNode.docs?.[0]?.title || docNode?.title || effDocKey;
+			let shortTitle = compactSrsDocTitle(docTitle);
+			let docRefs = roundNode.docs?.length ? roundNode.docs : (docNode?.docs || (effDocKey ? [{ key: effDocKey, title: docTitle, format: 'PDF', path: '' }] : []));
+
+			if (cleanOutcome === 'graduate' || (cleanOutcome === 'remember' && curRound >= totalRounds)) {
+				graduated = true;
+				if (docNode) {
+					let hist = [...(docNode.srs?.history || []), { round: curRound, result: cleanOutcome, date: todayStr, nextDate: '', at: nowIso }];
+					docNode.status = 'done';
+					docNode.completedAt = nowIso;
+					docNode.updatedAt = nowIso;
+					docNode.updatedBy = actor;
+					docNode.rev = (Number(docNode.rev) || 1) + 1;
+					docNode.deliverable = cleanOutcome === 'graduate'
+						? `第 ${curRound}/${totalRounds} 轮提前毕业（${todayStr}）`
+						: `已完成全部 ${totalRounds} 轮艾宾浩斯复习 · 正式毕业（${todayStr}）`;
+					docNode.srs = normalizeSrsMeta({
+						...(docNode.srs || { role: 'doc', docKey: effDocKey, seriesId: effSeriesId, intervals, totalRounds }),
+						currentRound: curRound,
+						graduated: true,
+						history: hist,
+					});
+				}
+			}
+			else {
+				let isConsolidation = cleanOutcome === 'fuzzy';
+				if (isConsolidation) {
+					nextRound = Math.max(1, curRound - 1);
+					nextInterval = intervals[0] || 1;
+				}
+				else {
+					nextRound = curRound + 1;
+					nextInterval = intervals[Math.min(nextRound - 1, intervals.length - 1)] || 30;
+				}
+				let slot = findNextAvailableSrsDate(store, todayStr, nextInterval, settings.dailyCap, roundNode.id);
+				nextDate = slot.date;
+				shiftedDays = slot.shiftedDays;
+
+				let nextTitle = isConsolidation
+					? `R${nextRound} 巩固 (+${nextInterval}天) · ${shortTitle}`
+					: `R${nextRound} (+${nextInterval}天) · ${shortTitle}`;
+				nextNode = createNodeUnlocked(store, {
+					title: nextTitle,
+					kind: 'plan',
+					parentId: docNode ? docNode.id : roundNode.parentId,
+					status: 'todo',
+					humanGate: 'spaced',
+					preserveParentCollapsed: true,
+					dependsOn: [roundNode.id],
+					schedule: { date: nextDate },
+					docs: docRefs,
+					deliverable: isConsolidation
+						? `巩固第 ${nextRound}/${totalRounds} 轮（+${nextInterval} 天）`
+						: `完成第 ${nextRound}/${totalRounds} 轮艾宾浩斯复习（+${nextInterval} 天）`,
+					criteria: '5–10 分钟速览核心高亮与关键图表，验证能否脱稿复述核心结论与关键取舍',
+					srs: {
+						role: 'round',
+						docKey: effDocKey,
+						seriesId: effSeriesId,
+						round: nextRound,
+						totalRounds,
+						intervals,
+						intervalDays: nextInterval,
+						isConsolidation,
+					},
+					origin: 'system',
+					actor,
+					skipUndo: true,
+					skipPersist: true,
+					silent: true,
+				});
+
+				if (docNode) {
+					let hist = [...(docNode.srs?.history || []), { round: curRound, result: cleanOutcome, date: todayStr, nextDate, at: nowIso }];
+					docNode.status = 'in_progress';
+					docNode.completedAt = null;
+					docNode.updatedAt = nowIso;
+					docNode.updatedBy = actor;
+					docNode.rev = (Number(docNode.rev) || 1) + 1;
+					docNode.deliverable = isConsolidation
+						? `R${nextRound} 巩固 (+${nextInterval}天) · 排期 ${nextDate}`
+						: `R${nextRound}/${totalRounds} (+${nextInterval}天) · 排期 ${nextDate}`;
+					docNode.srs = normalizeSrsMeta({
+						...(docNode.srs || { role: 'doc', docKey: effDocKey, seriesId: effSeriesId, intervals, totalRounds }),
+						currentRound: nextRound,
+						graduated: false,
+						lapses: (docNode.srs?.lapses || 0) + (isConsolidation ? 1 : 0),
+						history: hist,
+					});
+				}
+			}
+
+			store.rev = (Number(store.rev) || 1) + 1;
+			store.updatedAt = nowIso;
+			await persistNow({
+				op: {
+					type: 'srs.review',
+					actor,
+					outcome: cleanOutcome,
+					completedNodeId: roundNode.id,
+					nextNodeId: nextNode?.id || null,
+					graduated,
+					nextDate,
+				},
+			});
+			emitUpdated('srs-review');
+			return {
+				ok: true,
+				outcome: cleanOutcome,
+				completedNode: roundNode,
+				docNode,
+				nextNode,
+				graduated,
+				nextRound,
+				totalRounds,
+				nextInterval,
+				nextDate,
+				shiftedDays,
+			};
+		});
+	}
+
+	async function updateSrsConfig({ dailyCap = null, intervals = null, actor = 'ui' } = {}) {
+		return withWriteLock(async () => {
+			let store = _store || await ensureLoaded();
+			let root = ensureSrsRootInStore(store, { actor });
+			let cur = getSrsSettings(store);
+			let nextCap = Number.isFinite(Number(dailyCap)) && Number(dailyCap) >= 1
+				? Math.min(50, Math.round(Number(dailyCap)))
+				: cur.dailyCap;
+			let nextIntervals = intervals ? normalizeSrsIntervals(intervals) : cur.intervals;
+			let nowIso = new Date().toISOString();
+			root.srs = normalizeSrsMeta({
+				role: 'root',
+				dailyCap: nextCap,
+				intervals: nextIntervals,
+			});
+			root.deliverable = `默认曲线 ${nextIntervals.join('→')} 天 · 每日上限 ${nextCap} 篇`;
+			root.rev = (Number(root.rev) || 1) + 1;
+			root.updatedAt = nowIso;
+			root.updatedBy = actor;
+			store.rev = (Number(store.rev) || 1) + 1;
+			store.updatedAt = nowIso;
+			await persistNow({ op: { type: 'srs.config', actor, dailyCap: nextCap, intervals: nextIntervals } });
+			emitUpdated('srs-config');
+			return { ok: true, rootId: root.id, dailyCap: nextCap, intervals: nextIntervals };
+		});
+	}
+
 	async function openDocument(key) {
 		if (!key) return false;
 		if (window.ZoteroMindGraph?.openItemByKey) {
@@ -3316,6 +4011,12 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		auditHumanGateScheduleConflicts,
 		normalizeHumanGate,
 		humanGateLabel,
+		normalizeSrsIntervals,
+		getSrsStatus,
+		getSrsOverview,
+		enrollSrsDocument,
+		completeSrsRound,
+		updateSrsConfig,
 		normalizeDocCollection,
 		resolveNodeDocCollection,
 		getChildren,

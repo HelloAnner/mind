@@ -1000,6 +1000,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				reading: { active: '📖 待我阅读', done: '✓ 已读', title: '人工阅读节点：需要我阅读关联文档/PDF' },
 				annotate: { active: '✍️ 待我批注', done: '✓ 已批注', title: '人工批注门禁：需在 Zotero 批注确认后再推进下游' },
 				review: { active: '👤 待我确认', done: '✓ 已确认', title: '人工审阅确认节点' },
+				spaced: { active: '🔁 待复习', done: '✓ 已复习', title: '艾宾浩斯间隔复习节点：到期自动浮现，完成后按实际日期懒裂变下一轮' },
 			}[ex.humanGate];
 			if (gateMeta) {
 				humanBadgeEl = h('button', {
@@ -2426,6 +2427,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			{ id: 'reading', label: '📖 待阅读' },
 			{ id: 'annotate', label: '✍️ 待批注' },
 			{ id: 'review', label: '👤 待确认' },
+			{ id: 'spaced', label: '🔁 待复习' },
 		];
 		let curGate = ZoteroMindPlan.normalizeHumanGate(node.humanGate);
 		let humanRow = h('div', { className: 'zmp-pop-human-row' },

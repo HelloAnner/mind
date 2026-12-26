@@ -161,11 +161,9 @@ Commands:
                          [--color yellow|#hex] [--text "..."] [--comment "..."] [--position-json '<json>'] [--tags a,b]
   ann batch-add <itemKey> (--file <annotations.json> | --stdin)
                          Batch-create annotations with exact PDF position.rects on an explicit target item
-  ann update <annKey>    Update annotation [--comment "..."] [--append-comment "..."] [--color ...] [--add-tag ...]
-  ann delete <annKey...> Delete one or more annotations [--permanent]
   ann update <annKey>    Update annotation [--comment "..."] [--append-comment "..."]
                                            [--text "..."] [--color <c>] [--add-tag a,b] [--remove-tag c]
-  ann delete <annKey>    Move annotation to trash [--permanent]
+  ann delete <annKey...> Delete one or more annotations [--permanent]
 
   note list [key]        List child notes (default: active reader; or --standalone)
   note get <noteKey>     Read note content [--html]
@@ -184,6 +182,11 @@ Commands:
   graph delete <id>      Delete relation (alias: rm)
   graph categories       List relation categories
   graph stats            Show knowledge graph summary & path (~/Zotero/mind-graph/graph.json)
+
+  srs status [docKey]    Show Ebbinghaus spaced-repetition queue & stats (or specific doc status)
+  srs enroll <docKey>    Add a high-value PDF to Ebbinghaus review queue [--intervals 1,3,7,15,30] [--daily-cap 3]
+  srs review <ref>       Record review outcome (--remember | --fuzzy | --graduate) [--note "..."]
+  srs config             Update SRS defaults [--daily-cap N] [--intervals 1,3,7,15,30]
 
   plan list              List all plans as tree [--flat] [--kind plan|deliverable|criterion]
                                                 [--status todo|in_progress|active-now|overdue|done|paused]
@@ -3135,7 +3138,7 @@ async function main() {
 			}
 			const data = await apiRequest('GET', '/mind/orca/waiting', { port });
 			outputResult(data, asJson, (d) => {
-				console.log(`等待处理队列（仅今日与过期）：共 ${d.counts.total} 项（批注 ${d.counts.annotate} · 阅读 ${d.counts.reading} · 确认 ${d.counts.review} · Agent ${d.counts.agent}）`);
+				console.log(`等待处理队列（仅今日与过期）：共 ${d.counts.total} 项（批注 ${d.counts.annotate} · 阅读 ${d.counts.reading} · 确认 ${d.counts.review} · 复习 ${d.counts.spaced || 0} · Agent ${d.counts.agent}）`);
 				for (const item of (d.items || [])) {
 					const tag = item.justRevised ? '✨ ' : '';
 					console.log(`  [${item.bucketLabel}] ${tag}${item.title}${item.scheduleLabel ? ` — ${item.scheduleLabel}` : ''}`);
@@ -3145,6 +3148,101 @@ async function main() {
 		}
 
 		throw new Error(`Unknown orca subcommand: ${action}. Run "zmind --help" for usage.`);
+	}
+
+	if (cmd === 'srs' || cmd === 'review' || cmd === 'ebbinghaus') {
+		const action = (sub || 'status').toLowerCase();
+		if (action === 'status' || action === 'list') {
+			const key = rest[0] || '';
+			const data = await apiRequest('GET', '/mind/srs/status', { port, query: key ? { key } : null });
+			outputResult(data, asJson, (d) => {
+				if (key) {
+					if (!d.enrolled) {
+						console.log(`[${key}] 未加入艾宾浩斯复习队列`);
+						return;
+					}
+					if (d.graduated) {
+						console.log(`[${key}] 🎓 已毕业（共完成 ${d.history?.length || d.totalRounds} 轮）`);
+						return;
+					}
+					console.log(`[${key}] 🔁 R${d.round}/${d.totalRounds} (+${d.intervalDays}天) | 下次复习: ${d.nextDate || '今日'}${d.dueNow ? ' [今日到期]' : ''}`);
+					return;
+				}
+				console.log(`📚 艾宾浩斯复习池（曲线 ${(d.intervals || []).join('→')} 天 · 每日上限 ${d.dailyCap} 篇）：`);
+				console.log(`   今日到期 ${d.dueTodayCount} · 未来排期 ${d.upcomingCount} · 已毕业 ${d.graduatedCount}`);
+				if (d.dueNow?.length) {
+					console.log('\n今日到期 / 逾期：');
+					for (const x of d.dueNow) {
+						console.log(`  [R${x.round}/${x.totalRounds} +${x.intervalDays}天] ${x.nextDate}${x.overdue ? ' (逾期)' : ''} | ${x.title} [${x.docKey}] (${x.roundNodeId})`);
+					}
+				}
+				if (d.upcoming?.length) {
+					console.log('\n后续排期：');
+					for (const x of d.upcoming.slice(0, 12)) {
+						console.log(`  [R${x.round}/${x.totalRounds} +${x.intervalDays}天] ${x.nextDate} | ${x.title} [${x.docKey}]`);
+					}
+				}
+			});
+			return;
+		}
+		if (action === 'enroll' || action === 'add') {
+			const rawKey = rest[0] || '';
+			const trimmed = String(rawKey).trim();
+			if (!trimmed || /^(none|null|undefined|nan)$/i.test(trimmed) || !/^[A-Z0-9]{8}$/i.test(trimmed)) {
+				throw new Error('Usage: zmind srs enroll <docKey> [--intervals 1,3,7,15,30] [--daily-cap 3] [--offset-days N]');
+			}
+			const body = { key: trimmed.toUpperCase() };
+			if (flags.intervals && flags.intervals !== true) body.intervals = String(flags.intervals);
+			if (flags['daily-cap'] && flags['daily-cap'] !== true) body.dailyCap = parseInt(flags['daily-cap'], 10);
+			if (flags['offset-days'] !== undefined && flags['offset-days'] !== true) body.startOffsetDays = parseInt(flags['offset-days'], 10);
+			const data = await apiRequest('POST', '/mind/srs/enroll', { port, body });
+			outputResult(data, asJson, (d) => {
+				if (d.alreadyEnrolled) {
+					console.log(`已在复习队列中：R${d.round}/${d.totalRounds} (+${d.intervalDays}天)，下次复习 ${d.nextDate}`);
+				}
+				else {
+					const shiftMsg = d.shiftedDays ? `（当日达上限已顺延 ${d.shiftedDays} 天）` : '';
+					console.log(`已加入艾宾浩斯复习：${d.docNode?.title || trimmed} → R1 (+${d.intervalDays}天) 排期 ${d.nextDate}${shiftMsg}`);
+				}
+			});
+			return;
+		}
+		if (action === 'review' || action === 'done' || action === 'complete') {
+			const ref = rest[0] || '';
+			if (!ref) throw new Error('Usage: zmind srs review <docKey|planId> (--remember | --fuzzy | --graduate) [--note "..."]');
+			let outcome = 'remember';
+			if (flags.fuzzy || flags.hard || flags.again) outcome = 'fuzzy';
+			else if (flags.graduate || flags.end || flags.stop) outcome = 'graduate';
+			else if (flags.outcome && flags.outcome !== true) outcome = String(flags.outcome);
+			const isPlanId = ref.startsWith('plan_');
+			const body = {
+				[isPlanId ? 'nodeId' : 'key']: ref,
+				outcome,
+				note: flags.note && flags.note !== true ? String(flags.note) : '',
+			};
+			const data = await apiRequest('POST', '/mind/srs/review', { port, body });
+			outputResult(data, asJson, (d) => {
+				if (d.graduated) {
+					console.log(`🎓 复习完成并毕业：${d.docNode?.title || ref}`);
+				}
+				else {
+					const shiftMsg = d.shiftedDays ? `（已按每日上限顺延 ${d.shiftedDays} 天）` : '';
+					console.log(`✓ 已记录「${d.outcome}」，自动裂变下一轮：${d.nextNode?.title} → ${d.nextDate}${shiftMsg}`);
+				}
+			});
+			return;
+		}
+		if (action === 'config') {
+			const body = {};
+			if (flags['daily-cap'] && flags['daily-cap'] !== true) body.dailyCap = parseInt(flags['daily-cap'], 10);
+			if (flags.intervals && flags.intervals !== true) body.intervals = String(flags.intervals);
+			const data = await apiRequest('POST', '/mind/srs/config', { port, body });
+			outputResult(data, asJson, (d) => {
+				console.log(`已更新艾宾浩斯复习配置：默认曲线 ${(d.intervals || []).join('→')} 天 · 每日上限 ${d.dailyCap} 篇`);
+			});
+			return;
+		}
+		throw new Error(`Unknown srs subcommand: ${action}. Run "zmind --help" for usage.`);
 	}
 
 	throw new Error(`Unknown command: ${cmd}. Run "zmind --help" for usage.`);

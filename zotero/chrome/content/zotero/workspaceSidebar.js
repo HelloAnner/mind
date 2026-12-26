@@ -196,8 +196,8 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	let _activeDisplayKey = '';
 	let _displaySyncTimer = null;
 	let _activePanel = 'reading'; // 'reading' | 'waiting' | 'siblings' | 'outline' | 'added'
-	let _waitingFilter = 'all'; // 'all' | 'annotate' | 'reading' | 'review' | 'agent'
-	let _waitingData = { counts: { total: 0, annotate: 0, reading: 0, review: 0, agent: 0 }, items: [] };
+	let _waitingFilter = 'all'; // 'all' | 'annotate' | 'reading' | 'review' | 'spaced' | 'agent'
+	let _waitingData = { counts: { total: 0, annotate: 0, reading: 0, review: 0, spaced: 0, agent: 0 }, items: [] };
 	let _waitingRefreshInFlight = false;
 	let _waitingRefreshPending = false;
 	let _selectedSiblingColID = null;
@@ -1866,6 +1866,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			annotate: docItems.filter(x => x.bucket === 'annotate').length,
 			reading: docItems.filter(x => x.bucket === 'reading').length,
 			review: docItems.filter(x => x.bucket === 'review').length,
+			spaced: docItems.filter(x => x.bucket === 'spaced').length,
 			agent: docItems.filter(x => x.bucket === 'waiting_input' || x.bucket === 'error').length,
 		};
 		let filters = [
@@ -1873,6 +1874,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			{ id: 'annotate', label: `批注 ${counts.annotate}` },
 			{ id: 'reading', label: `阅读 ${counts.reading}` },
 			{ id: 'review', label: `确认 ${counts.review}` },
+			{ id: 'spaced', label: `复习 ${counts.spaced}` },
 			{ id: 'agent', label: `Agent ${counts.agent}` },
 		];
 		let filtered = docItems.filter(item => {
@@ -1916,7 +1918,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				filterBar,
 				h('div', { className: 'zws-empty-state' },
 					h('div', { className: 'zws-empty-title' }, '暂无待处理文档'),
-					h('div', { className: 'zws-empty-sub' }, 'Plan 中的待批注 / 待阅读 / 待确认 PDF 会自动汇集于此，打开后可在文档顶部直接操作')
+					h('div', { className: 'zws-empty-sub' }, 'Plan 中的待批注 / 待阅读 / 待确认 / 待复习 PDF 会自动汇集于此，打开后可在文档顶部直接操作')
 				)
 			);
 			return;
@@ -1985,6 +1987,27 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 						}),
 						item.orcaRun.state === 'working' ? `${item.orcaRun.env} 运行中` : '待回复'
 					)
+				);
+			}
+			if (item.bucket === 'spaced' && item.srsMeta?.round) {
+				let rLabel = item.srsMeta.isConsolidation
+					? `🔁 R${item.srsMeta.round} 巩固`
+					: `🔁 R${item.srsMeta.round}/${item.srsMeta.totalRounds || 5}`;
+				metaNodes.push(
+					h('span', {
+						style: {
+							display: 'inline-flex',
+							alignItems: 'center',
+							whiteSpace: 'nowrap',
+							flexShrink: '0',
+							padding: '0 5px',
+							borderRadius: '4px',
+							background: '#EDF3EE',
+							color: '#3B6147',
+							fontWeight: '700',
+							fontSize: '10.5px',
+						},
+					}, rLabel)
 				);
 			}
 			let infoParts = [item.bucketLabel];

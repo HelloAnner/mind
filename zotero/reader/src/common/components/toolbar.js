@@ -196,53 +196,128 @@ function Toolbar(props) {
 										</span>
 									</button>
 								)}
-								<button
-									type="button"
-									className={cx('orca-btn', {
-										'is-complete': orcaState?.linkedPlanHumanGate === 'review' || (orcaState?.canCompletePlan && !orcaState?.linkedPlanHumanGate),
-									})}
-									title={`已确认通过${orcaState?.linkedPlanTitle ? `「${orcaState.linkedPlanTitle}」` : ''}：Plan 标完成、携本文档批注自动触发下一轮（留在当前文档）`}
-									tabIndex={-1}
-									onClick={(e) => handleOrcaClick('decision-confirmed', e)}
-								>
-									<IconCheck20/>
-									<span>已确认</span>
-								</button>
-								<button
-									type="button"
-									className={cx('orca-btn', {
-										'is-read-focus': orcaState?.linkedPlanHumanGate === 'reading',
-									})}
-									title={`已阅读完毕${orcaState?.linkedPlanTitle ? `「${orcaState.linkedPlanTitle}」` : ''}：Plan 标完成、若解锁下游则携批注触发下一轮（留在当前文档）`}
-									tabIndex={-1}
-									onClick={(e) => handleOrcaClick('decision-read', e)}
-								>
-									<span>已阅读</span>
-								</button>
-								<button
-									type="button"
-									className={cx('orca-btn', {
-										'is-annotate-focus': orcaState?.linkedPlanHumanGate === 'annotate' || (orcaState?.revisionCount || 0) > 0,
-									})}
-									title={`已批注（打回更新）→ ${orcaState?.targetLabel || '1002'}：保持 Plan 进行中、派发 Orca 按批注修订并原地追踪状态（Option+点击调模型/配置）`}
-									tabIndex={-1}
-									onClick={(e) => handleOrcaClick('decision-annotated', e)}
-								>
-									<IconOrcaRevise20/>
-									<span>已批注</span>
-									{(orcaState?.revisionCount || 0) > 0 && (
-										<span className="orca-badge">{orcaState.revisionCount}</span>
-									)}
-								</button>
-								<button
-									type="button"
-									className="orca-btn"
-									title={`更多动作（转代码 / 讨论 / 导飞书）与模型配置 · ${orcaState?.targetLabel || ''}`}
-									tabIndex={-1}
-									onClick={(e) => handleOrcaClick('more', e)}
-								>
-									<IconOrcaMore20/>
-								</button>
+								{(() => {
+									const isSrsDueMode = Boolean(
+										orcaState?.srs?.dueNow
+										&& (!['annotate', 'review', 'reading'].includes(orcaState?.linkedPlanHumanGate) || orcaState?.linkedPlanStatus === 'done')
+									);
+									return (
+										<Fragment>
+											{isSrsDueMode ? (
+												<Fragment>
+													<span
+														className="orca-srs-stage"
+														title={`艾宾浩斯复习第 ${orcaState.srs.round}/${orcaState.srs.totalRounds} 轮（+${orcaState.srs.intervalDays}天）${orcaState.srs.nextDate ? ` · 计划日期 ${orcaState.srs.nextDate}` : ''}`}
+													>
+														{orcaState.srs.isConsolidation
+															? `🔁 R${orcaState.srs.round} 巩固`
+															: `🔁 R${orcaState.srs.round}/${orcaState.srs.totalRounds}`}
+													</span>
+													<button
+														type="button"
+														className="orca-btn is-srs-remember"
+														title="记住了：推进到下一间隔周期（1→3→7→15→30天），自动关 Tab 并清出待复习列表"
+														tabIndex={-1}
+														onClick={(e) => handleOrcaClick('srs-remember', e)}
+													>
+														<IconCheck20/>
+														<span>记住了</span>
+													</button>
+													<button
+														type="button"
+														className="orca-btn is-srs-fuzzy"
+														title="还有些模糊：按 +1 天安排巩固复习，自动关 Tab 并清出今日列表"
+														tabIndex={-1}
+														onClick={(e) => handleOrcaClick('srs-fuzzy', e)}
+													>
+														<span>↻ 模糊</span>
+													</button>
+													<button
+														type="button"
+														className="orca-btn is-srs-end"
+														title="提前毕业 / 结束复习：标记掌握，后续不再提醒"
+														tabIndex={-1}
+														onClick={(e) => handleOrcaClick('srs-graduate', e)}
+													>
+														<span>结束复习</span>
+													</button>
+												</Fragment>
+											) : (
+												<Fragment>
+													<button
+														type="button"
+														className={cx('orca-btn', {
+															'is-complete': orcaState?.linkedPlanHumanGate === 'review' || (orcaState?.canCompletePlan && !orcaState?.linkedPlanHumanGate),
+														})}
+														title={`已确认通过${orcaState?.linkedPlanTitle ? `「${orcaState.linkedPlanTitle}」` : ''}：Plan 标完成、携本文档批注自动触发下一轮并关闭当前标签`}
+														tabIndex={-1}
+														onClick={(e) => handleOrcaClick('decision-confirmed', e)}
+													>
+														<IconCheck20/>
+														<span>已确认</span>
+													</button>
+													<button
+														type="button"
+														className={cx('orca-btn', {
+															'is-read-focus': orcaState?.linkedPlanHumanGate === 'reading',
+														})}
+														title={`已阅读完毕${orcaState?.linkedPlanTitle ? `「${orcaState.linkedPlanTitle}」` : ''}：Plan 标完成、若解锁下游则携批注触发下一轮并关闭当前标签`}
+														tabIndex={-1}
+														onClick={(e) => handleOrcaClick('decision-read', e)}
+													>
+														<span>已阅读</span>
+													</button>
+												</Fragment>
+											)}
+											<button
+												type="button"
+												className={cx('orca-btn', {
+													'is-annotate-focus': orcaState?.linkedPlanHumanGate === 'annotate' || (orcaState?.revisionCount || 0) > 0,
+												})}
+												title={`已批注（打回更新）→ ${orcaState?.targetLabel || '1002'}：保持 Plan 进行中、派发 Orca 按批注修订并原地追踪状态（Option+点击调模型/配置）`}
+												tabIndex={-1}
+												onClick={(e) => handleOrcaClick('decision-annotated', e)}
+											>
+												<IconOrcaRevise20/>
+												<span>已批注</span>
+												{(orcaState?.revisionCount || 0) > 0 && (
+													<span className="orca-badge">{orcaState.revisionCount}</span>
+												)}
+											</button>
+											{!isSrsDueMode && (
+												<button
+													type="button"
+													className={cx('orca-btn', {
+														'is-srs-enrolled': orcaState?.srs?.active,
+														'is-srs-graduated': orcaState?.srs?.graduated,
+													})}
+													title={orcaState?.srs?.active
+														? `已加入艾宾浩斯复习：R${orcaState.srs.round}/${orcaState.srs.totalRounds} (+${orcaState.srs.intervalDays}天) · 下次复习 ${orcaState.srs.nextDate || '待定'}`
+														: (orcaState?.srs?.graduated
+															? '已完成艾宾浩斯复习毕业（点击可重新加入新一轮曲线）'
+															: '加入艾宾浩斯间隔复习队列（默认 1→3→7→15→30 天，每日软上限 3 篇）')}
+													tabIndex={-1}
+													onClick={(e) => handleOrcaClick('srs-enroll', e)}
+												>
+													<span>
+														{orcaState?.srs?.active
+															? `🔁 R${orcaState.srs.round}${orcaState.srs.nextDate ? ` · ${orcaState.srs.nextDate.slice(5)}` : ''}`
+															: (orcaState?.srs?.graduated ? '🎓 已毕业' : '🔁 复习')}
+													</span>
+												</button>
+											)}
+											<button
+												type="button"
+												className="orca-btn"
+												title={`更多动作（转代码 / 讨论 / 导飞书）与模型配置 · ${orcaState?.targetLabel || ''}`}
+												tabIndex={-1}
+												onClick={(e) => handleOrcaClick('more', e)}
+											>
+												<IconOrcaMore20/>
+											</button>
+										</Fragment>
+									);
+								})()}
 							</Fragment>
 						)}
 					</div>
