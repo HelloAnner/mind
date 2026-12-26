@@ -4486,8 +4486,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			emitStateChange({ reason: 'decision', decision, docKey: effDocKey });
 		}
 
-		// Close current Reader tab & remove from 「正在阅读」 (never force-open next doc)
-		try { window.ZoteroWorkspaceSidebar?.closeAndRemoveFromReading?.(effDocKey); } catch (_) {}
+		// Keep the Reader tab & 「正在阅读」 intact: clicking 「已确认」/「已阅读」 only updates Plan/waiting state, never closes the document.
 
 		let toastParts = [`已标记「${decisionLabel}」`];
 		if (unlockedRuns.length > 0) {
