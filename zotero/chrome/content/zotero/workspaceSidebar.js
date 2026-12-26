@@ -1936,10 +1936,13 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			let itemID = att?.id || zItem?.id || null;
 			let isEpub = att?.attachmentContentType === 'application/epub+zip';
 			let formatCls = isEpub ? 'is-epub' : 'is-pdf';
-			let isActive = Boolean(itemID && activeEntry && (activeEntry.itemID === itemID || activeEntry.parentItemID === itemID));
-			let openTab = itemID ? openByItemID.get(itemID) : null;
+			let isOrcaAlert = item.source === 'orca';
+			let isActive = Boolean(!isOrcaAlert && itemID && activeEntry && (activeEntry.itemID === itemID || activeEntry.parentItemID === itemID));
+			let openTab = (!isOrcaAlert && itemID) ? openByItemID.get(itemID) : null;
 
-			let displayTitle = primaryDoc?.title || item.docTitle || item.title;
+			let displayTitle = isOrcaAlert
+				? (item.title || primaryDoc?.title || item.docTitle)
+				: (primaryDoc?.title || item.docTitle || item.title);
 			let metaNodes = [];
 			if (isActive) {
 				metaNodes.push(h('span', { className: 'zws-pin-tag' }, '当前'));

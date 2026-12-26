@@ -3648,10 +3648,26 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			});
 		}
 
-		// 3. Orca runs waiting for input or errored (never hidden so user catches questions/failures immediately)
+		// 3. Orca runs waiting for input or errored — ONLY the latest run per plan/series/doc, and skip plans already `done`
+		let donePlanIds = new Set();
+		if (window.ZoteroMindPlan) {
+			try {
+				let st = await ZoteroMindPlan.ensureLoaded();
+				for (let n of (st?.nodes || [])) {
+					if (n.status === 'done') donePlanIds.add(n.id);
+				}
+			}
+			catch (_) {}
+		}
+		let seenLatestRunEntity = new Set();
 		for (let r of (_runs || [])) {
+			let entityKey = r.planId
+				? `plan:${r.planId}`
+				: (r.seriesId ? `series:${r.seriesId}` : (r.attachmentKey || r.docKey ? `doc:${r.attachmentKey || r.docKey}` : `run:${r.runId}`));
+			if (seenLatestRunEntity.has(entityKey)) continue;
+			seenLatestRunEntity.add(entityKey);
 			if (r.state !== 'waiting_input' && r.state !== 'error') continue;
-			if (r.planId && seenPlanIds.has(r.planId)) continue;
+			if (r.planId && (seenPlanIds.has(r.planId) || donePlanIds.has(r.planId))) continue;
 			let dKey = r.attachmentKey || r.docKey || '';
 			if (dKey && seenDocKeys.has(dKey)) continue;
 			items.push({
