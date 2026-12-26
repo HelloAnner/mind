@@ -1956,6 +1956,8 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 						style: {
 							display: 'inline-flex',
 							alignItems: 'center',
+							whiteSpace: 'nowrap',
+							flexShrink: '0',
 							padding: '0 5px',
 							borderRadius: '4px',
 							background: '#EDF3EE',
@@ -2001,7 +2003,13 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			);
 			row.addEventListener('click', async () => {
 				if (primaryDoc?.key) {
-					let target = await Zotero.Items.getByLibraryAndKeyAsync(libID, primaryDoc.key);
+					let openKey = primaryDoc.key;
+					try {
+						let latestK = await window.ZoteroMindOrca?.resolveLatestDocKey?.(primaryDoc.key, { healPlanId: item.planId || '' });
+						if (latestK) openKey = latestK;
+					}
+					catch (_) {}
+					let target = await Zotero.Items.getByLibraryAndKeyAsync(libID, openKey);
 					if (target && !target.deleted) {
 						let openID = target.isAttachment() ? target.id : (await target.getBestAttachment?.())?.id || target.id;
 						if (openID) {

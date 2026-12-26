@@ -173,6 +173,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 	let _initialized = false;
 	let _lastFocusKey = '';
 	let _docMetaCache = new Map(); // docKey -> { seriesId, planId, ts }
+	let _replacedKeyMap = new Map(); // oldKey -> newKey (in-session replacement lineage)
 	let _listeners = new Set();
 	let _activeOverlay = null;
 	let _styleInjected = false;
@@ -2663,6 +2664,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			let seriesId = cached?.seriesId || '';
 			return _runs.filter(r => {
 				if (!ACTIVE_STATES.has(r.state)) return false;
+				if (r.preset === 'pdf-revise') return true;
 				if (r.docKey === s.docKey || r.attachmentKey === s.docKey) return true;
 				if (seriesId && r.seriesId && r.seriesId === seriesId) return true;
 				if (r.planId && linkedPlanIds.has(r.planId)) return true;
@@ -2670,10 +2672,10 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			});
 		}
 		if (s.view === 'plan') {
-			return _runs.filter(r => ACTIVE_STATES.has(r.state) && (r.kind === 'plan' || Boolean(r.planId)));
+			return _runs.filter(r => ACTIVE_STATES.has(r.state) && (r.kind === 'plan' || r.preset === 'pdf-revise' || Boolean(r.planId)));
 		}
-		// Library root / Graph / other views: do NOT poll!
-		return [];
+		// Library root / Graph / other views: only track active background pdf-revise runs (so they auto-return when done); zero timers otherwise!
+		return _runs.filter(r => ACTIVE_STATES.has(r.state) && r.preset === 'pdf-revise');
 	}
 
 	function computeNextPollDelayMs(activeRuns) {
@@ -2832,6 +2834,13 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			if (changed.length) {
 				await persistRuns();
 				for (let r of changed) {
+					if (r.preset === 'pdf-revise' && r.state === 'done' && r.justRevised) {
+						if (r.replacedFromKey && r.attachmentKey && r.replacedFromKey !== r.attachmentKey) {
+							await migratePlanDocsForReplacement(r.replacedFromKey, r.attachmentKey);
+						}
+						let t = r.docTitle || r.title || r.attachmentKey || '';
+						if (t) showToast(`《${t.slice(0, 28)}》已修订完成，已放回「等待处理」`, 'ok', 4200);
+					}
 					await syncRunToPlanNode(r);
 				}
 				emitStateChange({ reason: 'poll', changed, scope: scope?.key || 'explicit' });
@@ -3320,10 +3329,99 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		};
 	}
 
+	async function migratePlanDocsForReplacement(oldKey, newKey) {
+		if (!oldKey || !newKey || oldKey === newKey || !window.ZoteroMindPlan) return 0;
+		let count = 0;
+		try {
+			let store = await ZoteroMindPlan.ensureLoaded();
+			let libID = Zotero.Libraries.userLibraryID;
+			let newItem = await Zotero.Items.getByLibraryAndKeyAsync(libID, newKey).catch(() => null);
+			let newTitle = newItem?.getDisplayTitle?.() || newItem?.getField?.('title') || '';
+			for (let n of (store?.nodes || [])) {
+				if (!Array.isArray(n.docs) || !n.docs.some(d => d?.key === oldKey)) continue;
+				let nextDocs = [];
+				let seen = new Set();
+				for (let d of n.docs) {
+					if (!d?.key) continue;
+					if (d.key === oldKey) {
+						if (!seen.has(newKey)) {
+							seen.add(newKey);
+							nextDocs.push({
+								key: newKey,
+								title: newTitle || d.title || newKey,
+								format: d.format || 'PDF',
+								path: d.path || '',
+							});
+						}
+					}
+					else if (!seen.has(d.key)) {
+						seen.add(d.key);
+						nextDocs.push(d);
+					}
+				}
+				await ZoteroMindPlan.updateNode(n.id, { docs: nextDocs }, { origin: 'cli', actor: 'mind-orca', immediatePersist: true });
+				count++;
+			}
+		}
+		catch (e) {
+			Zotero.debug(`[MindOrca] migratePlanDocsForReplacement(${oldKey} -> ${newKey}) skipped: ${e?.message || e}`);
+		}
+		return count;
+	}
+
+	async function resolveLatestDocKey(docKey, { healPlanId = '' } = {}) {
+		let key = String(docKey || '').trim();
+		if (!key) return '';
+		let origKey = key;
+		let libID = Zotero.Libraries.userLibraryID;
+
+		// 1. Follow in-memory replacement chain (oldKey -> newKey)
+		let hops = 0;
+		while (_replacedKeyMap.has(key) && hops++ < 8) {
+			key = _replacedKeyMap.get(key);
+		}
+
+		// 2. Follow recent pdf-revise run replacement record if any
+		for (let r of (_runs || [])) {
+			if (r.replacedFromKey === key && r.attachmentKey && r.attachmentKey !== key) {
+				key = r.attachmentKey;
+				break;
+			}
+		}
+
+		// 3. Check mind-sources/index.json series lineage for a newer live (non-deleted) PDF version!
+		try {
+			let idxPath = PathUtils.join(Zotero.DataDirectory.dir, 'mind-sources', 'index.json');
+			if (await IOUtils.exists(idxPath)) {
+				let idx = JSON.parse(await IOUtils.readUTF8(idxPath));
+				let hit = idx?.byItem?.[key] || idx?.byItem?.[origKey];
+				let series = hit?.seriesId ? idx?.series?.[hit.seriesId] : null;
+				let versions = Array.isArray(series?.versions) ? series.versions : [];
+				for (let i = versions.length - 1; i >= 0; i--) {
+					let candKey = String(versions[i]?.attachmentKey || versions[i]?.itemKey || '').trim();
+					if (!candKey) continue;
+					let zIt = Zotero.Items.getByLibraryAndKey(libID, candKey);
+					if (zIt && !zIt.deleted) {
+						key = candKey;
+						break;
+					}
+				}
+			}
+		}
+		catch (_) {}
+
+		// 4. If original key is already deleted (or superseded) and resolved to a newer live key, self-heal Plan.docs!
+		if (key !== origKey && healPlanId) {
+			void migratePlanDocsForReplacement(origKey, key);
+		}
+		return key;
+	}
+
 	async function notifyExternalWrite({
 		type = '',
 		oldKey = '',
 		newKey = '',
+		deletedKey = '',
 		planId = '',
 		newlyDoneIds = [],
 		beforeReadyIds = null,
@@ -3333,29 +3431,24 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 	} = {}) {
 		await ensureLoaded();
 		if (type === 'item-replaced' && oldKey && newKey) {
+			_replacedKeyMap.set(oldKey, newKey);
 			try {
 				Services.obs.notifyObservers(null, 'zotero-mind-item-replaced', JSON.stringify({ oldKey, newKey }));
 			}
 			catch (_) {}
-			// Migrate any active/recent runs pointing to oldKey AND mark pdf-revise runs done immediately!
+			// Immediately close any stale Reader tab showing the superseded oldKey!
+			try { window.ZoteroWorkspaceSidebar?.closeAndRemoveFromReading?.(oldKey); } catch (_) {}
+			// Migrate Plan.docs (`oldKey -> newKey`) immediately so clicking NEVER opens the old boxed PDF!
+			await migratePlanDocsForReplacement(oldKey, newKey);
+			// Migrate runs & sticky sessions to `newKey`, while KEEPING `pdf-revise` in `working` until
+			// highlight migration + oldKey deletion (or agent turn completion) finishes!
 			let touched = [];
-			let revisedTitle = '';
 			for (let r of _runs) {
 				if (r.docKey === oldKey || r.attachmentKey === oldKey) {
+					r.replacedFromKey = oldKey;
 					r.docKey = newKey;
 					r.attachmentKey = newKey;
-					if (r.preset === 'pdf-revise') {
-						if (ACTIVE_STATES.has(r.state)) {
-							r.state = 'done';
-							if (!r.lastMessage) {
-								r.lastMessage = `新版 PDF 已按批注修订并覆盖入库（${newKey}）`;
-							}
-						}
-						r.justRevised = true;
-						r.reopenedToWaiting = true;
-						r.updatedAt = new Date().toISOString();
-						if (!revisedTitle) revisedTitle = r.docTitle || r.title || newKey;
-					}
+					r.updatedAt = new Date().toISOString();
 					touched.push(r);
 				}
 			}
@@ -3383,8 +3476,41 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				}
 				emitStateChange({ reason: 'item-replaced', oldKey, newKey, changed: touched });
 				scheduleNextPollIfNeeded();
+			}
+		}
+		if (type === 'item-deleted' && deletedKey) {
+			// When the superseded oldKey is deleted by the revising Agent, highlight migration & verification are DONE!
+			let replacementNewKey = _replacedKeyMap.get(deletedKey) || '';
+			try { window.ZoteroWorkspaceSidebar?.closeAndRemoveFromReading?.(deletedKey); } catch (_) {}
+			if (replacementNewKey) {
+				await migratePlanDocsForReplacement(deletedKey, replacementNewKey);
+			}
+			let completed = [];
+			let revisedTitle = '';
+			for (let r of _runs) {
+				if (r.preset === 'pdf-revise' && (r.replacedFromKey === deletedKey || (replacementNewKey && (r.docKey === replacementNewKey || r.attachmentKey === replacementNewKey)))) {
+					if (ACTIVE_STATES.has(r.state)) {
+						r.state = 'done';
+						if (!r.lastMessage) {
+							r.lastMessage = `新版 PDF 已完成修订与标注迁移（${r.attachmentKey || replacementNewKey}）`;
+						}
+					}
+					r.justRevised = true;
+					r.reopenedToWaiting = true;
+					r.updatedAt = new Date().toISOString();
+					if (!revisedTitle) revisedTitle = r.docTitle || r.title || r.attachmentKey || replacementNewKey;
+					completed.push(r);
+				}
+			}
+			if (completed.length) {
+				await persistRuns();
+				for (let r of completed) {
+					await syncRunToPlanNode(r);
+				}
+				emitStateChange({ reason: 'item-deleted-complete', deletedKey, newKey: replacementNewKey, changed: completed });
+				scheduleNextPollIfNeeded();
 				if (revisedTitle) {
-					showToast(`《${revisedTitle.slice(0, 28)}》已修订入库，已放回「等待处理」`, 'ok', 4200);
+					showToast(`《${revisedTitle.slice(0, 28)}》修订与标注迁移完成，已放回「等待处理」`, 'ok', 4200);
 				}
 			}
 		}
@@ -3447,13 +3573,24 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		let finalTitle = docInfo?.title || planNode?.title || finalDocKey;
 		let nowIso = new Date().toISOString();
 
-		// 1. Update linked Plan node if present: ensure non-done humanGate + attach doc
+		// 1. Update linked Plan node if present: ensure non-done humanGate + put newest docKey first (drop deleted/superseded keys)
 		if (planNode && window.ZoteroMindPlan) {
 			let patch = {};
 			if (planNode.status === 'done') patch.status = 'in_progress';
 			if (!planNode.humanGate) patch.humanGate = cleanBucket;
-			if (finalDocKey && !(planNode.docs || []).some(d => d.key === finalDocKey)) {
-				patch.addDocs = [{ key: finalDocKey, title: finalTitle, format: 'PDF', path: '' }];
+			if (finalDocKey) {
+				let libID = Zotero.Libraries.userLibraryID;
+				let existingDocs = Array.isArray(planNode.docs) ? planNode.docs : [];
+				let kept = existingDocs.filter(d => {
+					if (!d?.key || d.key === finalDocKey) return false;
+					if (_replacedKeyMap.has(d.key)) return false;
+					let zIt = Zotero.Items.getByLibraryAndKey(libID, d.key);
+					return Boolean(zIt && !zIt.deleted);
+				});
+				patch.docs = [
+					{ key: finalDocKey, title: finalTitle, format: 'PDF', path: '' },
+					...kept,
+				];
 			}
 			if (note) patch.appendNote = `[${nowIso.slice(0, 16).replace('T', ' ')}] ${note}`;
 			if (Object.keys(patch).length) {
@@ -3580,7 +3717,13 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				}
 
 				for (let q of todayAndOverdue) {
-					let docs = Array.isArray(q.docs) ? q.docs : [];
+					let rawDocs = Array.isArray(q.docs) ? q.docs : [];
+					let docs = [];
+					for (let d of rawDocs) {
+						if (!d?.key) continue;
+						let latestK = await resolveLatestDocKey(d.key, { healPlanId: q.id });
+						docs.push(latestK && latestK !== d.key ? { ...d, key: latestK } : d);
+					}
 					let primaryDoc = docs[0] || null;
 					let latestRun = getLatestRunFor({ planId: q.id, docKey: primaryDoc?.key || '' }) || q.orcaRun || null;
 					// Ball is in AI's court (actively revising in background) -> hide from user's 「等待处理」 queue for Inbox Zero!
@@ -5185,6 +5328,7 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 		notifyExternalWrite,
 		getWaitingQueue,
 		pushToWaitingQueue,
+		resolveLatestDocKey,
 		completeLinkedPlan,
 		handleReaderDecision,
 		openNextWaitingDoc,

@@ -1749,6 +1749,14 @@
 				await item.saveTx();
 			}
 
+			try {
+				let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+				if (mo?.notifyExternalWrite) {
+					void mo.notifyExternalWrite({ type: 'item-deleted', deletedKey: String(key).trim() });
+				}
+			}
+			catch (_) {}
+
 			return {
 				ok: true,
 				deletedKey: key,
