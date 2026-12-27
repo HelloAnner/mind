@@ -5916,6 +5916,60 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		let style = document.createElementNS('http://www.w3.org/1999/xhtml', 'style');
 		style.id = 'zotero-mind-orca-styles';
 		style.textContent = `
+:root {
+	--zmo-bg: #FAF9F5;
+	--zmo-surface: #FFFFFF;
+	--zmo-surface-subtle: #F5F4ED;
+	--zmo-surface-hover: #F0EEE6;
+	--zmo-border: #DEDCD1;
+	--zmo-border-soft: #E5E2D9;
+	--zmo-border-input: #D8D5CB;
+	--zmo-text: #141413;
+	--zmo-text-body: #3A3935;
+	--zmo-text-sec: #5E5D59;
+	--zmo-text-muted: #73726C;
+	--zmo-accent: #D97757;
+	--zmo-accent-hover: #C6613F;
+	--zmo-accent-fg: #FAF9F5;
+	--zmo-accent-soft: #F7EDE8;
+	--zmo-accent-text: #B85233;
+	--zmo-blue: #3987E5;
+	--zmo-blue-hover: #2463AE;
+	--zmo-blue-fg: #FAF9F5;
+	--zmo-shadow: 0 12px 34px rgba(20,20,19,0.16), 0 2px 6px rgba(20,20,19,0.06);
+	--zmo-toast-bg: #141413;
+	--zmo-toast-fg: #FAF9F5;
+	--zmo-toast-ok-bg: #3B6147;
+	--zmo-toast-err-bg: #9F3F5E;
+}
+@media (prefers-color-scheme: dark) {
+	:root {
+		--zmo-bg: #0e0e0e;
+		--zmo-surface: #161616;
+		--zmo-surface-subtle: #141414;
+		--zmo-surface-hover: #222222;
+		--zmo-border: rgba(255,255,255,0.16);
+		--zmo-border-soft: rgba(255,255,255,0.11);
+		--zmo-border-input: rgba(255,255,255,0.18);
+		--zmo-text: #ffffff;
+		--zmo-text-body: #e6e6e6;
+		--zmo-text-sec: #a6a6a6;
+		--zmo-text-muted: #8a8a8a;
+		--zmo-accent: #ff9e64;
+		--zmo-accent-hover: #ffb482;
+		--zmo-accent-fg: #000000;
+		--zmo-accent-soft: rgba(255,158,100,0.16);
+		--zmo-accent-text: #ff9e64;
+		--zmo-blue: #79a8ff;
+		--zmo-blue-hover: #9bc0ff;
+		--zmo-blue-fg: #000000;
+		--zmo-shadow: 0 18px 48px rgba(0,0,0,0.85), 0 0 0 1px rgba(255,255,255,0.14);
+		--zmo-toast-bg: #171717;
+		--zmo-toast-fg: #ffffff;
+		--zmo-toast-ok-bg: #0d3b26;
+		--zmo-toast-err-bg: #451216;
+	}
+}
 .zmo-backdrop {
 	position: fixed; inset: 0; z-index: 200000;
 	background: transparent;
@@ -5924,68 +5978,75 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 	position: fixed; z-index: 200005;
 	width: 380px; max-width: calc(100vw - 24px); max-height: calc(100vh - 36px);
 	overflow-y: auto;
-	background: #FAF9F5; color: #141413;
-	border: 1px solid #DEDCD1; border-radius: 12px;
-	box-shadow: 0 12px 34px rgba(20,20,19,0.16), 0 2px 6px rgba(20,20,19,0.06);
+	background: var(--zmo-bg); color: var(--zmo-text);
+	border: 1px solid var(--zmo-border); border-radius: 12px;
+	box-shadow: var(--zmo-shadow);
 	font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
 	font-size: 12.5px; line-height: 1.45;
 	padding: 12px 14px;
 }
 .zmo-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
-.zmo-title { font-weight: 700; font-size: 13.5px; color: #141413; display: flex; align-items: center; gap: 6px; }
-.zmo-tier { font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 99px; background: #F0EEE6; color: #5E5D59; }
-.zmo-close { border: none; background: transparent; color: #73726C; cursor: pointer; font-size: 16px; padding: 0 4px; border-radius: 5px; }
-.zmo-close:hover { background: #F0EEE6; color: #141413; }
+.zmo-title { font-weight: 700; font-size: 13.5px; color: var(--zmo-text); display: flex; align-items: center; gap: 6px; }
+.zmo-tier { font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 99px; background: var(--zmo-surface-hover); color: var(--zmo-text-sec); }
+.zmo-close { border: none; background: transparent; color: var(--zmo-text-muted); cursor: pointer; font-size: 16px; padding: 0 4px; border-radius: 5px; }
+.zmo-close:hover { background: var(--zmo-surface-hover); color: var(--zmo-text); }
 .zmo-tabs { display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 10px; }
 .zmo-tab {
-	border: 1px solid #DEDCD1; background: #F5F4ED; color: #3A3935;
+	border: 1px solid var(--zmo-border); background: var(--zmo-surface-subtle); color: var(--zmo-text-body);
 	border-radius: 7px; padding: 4px 8px; font-size: 11.5px; cursor: pointer; font-weight: 500;
 }
-.zmo-tab.is-active { background: #F7EDE8; border-color: #D97757; color: #B85233; font-weight: 700; }
+.zmo-tab.is-active { background: var(--zmo-accent-soft); border-color: var(--zmo-accent); color: var(--zmo-accent-text); font-weight: 700; }
 .zmo-row { margin-bottom: 9px; }
-.zmo-label { display: block; font-size: 11px; color: #73726C; font-weight: 600; margin-bottom: 3px; }
+.zmo-label { display: block; font-size: 11px; color: var(--zmo-text-muted); font-weight: 600; margin-bottom: 3px; }
 .zmo-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
 .zmo-grid-3 { display: grid; grid-template-columns: 1fr 1.2fr 0.85fr; gap: 6px; }
 .zmo-input, .zmo-select, .zmo-textarea {
 	width: 100%; box-sizing: border-box;
-	background: #FFFFFF; color: #141413;
-	border: 1px solid #D8D5CB; border-radius: 7px;
+	background: var(--zmo-surface); color: var(--zmo-text);
+	border: 1px solid var(--zmo-border-input); border-radius: 7px;
 	padding: 5px 8px; font-size: 12px; font-family: inherit;
+	color-scheme: light dark;
 }
-.zmo-input:focus, .zmo-select:focus, .zmo-textarea:focus { outline: none; border-color: #D97757; }
+.zmo-input:focus, .zmo-select:focus, .zmo-textarea:focus { outline: none; border-color: var(--zmo-accent); }
 .zmo-textarea { min-height: 54px; resize: vertical; }
 .zmo-ann-box {
 	max-height: 120px; overflow-y: auto;
-	background: #F5F4ED; border: 1px solid #E5E2D9; border-radius: 8px;
+	background: var(--zmo-surface-subtle); border: 1px solid var(--zmo-border-soft); border-radius: 8px;
 	padding: 6px 8px;
 }
-.zmo-ann-item { display: flex; align-items: flex-start; gap: 6px; margin-bottom: 5px; font-size: 11.5px; color: #3A3935; }
+.zmo-ann-item { display: flex; align-items: flex-start; gap: 6px; margin-bottom: 5px; font-size: 11.5px; color: var(--zmo-text-body); }
 .zmo-ann-item:last-child { margin-bottom: 0; }
-.zmo-ann-pg { font-family: ui-monospace, Menlo, monospace; font-size: 10.5px; color: #73726C; flex-shrink: 0; }
-.zmo-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px solid #E5E2D9; }
+.zmo-ann-pg { font-family: ui-monospace, Menlo, monospace; font-size: 10.5px; color: var(--zmo-text-muted); flex-shrink: 0; }
+.zmo-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--zmo-border-soft); }
 .zmo-btn {
-	border: 1px solid #D8D5CB; background: #FFFFFF; color: #141413;
+	border: 1px solid var(--zmo-border-input); background: var(--zmo-surface); color: var(--zmo-text);
 	border-radius: 7px; padding: 5px 11px; font-size: 12px; font-weight: 600; cursor: pointer;
 }
-.zmo-btn:hover { background: #F0EEE6; }
-.zmo-btn-primary { background: #D97757; border-color: #D97757; color: #FAF9F5; }
-.zmo-btn-primary:hover { background: #C6613F; }
-.zmo-btn-blue { background: #3987E5; border-color: #3987E5; color: #FAF9F5; }
-.zmo-btn-blue:hover { background: #2463AE; }
+.zmo-btn:hover { background: var(--zmo-surface-hover); }
+.zmo-btn-primary { background: var(--zmo-accent); border-color: var(--zmo-accent); color: var(--zmo-accent-fg); }
+.zmo-btn-primary:hover { background: var(--zmo-accent-hover); }
+.zmo-btn-blue { background: var(--zmo-blue); border-color: var(--zmo-blue); color: var(--zmo-blue-fg); }
+.zmo-btn-blue:hover { background: var(--zmo-blue-hover); }
 .zmo-msg-preview {
-	background: #F5F4ED; border: 1px solid #E5E2D9; border-radius: 8px;
-	padding: 8px 10px; font-size: 11.8px; color: #3A3935;
+	background: var(--zmo-surface-subtle); border: 1px solid var(--zmo-border-soft); border-radius: 8px;
+	padding: 8px 10px; font-size: 11.8px; color: var(--zmo-text-body);
 	max-height: 160px; overflow-y: auto; white-space: pre-wrap; word-break: break-word;
 }
-.zmo-check-row { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: #5E5D59; cursor: pointer; }
+.zmo-msg-preview.is-warn {
+	background: var(--zmo-accent-soft); border-color: var(--zmo-accent); color: var(--zmo-accent-text);
+}
+.zmo-check-row { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--zmo-text-sec); cursor: pointer; }
+.zmo-subtext { font-size: 11.5px; color: var(--zmo-text-sec); }
+.zmo-muted { font-size: 11px; color: var(--zmo-text-muted); }
+.zmo-item-title { font-weight: 600; color: var(--zmo-text); }
 .zmo-toast {
 	position: fixed; right: 20px; bottom: 20px; z-index: 200010;
-	background: #141413; color: #FAF9F5; padding: 9px 14px; border-radius: 9px;
-	font-size: 12.5px; box-shadow: 0 8px 24px rgba(0,0,0,0.22);
+	background: var(--zmo-toast-bg); color: var(--zmo-toast-fg); padding: 9px 14px; border-radius: 9px;
+	font-size: 12.5px; border: 1px solid var(--zmo-border-soft); box-shadow: 0 8px 24px rgba(0,0,0,0.4);
 	display: flex; align-items: center; gap: 10px;
 }
-.zmo-toast.is-ok { background: #3B6147; }
-.zmo-toast.is-err { background: #9F3F5E; }
+.zmo-toast.is-ok { background: var(--zmo-toast-ok-bg); }
+.zmo-toast.is-err { background: var(--zmo-toast-err-bg); }
 /* GPU-only Orca state animations */
 @keyframes zmo-breathe {
 	0%, 100% { transform: scale(1); opacity: 0.92; }
@@ -6257,8 +6318,7 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 		if (activeExisting) {
 			activeBanner = el('div', { className: 'zmo-row' },
 				el('div', {
-					className: 'zmo-msg-preview',
-					style: 'background:#F7EDE8; border-color:#D97757; color:#B85233;',
+					className: 'zmo-msg-preview is-warn',
 				},
 				`当前已有运行中的会话「${activeExisting.title}」（${activeExisting.env} · ${activeExisting.state}）。`,
 				el('div', { style: 'margin-top:6px; display:flex; gap:6px;' },
@@ -6467,7 +6527,7 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 				),
 				el('button', { type: 'button', className: 'zmo-close', onClick: closeOverlay }, '×')
 			),
-			el('div', { className: 'zmo-row', style: 'font-size:11.5px; color:#5E5D59;' },
+			el('div', { className: 'zmo-row zmo-subtext' },
 				`${run.repoName || run.worktreePath} · ${run.agent}${run.model ? ` / ${run.model}` : ''}${run.effort ? ` (${run.effort})` : ''} · 已耗时 ${elapsed} 分钟`
 			),
 			el('div', { className: 'zmo-row' },
@@ -6592,8 +6652,8 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 				el('label', { className: 'zmo-ann-item' },
 					cb,
 					el('div', {},
-						el('div', { style: 'font-weight:600; color:#141413;' }, n.title),
-						el('div', { style: 'font-size:10.8px; color:#73726C;' },
+						el('div', { className: 'zmo-item-title' }, n.title),
+						el('div', { className: 'zmo-muted' },
 							`${n.worktree ? `worktree: ${n.worktree} · ` : ''}${n.parallelGroup ? `并行组: ${n.parallelGroup}` : '独立 Tab'}`
 						)
 					)
@@ -6606,12 +6666,12 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 				el('div', { className: 'zmo-title' }, `⚡ 一键拉起当前 Wave（${waveBatch.length} 张卡）`),
 				el('button', { type: 'button', className: 'zmo-close', onClick: closeOverlay }, '×')
 			),
-			el('div', { className: 'zmo-row', style: 'font-size:11.5px; color:#5E5D59;' },
+			el('div', { className: 'zmo-row zmo-subtext' },
 				`前置依赖均已满足、已自动跳过人工门禁${skippedConflict.length ? `及 ${skippedConflict.length} 项同 worktree 冲突` : ''}，每张卡将按继承的项目与模型配置各开一个独立 Orca Tab。`
 			),
 			el('div', { className: 'zmo-row' }, listBox),
 			el('div', { className: 'zmo-foot' },
-				el('span', { style: 'font-size:11px; color:#73726C;' }, `人工门禁中：${exec?.waitingHuman?.length || 0} 项`),
+				el('span', { className: 'zmo-muted' }, `人工门禁中：${exec?.waitingHuman?.length || 0} 项`),
 				el('div', { style: 'display:flex; gap:6px;' },
 					el('button', { type: 'button', className: 'zmo-btn', onClick: closeOverlay }, '取消'),
 					el('button', {

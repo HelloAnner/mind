@@ -645,11 +645,13 @@ class PDFView {
 			}
 			:root[data-color-scheme="dark"] body,
 			:root[data-color-scheme="dark"] body #viewerContainer {
-				background-color: #16171a !important;
+				background-color: #000000 !important;
 			}
 			:root[data-color-scheme="dark"][data-theme-color-scheme="dark"] .pdfViewer .page {
-				border-radius: 4px;
-				box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.075) !important;
+				border-radius: 3px;
+				border-color: transparent !important;
+				border-image: none !important;
+				box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08) !important;
 			}
 		`;
 		doc.head.appendChild(style);

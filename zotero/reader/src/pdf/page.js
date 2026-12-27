@@ -184,8 +184,9 @@ export default class Page {
 		let dark = this._layer._themeColorScheme === 'dark';
 		this._pushPositionRects(items, annotation.position, {
 			color: annotation.color,
-			opacity: dark ? 0.3 : 0.4,
-			// Canvas used 'lighter' (additive) in dark mode and 'multiply' in light
+			opacity: dark ? 0.32 : 0.4,
+			// On pure #000000 Modus Vivendi dark pages, plus-lighter at 0.32 creates
+			// jewel-toned highlight bands while keeping foreground text razor-sharp.
 			blend: dark ? 'plus-lighter' : 'multiply'
 		});
 	}
@@ -198,7 +199,7 @@ export default class Page {
 		let dark = this._layer._themeColorScheme === 'dark';
 		let style = {
 			color: annotation.color,
-			opacity: dark ? 0.9 : 1,
+			opacity: dark ? 0.95 : 1,
 			blend: dark ? undefined : 'multiply'
 		};
 		let { chars } = pageData;
@@ -399,8 +400,8 @@ export default class Page {
 		}
 		let chars = this._layer._pdfPages[this._pageIndex]?.chars;
 		let dark = this._layer._themeColorScheme === 'dark';
-		let stroke = dark ? '#60a5fa' : '#2563eb';
-		let opacity = dark ? 0.72 : 0.58;
+		let stroke = dark ? '#79a8ff' : '#2563eb';
+		let opacity = dark ? 0.78 : 0.58;
 		let strokeWidth = Math.max(1, round(1.15 * this._scale));
 		let dash = `${round(2.6 * this._scale)} ${round(1.8 * this._scale)}`;
 		let offset = 0.6 * this._scale;

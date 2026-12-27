@@ -3320,10 +3320,10 @@ class ReaderPreview extends ReaderInstance {
 		}
 		@media (prefers-color-scheme: dark) {
 			body #viewerContainer {
-				background-color: #303030 !important;
+				background-color: #000000 !important;
 			}
 			.pdfViewer .page::before {
-				box-shadow: inset 0 0 0px 1px #ffffff1f;
+				box-shadow: inset 0 0 0px 1px rgba(255, 255, 255, 0.1);
 			}
 		}`,
 		epub: `

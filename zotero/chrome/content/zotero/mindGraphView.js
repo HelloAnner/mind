@@ -22,27 +22,27 @@ var ZoteroMindGraphView = window.ZoteroMindGraphView = (function () {
 	const HTML_NS = 'http://www.w3.org/1999/xhtml';
 	const SVG_NS = 'http://www.w3.org/2000/svg';
 
-	// Curated, collision-free organic editorial & dark-nebula domain palette
+	// Curated, collision-free organic editorial (light) & Modus Vivendi luminous (dark) domain palette
 	const DOMAIN_PALETTE = [
-		{ editorial: '#D97757', nebula: '#f59e6c', tint: 'rgba(217,119,87,0.085)', tintDark: 'rgba(245,158,108,0.07)', stroke: 'rgba(217,119,87,0.23)', strokeDark: 'rgba(245,158,108,0.20)' },
-		{ editorial: '#3987E5', nebula: '#60a5fa', tint: 'rgba(57,135,229,0.08)',  tintDark: 'rgba(96,165,250,0.065)', stroke: 'rgba(57,135,229,0.22)', strokeDark: 'rgba(96,165,250,0.20)' },
-		{ editorial: '#5E8A6A', nebula: '#4ade80', tint: 'rgba(94,138,106,0.085)', tintDark: 'rgba(74,222,128,0.06)', stroke: 'rgba(94,138,106,0.23)', strokeDark: 'rgba(74,222,128,0.18)' },
-		{ editorial: '#B85D7F', nebula: '#e879a9', tint: 'rgba(184,93,127,0.085)', tintDark: 'rgba(232,121,169,0.065)', stroke: 'rgba(184,93,127,0.23)', strokeDark: 'rgba(232,121,169,0.20)' },
-		{ editorial: '#C88A2E', nebula: '#fbbf24', tint: 'rgba(200,138,46,0.08)',  tintDark: 'rgba(251,191,36,0.06)', stroke: 'rgba(200,138,46,0.22)', strokeDark: 'rgba(251,191,36,0.18)' },
-		{ editorial: '#2E8B8B', nebula: '#2dd4bf', tint: 'rgba(46,139,139,0.08)',  tintDark: 'rgba(45,212,191,0.06)', stroke: 'rgba(46,139,139,0.22)', strokeDark: 'rgba(45,212,191,0.18)' },
-		{ editorial: '#6366B8', nebula: '#818cf8', tint: 'rgba(99,102,184,0.08)',  tintDark: 'rgba(129,140,248,0.065)', stroke: 'rgba(99,102,184,0.22)', strokeDark: 'rgba(129,140,248,0.20)' },
-		{ editorial: '#8A7E72', nebula: '#a8a29e', tint: 'rgba(138,126,114,0.075)', tintDark: 'rgba(168,162,158,0.06)', stroke: 'rgba(138,126,114,0.20)', strokeDark: 'rgba(168,162,158,0.18)' },
-		{ editorial: '#C96852', nebula: '#fb7185', tint: 'rgba(201,104,82,0.08)',  tintDark: 'rgba(251,113,133,0.06)', stroke: 'rgba(201,104,82,0.22)', strokeDark: 'rgba(251,113,133,0.18)' },
-		{ editorial: '#4A7C59', nebula: '#34d399', tint: 'rgba(74,124,89,0.08)',   tintDark: 'rgba(52,211,153,0.06)', stroke: 'rgba(74,124,89,0.22)', strokeDark: 'rgba(52,211,153,0.18)' },
+		{ editorial: '#D97757', nebula: '#ff9e64', tint: 'rgba(217,119,87,0.085)', tintDark: 'rgba(255,158,100,0.08)', stroke: 'rgba(217,119,87,0.23)', strokeDark: 'rgba(255,158,100,0.24)' },
+		{ editorial: '#3987E5', nebula: '#79a8ff', tint: 'rgba(57,135,229,0.08)',  tintDark: 'rgba(121,168,255,0.075)', stroke: 'rgba(57,135,229,0.22)', strokeDark: 'rgba(121,168,255,0.24)' },
+		{ editorial: '#5E8A6A', nebula: '#00c06f', tint: 'rgba(94,138,106,0.085)', tintDark: 'rgba(0,192,111,0.07)', stroke: 'rgba(94,138,106,0.23)', strokeDark: 'rgba(0,192,111,0.22)' },
+		{ editorial: '#B85D7F', nebula: '#feacd0', tint: 'rgba(184,93,127,0.085)', tintDark: 'rgba(254,172,208,0.07)', stroke: 'rgba(184,93,127,0.23)', strokeDark: 'rgba(254,172,208,0.22)' },
+		{ editorial: '#C88A2E', nebula: '#fec43f', tint: 'rgba(200,138,46,0.08)',  tintDark: 'rgba(254,196,63,0.07)', stroke: 'rgba(200,138,46,0.22)', strokeDark: 'rgba(254,196,63,0.22)' },
+		{ editorial: '#2E8B8B', nebula: '#00d3d0', tint: 'rgba(46,139,139,0.08)',  tintDark: 'rgba(0,211,208,0.07)', stroke: 'rgba(46,139,139,0.22)', strokeDark: 'rgba(0,211,208,0.22)' },
+		{ editorial: '#6366B8', nebula: '#b6a0ff', tint: 'rgba(99,102,184,0.08)',  tintDark: 'rgba(182,160,255,0.075)', stroke: 'rgba(99,102,184,0.22)', strokeDark: 'rgba(182,160,255,0.24)' },
+		{ editorial: '#8A7E72', nebula: '#a6a6a6', tint: 'rgba(138,126,114,0.075)', tintDark: 'rgba(166,166,166,0.07)', stroke: 'rgba(138,126,114,0.20)', strokeDark: 'rgba(166,166,166,0.22)' },
+		{ editorial: '#C96852', nebula: '#ff5f59', tint: 'rgba(201,104,82,0.08)',  tintDark: 'rgba(255,95,89,0.07)', stroke: 'rgba(201,104,82,0.22)', strokeDark: 'rgba(255,95,89,0.22)' },
+		{ editorial: '#4A7C59', nebula: '#6ae4b9', tint: 'rgba(74,124,89,0.08)',   tintDark: 'rgba(106,228,185,0.07)', stroke: 'rgba(74,124,89,0.22)', strokeDark: 'rgba(106,228,185,0.22)' },
 	];
 
 	const NOTE_STYLE = {
 		editorial: '#C88A2E',
-		nebula: '#fbbf24',
+		nebula: '#fec43f',
 		tint: 'rgba(200,138,46,0.08)',
-		tintDark: 'rgba(251,191,36,0.06)',
+		tintDark: 'rgba(254,196,63,0.07)',
 		stroke: 'rgba(200,138,46,0.22)',
-		strokeDark: 'rgba(251,191,36,0.18)',
+		strokeDark: 'rgba(254,196,63,0.22)',
 	};
 
 	const OTHER_DOMAIN = '其他';
@@ -1219,11 +1219,11 @@ var ZoteroMindGraphView = window.ZoteroMindGraphView = (function () {
 		_ctx.save();
 		_ctx.clearRect(0, 0, _width, _height);
 
-		// 1) Canvas background: Warm Ivory Editorial (light) / Deep Space Nebula (dark)
+		// 1) Canvas background: Warm Ivory Editorial (light) / Modus Vivendi Obsidian (dark)
 		if (dark) {
 			let bg = _ctx.createRadialGradient(_width * 0.5, _height * 0.48, 40, _width * 0.5, _height * 0.5, Math.max(_width, _height) * 0.72);
-			bg.addColorStop(0, '#171a24');
-			bg.addColorStop(1, '#0d0f15');
+			bg.addColorStop(0, '#0a0a0a');
+			bg.addColorStop(1, '#000000');
 			_ctx.fillStyle = bg;
 		}
 		else {
@@ -1339,18 +1339,18 @@ var ZoteroMindGraphView = window.ZoteroMindGraphView = (function () {
 				_ctx.lineWidth = 2.0;
 			}
 			else if (isDim) {
-				_ctx.globalAlpha = dark ? 0.04 : 0.055;
-				_ctx.strokeStyle = dark ? '#64748b' : '#9c988e';
+				_ctx.globalAlpha = dark ? 0.05 : 0.055;
+				_ctx.strokeStyle = dark ? '#767676' : '#9c988e';
 				_ctx.lineWidth = 0.8;
 			}
 			else if (catFiltered) {
-				_ctx.globalAlpha = dark ? 0.42 : 0.38;
+				_ctx.globalAlpha = dark ? 0.48 : 0.38;
 				_ctx.strokeStyle = e.color;
 				_ctx.lineWidth = 1.25;
 			}
 			else {
-				_ctx.globalAlpha = dark ? (crossDom ? 0.14 : 0.24) : (crossDom ? 0.13 : 0.23);
-				_ctx.strokeStyle = dark ? '#94a3b8' : '#8c877c';
+				_ctx.globalAlpha = dark ? (crossDom ? 0.16 : 0.28) : (crossDom ? 0.13 : 0.23);
+				_ctx.strokeStyle = dark ? '#a6a6a6' : '#8c877c';
 				_ctx.lineWidth = crossDom ? 0.85 : 1.05;
 			}
 
@@ -1391,7 +1391,7 @@ var ZoteroMindGraphView = window.ZoteroMindGraphView = (function () {
 					let ph = 17;
 					let rx = mx - pw / 2;
 					let ry = my - ph / 2;
-					_ctx.fillStyle = dark ? 'rgba(18,21,29,0.92)' : 'rgba(255,253,249,0.95)';
+					_ctx.fillStyle = dark ? 'rgba(10,10,10,0.94)' : 'rgba(255,253,249,0.95)';
 					_ctx.strokeStyle = e.color + '55';
 					_ctx.lineWidth = 1;
 					_ctx.beginPath();
@@ -1443,7 +1443,7 @@ var ZoteroMindGraphView = window.ZoteroMindGraphView = (function () {
 			_ctx.fillStyle = col;
 			_ctx.fill();
 			_ctx.lineWidth = isFocused ? 2.2 : (node.degree >= 6 ? 1.8 : 1.25);
-			_ctx.strokeStyle = dark ? '#0f1118' : '#FAF9F5';
+			_ctx.strokeStyle = dark ? '#000000' : '#FAF9F5';
 			_ctx.stroke();
 
 			// Subtle selected ring
@@ -1523,11 +1523,11 @@ var ZoteroMindGraphView = window.ZoteroMindGraphView = (function () {
 			_ctx.textBaseline = 'top';
 			_ctx.lineJoin = 'round';
 			_ctx.lineWidth = dark ? 3.6 : 4.2;
-			_ctx.strokeStyle = dark ? 'rgba(13,15,21,0.92)' : 'rgba(250,249,245,0.95)';
+			_ctx.strokeStyle = dark ? 'rgba(0,0,0,0.94)' : 'rgba(250,249,245,0.95)';
 			_ctx.strokeText(label, p.x, by1 + 1);
 			_ctx.fillStyle = isFocused
 				? (dark ? '#ffffff' : '#141413')
-				: (dark ? '#e2e8f0' : (node.degree >= 7 ? '#1f1e1b' : '#4a4842'));
+				: (dark ? '#f0f0f0' : (node.degree >= 7 ? '#1f1e1b' : '#4a4842'));
 			_ctx.fillText(label, p.x, by1 + 1);
 			_ctx.restore();
 		}

@@ -487,7 +487,7 @@ body, #viewerContainer {
 :root[data-color-scheme=dark] body,
 :root[data-color-scheme=dark] body #viewerContainer {
 	color-scheme: dark;
-	background-color: #272727; /* --color-toolbar */
+	background-color: #000000; /* --color-toolbar */
 }
 
 :root[data-color-scheme=dark] .pdfViewer .page {

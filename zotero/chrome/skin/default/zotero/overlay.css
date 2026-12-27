@@ -155,8 +155,8 @@ library-view toolbarseparator {
 
 @media (prefers-color-scheme: dark) {
 	#zotero-tab-cover {
-		background-color: #16171a;
-		color: #94a3b8;
+		background-color: #000000;
+		color: #a6a6a6;
 	}
 }
 

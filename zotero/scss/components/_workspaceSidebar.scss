@@ -70,14 +70,14 @@
 	}
 
 	@media (prefers-color-scheme: dark) {
-		background: rgba(30, 32, 38, 0.85);
-		border-color: rgba(255, 255, 255, 0.12);
-		color: #94a3b8;
+		background: rgba(14, 14, 14, 0.92);
+		border-color: rgba(255, 255, 255, 0.14);
+		color: #a6a6a6;
 
 		&:hover {
-			background: #272a32;
-			border-color: rgba(255, 255, 255, 0.22);
-			color: #f8fafc;
+			background: #1a1a1a;
+			border-color: rgba(255, 255, 255, 0.28);
+			color: #ffffff;
 		}
 	}
 }
@@ -201,16 +201,16 @@
 	}
 
 	@media (prefers-color-scheme: dark) {
-		--zws-bg: #16171a;
-		--zws-border: rgba(255, 255, 255, 0.08);
-		--zws-card-bg: #1e2026;
-		--zws-card-hover: rgba(255, 255, 255, 0.055);
-		--zws-card-active: #23262e;
-		--zws-text: #f1f5f9;
-		--zws-text-secondary: #94a3b8;
-		--zws-text-muted: #64748b;
-		--zws-accent: #60a5fa;
-		--zws-accent-soft: rgba(96, 165, 250, 0.16);
+		--zws-bg: #000000;
+		--zws-border: rgba(255, 255, 255, 0.11);
+		--zws-card-bg: #0e0e0e;
+		--zws-card-hover: rgba(255, 255, 255, 0.065);
+		--zws-card-active: #161616;
+		--zws-text: #ffffff;
+		--zws-text-secondary: #a6a6a6;
+		--zws-text-muted: #767676;
+		--zws-accent: #79a8ff;
+		--zws-accent-soft: rgba(121, 168, 255, 0.16);
 	}
 }
 
@@ -339,7 +339,18 @@
 	color: var(--zws-text-muted);
 
 	@media (prefers-color-scheme: dark) {
-		background: rgba(255, 255, 255, 0.08);
+		background: rgba(255, 255, 255, 0.1);
+	}
+
+	&.is-waiting {
+		background: #F7EDE8;
+		color: #B85233;
+		font-weight: 700;
+
+		@media (prefers-color-scheme: dark) {
+			background: rgba(255, 158, 100, 0.18);
+			color: #ff9e64;
+		}
 	}
 }
 
@@ -409,8 +420,8 @@
 	flex-shrink: 0;
 
 	@media (prefers-color-scheme: dark) {
-		background: rgba(244, 143, 177, 0.18);
-		color: #f48fb1;
+		background: rgba(254, 172, 208, 0.16);
+		color: #feacd0;
 	}
 }
 
@@ -501,8 +512,8 @@
 		box-shadow: 0 2px 8px -2px rgba(15, 23, 42, 0.08);
 
 		@media (prefers-color-scheme: dark) {
-			border-color: rgba(96, 165, 250, 0.3);
-			box-shadow: 0 2px 10px -2px rgba(0, 0, 0, 0.35);
+			border-color: rgba(121, 168, 255, 0.42);
+			box-shadow: none;
 		}
 
 		&::before {
@@ -612,8 +623,90 @@
 	color: #059669;
 
 	@media (prefers-color-scheme: dark) {
-		background: rgba(52, 211, 153, 0.16);
-		color: #34d399;
+		background: rgba(0, 192, 111, 0.16);
+		color: #6ae4b9;
+	}
+}
+
+// Waiting Queue Filter Strip & Status Pills (light & Modus Vivendi dark)
+.zws-waiting-filters {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	padding: 6px 10px 8px;
+	border-bottom: 1px solid var(--zws-border);
+}
+
+.zws-waiting-pill {
+	border: 1px solid var(--zws-border);
+	background: transparent;
+	color: var(--zws-text-secondary);
+	border-radius: 99px;
+	padding: 2px 7px;
+	font-size: 11px;
+	font-weight: 500;
+	cursor: pointer;
+	transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+
+	&:hover {
+		background: var(--zws-card-hover);
+		color: var(--zws-text);
+	}
+
+	&.is-active {
+		border-color: #D97757;
+		background: #F7EDE8;
+		color: #B85233;
+		font-weight: 700;
+
+		@media (prefers-color-scheme: dark) {
+			border-color: rgba(255, 158, 100, 0.55);
+			background: rgba(255, 158, 100, 0.16);
+			color: #ff9e64;
+		}
+	}
+}
+
+.zws-pill-revised,
+.zws-pill-srs {
+	display: inline-flex;
+	align-items: center;
+	white-space: nowrap;
+	flex-shrink: 0;
+	padding: 0 5px;
+	border-radius: 4px;
+	background: #EDF3EE;
+	color: #2F6846;
+	font-weight: 700;
+	font-size: 10.5px;
+
+	@media (prefers-color-scheme: dark) {
+		background: rgba(0, 192, 111, 0.16);
+		color: #6ae4b9;
+	}
+}
+
+.zws-pill-orca {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	color: #B85233;
+	font-weight: 700;
+
+	@media (prefers-color-scheme: dark) {
+		color: #ff9e64;
+	}
+
+	.zws-pill-orca-dot {
+		width: 5.5px;
+		height: 5.5px;
+		border-radius: 99px;
+		background: #D97757;
+		display: inline-block;
+
+		@media (prefers-color-scheme: dark) {
+			background: #ff9e64;
+		}
 	}
 }
 
@@ -809,7 +902,18 @@
 	flex-shrink: 0;
 
 	@media (prefers-color-scheme: dark) {
-		background: rgba(255, 255, 255, 0.08);
+		background: rgba(255, 255, 255, 0.1);
+	}
+
+	&.is-waiting {
+		background: #F7EDE8;
+		color: #B85233;
+		font-weight: 700;
+
+		@media (prefers-color-scheme: dark) {
+			background: rgba(255, 158, 100, 0.18);
+			color: #ff9e64;
+		}
 	}
 }
 

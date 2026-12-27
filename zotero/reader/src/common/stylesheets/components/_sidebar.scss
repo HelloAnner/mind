@@ -60,8 +60,8 @@ body.annotations-sidebar-open {
 	font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
 
 	@media (prefers-color-scheme: dark) {
-		border-inline-start-color: rgba(255, 255, 255, 0.08);
-		background-color: #16171a;
+		border-inline-start-color: rgba(255, 255, 255, 0.11);
+		background-color: #000000;
 	}
 
 	.sidebar-toolbar {
@@ -75,7 +75,7 @@ body.annotations-sidebar-open {
 		flex-shrink: 0;
 
 		@media (prefers-color-scheme: dark) {
-			border-bottom-color: rgba(255, 255, 255, 0.06);
+			border-bottom-color: rgba(255, 255, 255, 0.09);
 		}
 
 		.start {
@@ -117,7 +117,7 @@ body.annotations-sidebar-open {
 			background: rgba(20, 20, 19, 0.045);
 
 			@media (prefers-color-scheme: dark) {
-				background: rgba(255, 255, 255, 0.07);
+				background: rgba(255, 255, 255, 0.09);
 			}
 		}
 	}
@@ -150,7 +150,7 @@ body.annotations-sidebar-open {
 					background-color: rgba(20, 20, 19, 0.05);
 
 					@media (prefers-color-scheme: dark) {
-						background-color: rgba(255, 255, 255, 0.065);
+						background-color: rgba(255, 255, 255, 0.08);
 					}
 				}
 
@@ -161,8 +161,8 @@ body.annotations-sidebar-open {
 					outline: none;
 
 					@media (prefers-color-scheme: dark) {
-						background-color: rgba(96, 165, 250, 0.16);
-						color: #60a5fa;
+						background-color: rgba(121, 168, 255, 0.16);
+						color: #79a8ff;
 					}
 				}
 			}
@@ -207,8 +207,8 @@ body.annotations-sidebar-open {
 	background-color: #faf9f5;
 
 	@media (prefers-color-scheme: dark) {
-		border-inline-start-color: rgba(255, 255, 255, 0.08);
-		background-color: #16171a;
+		border-inline-start-color: rgba(255, 255, 255, 0.11);
+		background-color: #000000;
 	}
 
 	.sidebar-toolbar {
@@ -222,7 +222,7 @@ body.annotations-sidebar-open {
 		flex-shrink: 0;
 
 		@media (prefers-color-scheme: dark) {
-			border-bottom-color: rgba(255, 255, 255, 0.06);
+			border-bottom-color: rgba(255, 255, 255, 0.09);
 		}
 
 		.start {
@@ -288,11 +288,11 @@ body.annotations-sidebar-open {
 			}
 
 			@media (prefers-color-scheme: dark) {
-				background: rgba(96, 165, 250, 0.16);
-				color: #60a5fa;
+				background: rgba(121, 168, 255, 0.16);
+				color: #79a8ff;
 
 				&:hover {
-					background: rgba(96, 165, 250, 0.24);
+					background: rgba(121, 168, 255, 0.25);
 				}
 			}
 		}

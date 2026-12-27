@@ -82,20 +82,20 @@ notes-context search-textbox {
 
 @media (prefers-color-scheme: dark) {
 	#zotero-tb-global-search-trigger {
-		border-color: rgba(255, 255, 255, 0.12);
-		background: rgba(255, 255, 255, 0.06);
-		color: rgba(255, 255, 255, 0.56);
+		border-color: rgba(255, 255, 255, 0.14);
+		background: #0e0e0e;
+		color: #a6a6a6;
 
 		&:hover {
-			background: rgba(255, 255, 255, 0.1);
-			border-color: rgba(255, 255, 255, 0.22);
-			color: rgba(255, 255, 255, 0.9);
+			background: #171717;
+			border-color: rgba(255, 255, 255, 0.28);
+			color: #ffffff;
 		}
 
 		.zgs-trigger-kbd {
-			background: rgba(255, 255, 255, 0.09);
-			border-color: rgba(255, 255, 255, 0.14);
-			color: rgba(255, 255, 255, 0.72);
+			background: #1c1c1c;
+			border-color: rgba(255, 255, 255, 0.16);
+			color: #d4d4d4;
 			box-shadow: none;
 		}
 	}
@@ -144,27 +144,27 @@ notes-context search-textbox {
 	}
 
 	@media (prefers-color-scheme: dark) {
-		--zgs-surface: rgba(24, 25, 29, 0.96);
-		--zgs-surface-subtle: #1e2025;
-		--zgs-surface-hover: rgba(255, 255, 255, 0.055);
-		--zgs-surface-selected: rgba(96, 165, 250, 0.15);
-		--zgs-border: rgba(255, 255, 255, 0.09);
-		--zgs-border-strong: rgba(255, 255, 255, 0.16);
-		--zgs-text: #f1f5f9;
-		--zgs-text-secondary: #94a3b8;
-		--zgs-text-muted: #64748b;
-		--zgs-accent: #3b82f6;
-		--zgs-accent-hover: #60a5fa;
-		--zgs-accent-soft: rgba(59, 130, 246, 0.2);
-		--zgs-mark-bg: rgba(250, 204, 21, 0.26);
-		--zgs-mark-text: #fef08a;
-		--zgs-kbd-bg: rgba(255, 255, 255, 0.08);
-		--zgs-kbd-border: rgba(255, 255, 255, 0.15);
+		--zgs-surface: rgba(12, 12, 12, 0.98);
+		--zgs-surface-subtle: #161616;
+		--zgs-surface-hover: rgba(255, 255, 255, 0.065);
+		--zgs-surface-selected: rgba(121, 168, 255, 0.16);
+		--zgs-border: rgba(255, 255, 255, 0.12);
+		--zgs-border-strong: rgba(255, 255, 255, 0.22);
+		--zgs-text: #ffffff;
+		--zgs-text-secondary: #a6a6a6;
+		--zgs-text-muted: #767676;
+		--zgs-accent: #79a8ff;
+		--zgs-accent-hover: #2fafff;
+		--zgs-accent-soft: rgba(121, 168, 255, 0.18);
+		--zgs-mark-bg: rgba(254, 196, 63, 0.28);
+		--zgs-mark-text: #fec43f;
+		--zgs-kbd-bg: #1c1c1c;
+		--zgs-kbd-border: rgba(255, 255, 255, 0.18);
 		--zgs-shadow:
-			0 28px 72px -10px rgba(0, 0, 0, 0.65),
-			0 10px 28px -6px rgba(0, 0, 0, 0.45),
-			0 0 0 1px rgba(255, 255, 255, 0.1);
-		--zgs-backdrop: rgba(0, 0, 0, 0.52);
+			0 28px 72px -10px rgba(0, 0, 0, 0.88),
+			0 10px 28px -6px rgba(0, 0, 0, 0.65),
+			0 0 0 1px rgba(255, 255, 255, 0.14);
+		--zgs-backdrop: rgba(0, 0, 0, 0.68);
 	}
 }
 

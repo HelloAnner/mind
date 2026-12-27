@@ -165,13 +165,23 @@ class Blender {
   calcStyle(color) {
     if (color.chroma > 10) {
       if (this.dark) {
-        const [, a, b] = color.lab;
-        const scale = Math.max(1.2, 20 / color.chroma);
-        // Keep the established brightness, but respect dim foregrounds.
-        return new Color(
-          [Math.min(80, this.foreground.lightness), a * scale, b * scale],
-          "lab"
-        );
+        const [L, a, b] = color.lab;
+        // High-lightness pastel fills (callout boxes, table stripes, diagram tint bands)
+        // are background surfaces, not foreground ink: invert into refined dark-tinted surfaces.
+        if (L > 78) {
+          const bgL = this.background.lightness;
+          const targetL = Math.min(26, bgL + 4 + (100 - L) * 0.68);
+          const chromaScale = color.chroma > 28 ? 0.48 : 0.62;
+          return new Color([targetL, a * chromaScale, b * chromaScale], "lab");
+        }
+        // Colored ink, headings, links, and chart series: preserve hue and lift into
+        // crisp Modus Vivendi luminous range on dark surfaces.
+        const maxL = Math.min(82, this.foreground.lightness - 6);
+        const minL = Math.min(66, maxL);
+        const t = Math.max(0, Math.min(1, (78 - L) / 78));
+        const targetL = minL + t * (maxL - minL);
+        const scale = color.chroma < 24 ? Math.min(1.25, 22 / color.chroma) : 1.05;
+        return new Color([targetL, a * scale, b * scale], "lab");
       }
       return color;
     }
@@ -179,7 +189,7 @@ class Blender {
     return this.gradient(1 - color.lightness / whiteL);
   }
 
-  getTextStyle(color, textBg, minContrast = 30) {
+  getTextStyle(color, textBg, minContrast = this.dark ? 42 : 30) {
     const diffL = clr => Math.abs(clr.lightness - textBg.lightness);
 
     if (this.background.deltaE(textBg) > 2.3 && diffL(color) < minContrast) {
@@ -253,6 +263,67 @@ class Blender {
     return Math.round(avg / 10_000); // scale back to 0 … 255
   }
 
+  analyzeImageForDark(imageData) {
+    const { data, width, height } = imageData;
+    const isLightBgPixel = (r, g, b) =>
+      r >= 216 && g >= 216 && b >= 216 && this.isColorNeutral(r, g, b, 24);
+
+    // 1. Sample perimeter pixels to detect white/ivory-canvas diagrams & charts
+    let borderOpaque = 0;
+    let borderLight = 0;
+    const xStep = Math.max(1, Math.floor(width / 64));
+    const yStep = Math.max(1, Math.floor(height / 64));
+    const samplePixel = (x, y) => {
+      const idx = (y * width + x) * 4;
+      if (data[idx + 3] < 64) {
+        return;
+      }
+      borderOpaque++;
+      if (isLightBgPixel(data[idx], data[idx + 1], data[idx + 2])) {
+        borderLight++;
+      }
+    };
+    const insetX = Math.min(2, Math.max(0, width - 1));
+    const insetY = Math.min(2, Math.max(0, height - 1));
+    for (let x = 0; x < width; x += xStep) {
+      samplePixel(x, insetY);
+      samplePixel(x, Math.max(0, height - 1 - insetY));
+    }
+    for (let y = 0; y < height; y += yStep) {
+      samplePixel(insetX, y);
+      samplePixel(Math.max(0, width - 1 - insetX), y);
+    }
+    const borderLightRatio = borderOpaque ? borderLight / borderOpaque : 0;
+
+    // 2. Subsample interior for overall luminance and light-neutral canvas ratio
+    const totalPixels = width * height;
+    const stride = Math.max(1, Math.floor(totalPixels / 2000));
+    let opaqueCount = 0;
+    let lightNeutralCount = 0;
+    let lumSum = 0;
+    for (let p = 0; p < totalPixels; p += stride) {
+      const i = p * 4;
+      const a = data[i + 3];
+      if (a < 64) {
+        continue;
+      }
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      opaqueCount++;
+      lumSum += 0.299 * r + 0.587 * g + 0.114 * b;
+      if (r >= 210 && g >= 210 && b >= 210 && this.isColorNeutral(r, g, b, 24)) {
+        lightNeutralCount++;
+      }
+    }
+
+    return {
+      borderLightRatio,
+      interiorLightRatio: opaqueCount ? lightNeutralCount / opaqueCount : 0,
+      avgLightness: opaqueCount ? lumSum / opaqueCount : 255,
+    };
+  }
+
   customDrawImage(args) {
     this.hasBackgrounds = true;
     delete this.cachedImage;
@@ -300,6 +371,7 @@ class Blender {
     const imageData = offCtx.getImageData(0, 0, sWidth, sHeight);
 
     let type = "overlay";
+    let photoAvgLightness = 128;
 
     if (this.forceInversion) {
       type = "invert";
@@ -323,6 +395,16 @@ class Blender {
         const distinctColors = this.distinctColors(imageData, 3);
         if (distinctColors <= 2) {
           type = "replace";
+        } else if (this.dark && sWidth >= 24 && sHeight >= 24) {
+          const stats = this.analyzeImageForDark(imageData);
+          photoAvgLightness = stats.avgLightness;
+          // White/warm-ivory canvas diagrams, plots, tables, and formulas -> hue-preserving dark invert.
+          // Natural photographs and dark screenshots -> preserve authentic colors with gentle night dimming.
+          if (stats.borderLightRatio >= 0.65 && stats.interiorLightRatio >= 0.42) {
+            type = "invert";
+          } else {
+            type = "photo";
+          }
         }
       }
     }
@@ -392,45 +474,63 @@ class Blender {
         this.origDrawImage(offCanvas, 0, 0, sWidth, sHeight, dx, dy, dWidth, dHeight);
       }
     } else if (type === "invert") {
-      // perceptual weights for relative luminance
+      // Hue-preserving luminance inversion mapped smoothly onto [bg, fg]:
+      // white/ivory canvas -> seamless theme bg, black lines/text -> crisp theme fg,
+      // colored curves/bars keep their authentic hue instead of inverting red<->cyan.
       const LUMA_R = 0.299;
       const LUMA_G = 0.587;
       const LUMA_B = 0.114;
 
       for (let i = 0; i < data.length; i += 4) {
-        // 1. invert the source pixel
-        const invR = 255 - data[i];
-        const invG = 255 - data[i + 1];
-        const invB = 255 - data[i + 2];
+        if (data[i + 3] === 0) {
+          continue;
+        }
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        const y = r * LUMA_R + g * LUMA_G + b * LUMA_B;
+        const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
+        const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+        const spread = maxC - minC;
 
-        // 2. calculate brightness in [0 … 1]
-        const brightness =
-          (invR * LUMA_R + invG * LUMA_G + invB * LUMA_B) / 255;
-
-        // 3. shift towards theme fg / bg depending on brightness:
-        // brightness = 0   → use background color
-        // brightness = 0.5 → keep pure inverted color
-        // brightness = 1   → use foreground color
-        const factor = (brightness - 0.5) * 2; // range [-1 … 1]
-
-        let outR = invR;
-        let outG = invG;
-        let outB = invB;
-
-        if (factor > 0) {
-          // pull towards foreground
-          outR = invR + factor * (fgR - invR);
-          outG = invG + factor * (fgG - invG);
-          outB = invB + factor * (fgB - invB);
-        } else if (factor < 0) {
-          // pull towards background
-          const t = -factor; // positive weight
-          outR = invR + t * (bgR - invR);
-          outG = invG + t * (bgG - invG);
-          outB = invB + t * (bgB - invB);
+        let outR, outG, outB;
+        if (spread <= 24) {
+          // Neutral & warm-ivory tones: snap near-white canvas cleanly to theme bg
+          // and map ink smoothly along the [bg, fg] ramp.
+          let t = (255 - y) / 255;
+          if (t < 0.045) {
+            t = 0;
+          } else {
+            t = (t - 0.045) / 0.955;
+          }
+          outR = bgR + t * (fgR - bgR);
+          outG = bgG + t * (fgG - bgG);
+          outB = bgB + t * (fgB - bgB);
+        } else {
+          // Chromatic pixels: preserve exact hue while adapting luminance for dark bg.
+          // Pale tinted fills invert to dark tints; saturated strokes stay luminous.
+          const yInv = y > 210
+            ? (255 - y) * 0.9
+            : Math.max(136, 255 - y * 0.68);
+          const dr = r - y;
+          const dg = g - y;
+          const db = b - y;
+          let s = 1;
+          if (yInv + dr > 255) s = Math.min(s, (255 - yInv) / dr);
+          else if (yInv + dr < 0) s = Math.min(s, -yInv / dr);
+          if (yInv + dg > 255) s = Math.min(s, (255 - yInv) / dg);
+          else if (yInv + dg < 0) s = Math.min(s, -yInv / dg);
+          if (yInv + db > 255) s = Math.min(s, (255 - yInv) / db);
+          else if (yInv + db < 0) s = Math.min(s, -yInv / db);
+          const hr = yInv + dr * s;
+          const hg = yInv + dg * s;
+          const hb = yInv + db * s;
+          // Blend gently into theme dynamic range
+          outR = bgR + (hr / 255) * (fgR - bgR);
+          outG = bgG + (hg / 255) * (fgG - bgG);
+          outB = bgB + (hb / 255) * (fgB - bgB);
         }
 
-        // 4. write back (rounded & clamped just in case)
         data[i] = Math.min(255, Math.max(0, Math.round(outR)));
         data[i + 1] = Math.min(255, Math.max(0, Math.round(outG)));
         data[i + 2] = Math.min(255, Math.max(0, Math.round(outB)));
@@ -447,6 +547,17 @@ class Blender {
       } else {
         this.origDrawImage(offCanvas, 0, 0, sWidth, sHeight, dx, dy, dWidth, dHeight);
       }
+    } else if (type === "photo") {
+      // Preserve authentic colors for natural photos & dark screenshots;
+      // apply subtle night-time glare attenuation only to bright daylight photos.
+      this.ctx.save();
+      this.ctx.globalCompositeOperation = "source-over";
+      this.ctx.globalAlpha = 1;
+      if (photoAvgLightness > 105) {
+        this.ctx.filter = "brightness(0.90) contrast(1.02)";
+      }
+      this.origDrawImage(...args);
+      this.ctx.restore();
     } else if (type === "overlay") {
       // Full-page scans must remain opaque, otherwise OCR/underlying content
       // can bleed through in themed modes. Keep partial opacity only for

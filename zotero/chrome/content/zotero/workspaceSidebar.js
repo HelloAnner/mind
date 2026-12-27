@@ -181,6 +181,30 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				['path', { d: 'M7.2 7.6h5.6' }],
 			],
 		},
+		themeAuto: {
+			viewBox: '0 0 16 16',
+			strokeWidth: '1.5',
+			shapes: [
+				['circle', { cx: '8', cy: '8', r: '5.5' }],
+				['path', { d: 'M8 2.5v11' }],
+				['path', { d: 'M8 4.6l2.4 2.4M8 7.8l3.2 3.2M8 11l1.8 1.8' }],
+			],
+		},
+		themeDark: {
+			viewBox: '0 0 16 16',
+			strokeWidth: '1.5',
+			shapes: [
+				['path', { d: 'M12.8 9.9A5.4 5.4 0 0 1 6.1 3.2a5.5 5.5 0 1 0 6.7 6.7z' }],
+			],
+		},
+		themeLight: {
+			viewBox: '0 0 16 16',
+			strokeWidth: '1.5',
+			shapes: [
+				['circle', { cx: '8', cy: '8', r: '3' }],
+				['path', { d: 'M8 2v1.4M8 12.6V14M2 8h1.4M12.6 8H14M3.8 3.8l1 1M11.2 11.2l1 1M12.2 3.8l-1 1M4.8 11.2l-1 1' }],
+			],
+		},
 	};
 
 	let _initialized = false;
@@ -1428,8 +1452,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 					).length;
 					return docCount > 0
 						? h('span', {
-							className: 'zws-nav-badge',
-							style: { background: '#F7EDE8', color: '#B85233', fontWeight: '700' },
+							className: 'zws-nav-badge is-waiting',
 						}, docCount)
 						: null;
 				})()
@@ -1884,27 +1907,12 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		});
 
 		let filterBar = h('div', {
-			style: {
-				display: 'flex',
-				flexWrap: 'wrap',
-				gap: '4px',
-				padding: '6px 10px 8px',
-				borderBottom: '1px solid var(--material-border-quinary, rgba(0,0,0,0.06))',
-			},
+			className: 'zws-waiting-filters',
 		}, filters.map(f => {
 			let active = _waitingFilter === f.id;
 			let btn = h('button', {
 				type: 'button',
-				style: {
-					border: active ? '1px solid #D97757' : '1px solid rgba(0,0,0,0.08)',
-					background: active ? '#F7EDE8' : 'transparent',
-					color: active ? '#B85233' : 'inherit',
-					borderRadius: '99px',
-					padding: '2px 7px',
-					fontSize: '11px',
-					fontWeight: active ? '700' : '500',
-					cursor: 'pointer',
-				},
+				className: `zws-waiting-pill${active ? ' is-active' : ''}`,
 			}, f.label);
 			btn.addEventListener('click', () => {
 				_waitingFilter = f.id;
@@ -1954,36 +1962,14 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			}
 			if (item.justRevised) {
 				metaNodes.push(
-					h('span', {
-						style: {
-							display: 'inline-flex',
-							alignItems: 'center',
-							whiteSpace: 'nowrap',
-							flexShrink: '0',
-							padding: '0 5px',
-							borderRadius: '4px',
-							background: '#EDF3EE',
-							color: '#2F6846',
-							fontWeight: '700',
-							fontSize: '10.5px',
-						},
-					}, '✨ 已修订')
+					h('span', { className: 'zws-pill-revised' }, '✨ 已修订')
 				);
 			}
 			if (item.orcaRun && ['dispatching', 'working', 'waiting_input'].includes(item.orcaRun.state)) {
 				metaNodes.push(
-					h('span', {
-						style: {
-							display: 'inline-flex',
-							alignItems: 'center',
-							gap: '3px',
-							color: '#B85233',
-							fontWeight: '700',
-						},
-					},
+					h('span', { className: 'zws-pill-orca' },
 						h('span', {
-							className: item.orcaRun.state === 'working' ? 'zmo-dot-working' : 'zmo-dot-waiting',
-							style: { width: '5.5px', height: '5.5px', borderRadius: '99px', background: '#D97757', display: 'inline-block' },
+							className: `zws-pill-orca-dot ${item.orcaRun.state === 'working' ? 'zmo-dot-working' : 'zmo-dot-waiting'}`,
 						}),
 						item.orcaRun.state === 'working' ? `${item.orcaRun.env} 运行中` : '待回复'
 					)
@@ -1994,20 +1980,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 					? `🔁 R${item.srsMeta.round} 巩固`
 					: `🔁 R${item.srsMeta.round}/${item.srsMeta.totalRounds || 5}`;
 				metaNodes.push(
-					h('span', {
-						style: {
-							display: 'inline-flex',
-							alignItems: 'center',
-							whiteSpace: 'nowrap',
-							flexShrink: '0',
-							padding: '0 5px',
-							borderRadius: '4px',
-							background: '#EDF3EE',
-							color: '#3B6147',
-							fontWeight: '700',
-							fontSize: '10.5px',
-						},
-					}, rLabel)
+					h('span', { className: 'zws-pill-srs' }, rLabel)
 				);
 			}
 			let infoParts = [item.bucketLabel];
@@ -2819,8 +2792,50 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		if (!_sidebarEl || !_resizerEl || !_expandBtnEl) return false;
 		if (_sidebarEl.dataset.mounted === 'true') return true;
 
+		function getThemePref() {
+			try {
+				return Services.prefs.getIntPref('browser.theme.toolbar-theme', 2);
+			}
+			catch (_) {
+				return 2;
+			}
+		}
+
+		let themeBtn = h('button', {
+			type: 'button',
+			className: 'zws-top-btn',
+			dataset: { action: 'toggle-theme' },
+		});
+
+		function syncThemeBtn() {
+			let mode = getThemePref();
+			if (mode === 0) {
+				themeBtn.title = '外观：深色模式（点击切为浅色）';
+				themeBtn.replaceChildren(createSvgIcon('themeDark'));
+			}
+			else if (mode === 1) {
+				themeBtn.title = '外观：浅色模式（点击切为跟随系统）';
+				themeBtn.replaceChildren(createSvgIcon('themeLight'));
+			}
+			else {
+				themeBtn.title = '外观：跟随系统（点击切为深色）';
+				themeBtn.replaceChildren(createSvgIcon('themeAuto'));
+			}
+		}
+		syncThemeBtn();
+
+		try {
+			Services.prefs.addObserver('browser.theme.toolbar-theme', {
+				observe() {
+					syncThemeBtn();
+				},
+			});
+		}
+		catch (_) {}
+
 		let topbar = h('div', { className: 'zws-topbar' },
 			h('div', { className: 'zws-topbar-spacer' }),
+			themeBtn,
 			h('button', {
 				type: 'button',
 				className: 'zws-top-btn',
@@ -2852,6 +2867,17 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			if (!actionEl) return;
 			let action = actionEl.dataset.action;
 
+			if (action === 'toggle-theme') {
+				let cur = getThemePref();
+				// Cycle: Auto (2) -> Dark (0) -> Light (1) -> Auto (2)
+				let next = cur === 2 ? 0 : (cur === 0 ? 1 : 2);
+				try {
+					Services.prefs.setIntPref('browser.theme.toolbar-theme', next);
+				}
+				catch (_) {}
+				syncThemeBtn();
+				return;
+			}
 			if (action === 'collapse') {
 				toggleSidebar();
 				return;

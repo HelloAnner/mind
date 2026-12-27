@@ -149,13 +149,13 @@ Zotero_Preferences.Shortcuts = (function () {
 
 		_container.textContent = '';
 
-		let borderCol = dark ? 'rgba(255,255,255,0.1)' : 'rgba(20,20,19,0.09)';
-		let rowHover = dark ? 'rgba(255,255,255,0.03)' : 'rgba(20,20,19,0.025)';
-		let cardBg = dark ? '#1e2026' : '#fffdf9';
-		let pillBg = dark ? 'rgba(255,255,255,0.07)' : 'rgba(20,20,19,0.045)';
-		let pillActiveBg = dark ? 'rgba(96,165,250,0.2)' : 'rgba(37,99,235,0.1)';
-		let accent = dark ? '#60a5fa' : '#2563eb';
-		let muted = dark ? '#94a3b8' : '#736f67';
+		let borderCol = dark ? 'rgba(255,255,255,0.12)' : 'rgba(20,20,19,0.09)';
+		let rowHover = dark ? 'rgba(255,255,255,0.045)' : 'rgba(20,20,19,0.025)';
+		let cardBg = dark ? '#0e0e0e' : '#fffdf9';
+		let pillBg = dark ? 'rgba(255,255,255,0.08)' : 'rgba(20,20,19,0.045)';
+		let pillActiveBg = dark ? 'rgba(121,168,255,0.2)' : 'rgba(37,99,235,0.1)';
+		let accent = dark ? '#79a8ff' : '#2563eb';
+		let muted = dark ? '#a6a6a6' : '#736f67';
 
 		for (let g of groups) {
 			let header = h('div', {

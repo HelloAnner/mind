@@ -65,26 +65,26 @@ library-view[modern-library="true"] {
 	}
 
 	@media (prefers-color-scheme: dark) {
-		--zml-bg: #16171a;
-		--zml-surface: #1d1f25;
-		--zml-surface-subtle: rgba(255, 255, 255, 0.055);
-		--zml-surface-hover: rgba(255, 255, 255, 0.085);
-		--zml-border: rgba(255, 255, 255, 0.08);
-		--zml-border-strong: rgba(255, 255, 255, 0.16);
-		--zml-text: #f1f5f9;
-		--zml-text-secondary: #94a3b8;
-		--zml-text-muted: #64748b;
-		--zml-accent: #60a5fa;
-		--zml-accent-hover: #3b82f6;
-		--zml-accent-soft: rgba(96, 165, 250, 0.16);
-		--zml-accent-ring: rgba(96, 165, 250, 0.45);
-		--zml-folder: #60a5fa;
-		--zml-folder-bg: rgba(96, 165, 250, 0.15);
-		--zml-danger: #f87171;
-		--zml-danger-soft: rgba(248, 113, 113, 0.14);
-		--zml-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.25);
-		--zml-shadow-card-hover: 0 8px 22px rgba(0, 0, 0, 0.36);
-		--zml-shadow-pop: 0 16px 40px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(255, 255, 255, 0.08);
+		--zml-bg: #000000;
+		--zml-surface: #0e0e0e;
+		--zml-surface-subtle: rgba(255, 255, 255, 0.06);
+		--zml-surface-hover: rgba(255, 255, 255, 0.095);
+		--zml-border: rgba(255, 255, 255, 0.11);
+		--zml-border-strong: rgba(255, 255, 255, 0.2);
+		--zml-text: #ffffff;
+		--zml-text-secondary: #a6a6a6;
+		--zml-text-muted: #767676;
+		--zml-accent: #79a8ff;
+		--zml-accent-hover: #2fafff;
+		--zml-accent-soft: rgba(121, 168, 255, 0.16);
+		--zml-accent-ring: rgba(121, 168, 255, 0.48);
+		--zml-folder: #79a8ff;
+		--zml-folder-bg: rgba(121, 168, 255, 0.14);
+		--zml-danger: #ff5f59;
+		--zml-danger-soft: rgba(255, 95, 89, 0.16);
+		--zml-shadow-card: none;
+		--zml-shadow-card-hover: 0 0 0 1px rgba(255, 255, 255, 0.16);
+		--zml-shadow-pop: 0 20px 48px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.14);
 	}
 }
 
@@ -825,12 +825,12 @@ library-view[modern-library="true"] {
 	}
 
 	@media (prefers-color-scheme: dark) {
-		&.is-pdf { background: rgba(248, 113, 113, 0.16); color: #fca5a5; }
-		&.is-epub { background: rgba(52, 211, 153, 0.16); color: #6ee7b7; }
-		&.is-note { background: rgba(251, 191, 36, 0.16); color: #fcd34d; }
-		&.is-web { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; }
-		&.is-book { background: rgba(167, 139, 250, 0.16); color: #c4b5fd; }
-		&.is-paper { background: rgba(129, 140, 248, 0.16); color: #a5b4fc; }
+		&.is-pdf { background: rgba(255, 95, 89, 0.15); color: #ff7f7a; }
+		&.is-epub { background: rgba(0, 192, 111, 0.15); color: #6ae4b9; }
+		&.is-note { background: rgba(254, 196, 63, 0.15); color: #fec43f; }
+		&.is-web { background: rgba(47, 175, 255, 0.15); color: #2fafff; }
+		&.is-book { background: rgba(182, 160, 255, 0.15); color: #b6a0ff; }
+		&.is-paper { background: rgba(121, 168, 255, 0.15); color: #79a8ff; }
 	}
 }
 
@@ -852,8 +852,8 @@ library-view[modern-library="true"] {
 	}
 
 	@media (prefers-color-scheme: dark) {
-		background: rgba(251, 191, 36, 0.15);
-		color: #fcd34d;
+		background: rgba(254, 196, 63, 0.15);
+		color: #fec43f;
 	}
 }
 
@@ -1447,9 +1447,9 @@ library-view[modern-library="true"] {
 	font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
 
 	@media (prefers-color-scheme: dark) {
-		background: #23262e;
-		border-color: rgba(255, 255, 255, 0.12);
-		box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55);
+		background: #121212;
+		border-color: rgba(255, 255, 255, 0.16);
+		box-shadow: 0 20px 48px rgba(0, 0, 0, 0.82);
 	}
 
 	button {
@@ -1495,7 +1495,7 @@ library-view[modern-library="true"] {
 	cursor: pointer;
 
 	@media (prefers-color-scheme: dark) {
-		color: #e2e8f0;
+		color: #f0f0f0;
 	}
 
 	&:hover {
@@ -1503,8 +1503,8 @@ library-view[modern-library="true"] {
 		color: #2563eb;
 
 		@media (prefers-color-scheme: dark) {
-			background: rgba(96, 165, 250, 0.16);
-			color: #93c5fd;
+			background: rgba(121, 168, 255, 0.16);
+			color: #79a8ff;
 		}
 	}
 
@@ -1513,7 +1513,7 @@ library-view[modern-library="true"] {
 		font-weight: 600;
 
 		@media (prefers-color-scheme: dark) {
-			color: #60a5fa;
+			color: #79a8ff;
 		}
 	}
 
@@ -1526,10 +1526,10 @@ library-view[modern-library="true"] {
 		}
 
 		@media (prefers-color-scheme: dark) {
-			color: #f87171;
+			color: #ff5f59;
 			&:hover {
-				background: rgba(248, 113, 113, 0.16);
-				color: #fca5a5;
+				background: rgba(255, 95, 89, 0.16);
+				color: #ff7f7a;
 			}
 		}
 	}
@@ -1573,7 +1573,7 @@ library-view[modern-library="true"] {
 	font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
 
 	@media (prefers-color-scheme: dark) {
-		background: rgba(0, 0, 0, 0.56);
+		background: rgba(0, 0, 0, 0.72);
 	}
 }
 
@@ -1591,10 +1591,10 @@ library-view[modern-library="true"] {
 	color: #0f172a;
 
 	@media (prefers-color-scheme: dark) {
-		background: #1e2026;
-		border-color: rgba(255, 255, 255, 0.12);
-		color: #f1f5f9;
-		box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+		background: #101010;
+		border-color: rgba(255, 255, 255, 0.16);
+		color: #ffffff;
+		box-shadow: 0 24px 64px rgba(0, 0, 0, 0.86);
 	}
 
 	button {
@@ -1636,14 +1636,14 @@ library-view[modern-library="true"] {
 	}
 
 	@media (prefers-color-scheme: dark) {
-		border-color: rgba(255, 255, 255, 0.14);
-		background: #16171a;
-		color: #f1f5f9;
+		border-color: rgba(255, 255, 255, 0.16);
+		background: #000000;
+		color: #ffffff;
 
 		&:focus {
-			border-color: #60a5fa;
-			background: #16171a;
-			box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.18);
+			border-color: #79a8ff;
+			background: #000000;
+			box-shadow: 0 0 0 3px rgba(121, 168, 255, 0.2);
 		}
 	}
 }
@@ -1693,8 +1693,8 @@ library-view[modern-library="true"] {
 		color: #2563eb;
 
 		@media (prefers-color-scheme: dark) {
-			background: rgba(96, 165, 250, 0.16);
-			color: #93c5fd;
+			background: rgba(121, 168, 255, 0.16);
+			color: #79a8ff;
 		}
 	}
 }

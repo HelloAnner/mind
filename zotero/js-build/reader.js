@@ -36,6 +36,8 @@ async function computeReaderSourceHash(modulePath) {
 		'src',
 		'res',
 		'structured-document-text/src',
+		'pdfjs/pdf.js/src/display/blender',
+		'pdfjs/viewer.css',
 		'webpack.config.js',
 		'package.json',
 		'index.reader.html',
@@ -66,8 +68,13 @@ async function hasCompleteReaderOutput(dir) {
 
 async function syncReaderBuildToTarget(localBuildDir, targetDir) {
 	await fs.ensureDir(targetDir);
+	const localPdfMjs = path.join(localBuildDir, 'pdf', 'build', 'pdf.mjs');
 	const targetPdfMjs = path.join(targetDir, 'pdf', 'build', 'pdf.mjs');
-	const hasTargetPdf = await fs.pathExists(targetPdfMjs);
+	let skipPdfCopy = false;
+	if ((await fs.pathExists(localPdfMjs)) && (await fs.pathExists(targetPdfMjs))) {
+		const [srcStat, dstStat] = await Promise.all([fs.stat(localPdfMjs), fs.stat(targetPdfMjs)]);
+		skipPdfCopy = srcStat.size === dstStat.size && Math.trunc(srcStat.mtimeMs) === Math.trunc(dstStat.mtimeMs);
+	}
 
 	const entries = await fs.readdir(localBuildDir);
 	const expectedNames = new Set(entries);
@@ -80,12 +87,12 @@ async function syncReaderBuildToTarget(localBuildDir, targetDir) {
 	}
 
 	for (const entry of entries) {
-		if (entry === 'pdf' && hasTargetPdf) {
+		if (entry === 'pdf' && skipPdfCopy) {
 			continue;
 		}
 		const src = path.join(localBuildDir, entry);
 		const dest = path.join(targetDir, entry);
-		await fs.copy(src, dest, { overwrite: true });
+		await fs.copy(src, dest, { overwrite: true, preserveTimestamps: true });
 	}
 }
 

@@ -136,14 +136,14 @@
 	}
 
 	@media (prefers-color-scheme: dark) {
-		color: #c7d2fe;
-		background: rgba(129, 140, 248, 0.18);
-		border-color: rgba(129, 140, 248, 0.34);
+		color: #b6a0ff;
+		background: rgba(182, 160, 255, 0.14);
+		border-color: rgba(182, 160, 255, 0.34);
 
 		&:hover {
-			background: rgba(129, 140, 248, 0.28);
-			border-color: rgba(165, 180, 252, 0.55);
-			color: #eef2ff;
+			background: rgba(182, 160, 255, 0.24);
+			border-color: rgba(182, 160, 255, 0.55);
+			color: #ffffff;
 		}
 	}
 }
@@ -164,9 +164,9 @@
 	overflow: hidden;
 
 	@media (prefers-color-scheme: dark) {
-		background: #1c1e24;
-		border-color: rgba(255, 255, 255, 0.12);
-		box-shadow: 0 16px 38px -8px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
+		background: #0f0f0f;
+		border-color: rgba(255, 255, 255, 0.16);
+		box-shadow: 0 16px 38px -8px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.06);
 	}
 
 	.zmg-mention-cats {
@@ -225,13 +225,13 @@
 		}
 
 		@media (prefers-color-scheme: dark) {
-			background: #252830;
-			border-color: rgba(255, 255, 255, 0.1);
-			color: #cbd5e1;
+			background: #181818;
+			border-color: rgba(255, 255, 255, 0.12);
+			color: #cccccc;
 
 			&:hover {
-				border-color: rgba(255, 255, 255, 0.24);
-				color: #f8fafc;
+				border-color: rgba(255, 255, 255, 0.28);
+				color: #ffffff;
 			}
 		}
 	}
@@ -249,7 +249,7 @@
 		color: #6b7280;
 
 		@media (prefers-color-scheme: dark) {
-			color: #94a3b8;
+			color: #a6a6a6;
 		}
 	}
 
@@ -272,7 +272,7 @@
 			background: rgba(79, 70, 229, 0.09);
 
 			@media (prefers-color-scheme: dark) {
-				background: rgba(129, 140, 248, 0.16);
+				background: rgba(121, 168, 255, 0.16);
 			}
 		}
 
@@ -286,7 +286,7 @@
 			text-overflow: ellipsis;
 
 			@media (prefers-color-scheme: dark) {
-				color: #f1f5f9;
+				color: #ffffff;
 			}
 		}
 

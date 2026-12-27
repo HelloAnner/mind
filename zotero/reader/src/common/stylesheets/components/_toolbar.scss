@@ -338,6 +338,121 @@
 		font-weight: 700;
 		cursor: pointer;
 	}
+
+	@media (prefers-color-scheme: dark) {
+		background: rgba(255, 255, 255, 0.06);
+
+		.orca-srs-stage {
+			background: rgba(0, 192, 111, 0.14);
+			color: #6ae4b9;
+		}
+
+		.orca-btn {
+			color: #e6e6e6;
+
+			&:hover {
+				background: rgba(255, 255, 255, 0.1);
+			}
+
+			&.is-working {
+				color: #ff9e64;
+				border-color: rgba(255, 158, 100, 0.45);
+				background: rgba(255, 158, 100, 0.14);
+			}
+
+			&.is-done {
+				color: #00c06f;
+				border-color: rgba(0, 192, 111, 0.42);
+				background: rgba(0, 192, 111, 0.13);
+			}
+
+			&.is-error {
+				color: #ff5f59;
+				border-color: rgba(255, 95, 89, 0.5);
+				background: rgba(255, 95, 89, 0.12);
+			}
+
+			&.is-code {
+				color: #79a8ff;
+			}
+
+			&.is-complete {
+				color: #6ae4b9;
+				background: rgba(0, 192, 111, 0.15);
+				border-color: rgba(0, 192, 111, 0.4);
+
+				&:hover {
+					background: rgba(0, 192, 111, 0.24);
+				}
+			}
+
+			&.is-read-focus {
+				color: #79a8ff;
+				background: rgba(121, 168, 255, 0.15);
+				border-color: rgba(121, 168, 255, 0.4);
+			}
+
+			&.is-annotate-focus {
+				color: #ff9e64;
+				background: rgba(255, 158, 100, 0.15);
+				border-color: rgba(255, 158, 100, 0.42);
+			}
+
+			&.is-srs-remember {
+				color: #6ae4b9;
+				background: rgba(0, 192, 111, 0.16);
+				border-color: rgba(0, 192, 111, 0.42);
+
+				&:hover {
+					background: rgba(0, 192, 111, 0.25);
+				}
+			}
+
+			&.is-srs-fuzzy {
+				color: #fec43f;
+				background: rgba(254, 196, 63, 0.14);
+				border-color: rgba(254, 196, 63, 0.38);
+
+				&:hover {
+					background: rgba(254, 196, 63, 0.22);
+				}
+			}
+
+			&.is-srs-end {
+				color: #a6a6a6;
+			}
+
+			&.is-srs-enrolled {
+				color: #6ae4b9;
+				background: rgba(0, 192, 111, 0.13);
+				border-color: rgba(0, 192, 111, 0.34);
+			}
+
+			&.is-srs-graduated {
+				color: #a6a6a6;
+				opacity: 0.85;
+			}
+
+			.orca-badge {
+				background: #ff9e64;
+				color: #000000;
+			}
+
+			.orca-dot {
+				background: #ff9e64;
+			}
+		}
+
+		.orca-hotswap-btn {
+			border-color: rgba(0, 192, 111, 0.5);
+			background: rgba(0, 192, 111, 0.16);
+			color: #6ae4b9;
+
+			&:hover {
+				background: rgba(0, 192, 111, 0.25);
+			}
+		}
+	}
 }
 
 @keyframes orca-toolbar-breathe {

@@ -53,8 +53,8 @@ export const SUSPEND_WHEN_HIDDEN_AFTER = 60000; // ms
 
 export const FIND_RESULT_COLOR_ALL_LIGHT = 'rgba(180,0,170,0.3)';
 export const FIND_RESULT_COLOR_CURRENT_LIGHT = 'rgba(0,100,0,0.3)';
-export const FIND_RESULT_COLOR_ALL_DARK = 'rgba(180,0,170,0.6)';
-export const FIND_RESULT_COLOR_CURRENT_DARK = 'rgba(0,100,0,0.6)';
+export const FIND_RESULT_COLOR_ALL_DARK = 'rgba(182, 160, 255, 0.36)';
+export const FIND_RESULT_COLOR_CURRENT_DARK = 'rgba(255, 158, 100, 0.50)';
 
 export const ANNOTATION_POSITION_MAX_SIZE = 65000;
 
@@ -68,8 +68,9 @@ export const INK_ANNOTATION_WIDTH_STEPS = [
 export const TEXT_ANNOTATION_FONT_SIZE_STEPS = [6, 8, 10, 12, 14, 18, 24, 36, 48, 64, 72, 96, 144, 192];
 
 export const DEFAULT_THEMES = [
-	{ id: 'dark', label: 'Dark', background: "#16171a", foreground: "#e4e7ec", invertImages: true },
-	{ id: 'black', label: 'Black', background: "#000000", foreground: "#FFFFFF", invertImages: true },
+	{ id: 'dark', label: 'Modus Dark', background: "#000000", foreground: "#ededed", invertImages: false },
+	{ id: 'graphite', label: 'Graphite', background: "#121212", foreground: "#e8e8e8", invertImages: false },
+	{ id: 'black', label: 'Black (Invert All)', background: "#000000", foreground: "#ffffff", invertImages: true },
 	{ id: 'snow', label: 'Snow', background: "#ECEFF4", foreground: "#3B4252" },
 	{ id: 'sepia', label: 'Sepia', background: "#F4ECD8", foreground: "#5B4636" }
 ];
