@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 const MIND_PLAN_PATH = path.join(REPO_ROOT, 'zotero/chrome/content/zotero/mindPlan.js');
-const MIND_ORCA_PATH = path.join(REPO_ROOT, 'zotero/chrome/content/zotero/mindOrca.js');
+const MIND_HERDR_PATH = path.join(REPO_ROOT, 'zotero/chrome/content/zotero/mindHerdr.js');
 const BRIDGE_PATH = path.join(REPO_ROOT, 'plugins/zotero-mind-bridge/src/bridge.js');
 
 function createHarness({ agentShowDelayMs = 0, agentShowStateResolver = null } = {}) {
@@ -35,6 +35,7 @@ function createHarness({ agentShowDelayMs = 0, agentShowStateResolver = null } =
 
 	const IOUtils = {
 		async exists(p) {
+			if (p === '/usr/local/bin/herdr' || p === '/opt/homebrew/bin/herdr') return true;
 			return fs.existsSync(p);
 		},
 		async makeDirectory(p, opts = {}) {
@@ -132,73 +133,118 @@ function createHarness({ agentShowDelayMs = 0, agentShowStateResolver = null } =
 			let payloadReady = new Promise(r => { resolvePayload = r; });
 
 			const computePayload = async (args, envOverride = null) => {
-				orcaCalls.push({ command, args: [...args], env: envOverride || undefined });
-				const envIdx = args.indexOf('--environment');
-				const env = envOverride || (envIdx >= 0 ? args[envIdx + 1] : 'local');
-				let payload = { ok: true, result: {} };
+				const machineIdx = args.indexOf('--machine');
+				const env = envOverride || (machineIdx >= 0 ? args[machineIdx + 1] : 'local');
+				const cleanArgs = machineIdx >= 0
+					? [...args.slice(0, machineIdx), ...args.slice(machineIdx + 2)]
+					: [...args];
+				orcaCalls.push({ command, args: [...args], env });
 
-				if (args.includes('environment') && args.includes('list')) {
-					payload = { ok: true, result: { environments: [{ name: 'local', kind: 'local' }, { name: '1002', kind: 'remote' }] } };
+				if (cleanArgs[0] === 'status') {
+					return 'server:\n  status: running\n';
 				}
-				else if (args.includes('repo') && args.includes('list')) {
-					payload = {
-						ok: true,
+				if (cleanArgs[0] === 'machine' && cleanArgs[1] === 'list') {
+					return JSON.stringify([{ id: 'm-1002', label: '1002', host: '1002' }]);
+				}
+				if (cleanArgs[0] === 'workspace' && cleanArgs[1] === 'list') {
+					return JSON.stringify({
 						result: {
-							repos: [
-								{ id: 'repo-mind', name: 'mind', kind: 'git', path: '/Users/anner/mind' },
-								{ id: 'repo-cv', name: 'cv', kind: 'git', path: '/Users/anner/notes/cv' },
-								{ id: 'repo-cnpc', name: 'cnpc', kind: 'git', path: '/Users/anner/cnpc' },
-								{ id: 'repo-radar', name: 'opportunity-radar-system', kind: 'git', path: '/Users/anner/opportunity-radar-system' },
+							type: 'workspaces',
+							workspaces: [
+								{ workspace_id: 'w-mind', label: 'mind', cwd: '/Users/anner/mind' },
+								{ workspace_id: 'w-cv', label: 'cv', cwd: '/Users/anner/notes/cv' },
+								{ workspace_id: 'w-cnpc', label: 'cnpc', cwd: '/Users/anner/cnpc' },
+								{ workspace_id: 'w-radar', label: 'opportunity-radar-system', cwd: '/Users/anner/opportunity-radar-system' },
 							],
 						},
-					};
+					});
 				}
-				else if (args.includes('worktree') && args.includes('list')) {
-					payload = { ok: true, result: { worktrees: [] } };
+				if (cleanArgs[0] === 'workspace' && cleanArgs[1] === 'create') {
+					const wid = `w${sessionCounter++}`;
+					return JSON.stringify({
+						result: {
+							type: 'workspace_created',
+							workspace: { workspace_id: wid, label: 'new', cwd: '/Users/anner' },
+							tab: { tab_id: `${wid}:t1` },
+							root_pane: { pane_id: `${wid}:p1` },
+						},
+					});
 				}
-				else if (args.includes('agent') && args.includes('installed')) {
-					payload = { ok: true, result: { agents: [{ id: 'antigravity', name: 'Antigravity' }] } };
+				if (cleanArgs[0] === 'pane' && cleanArgs[1] === 'list') {
+					return JSON.stringify({ result: { type: 'panes', panes: [] } });
 				}
-				else if (args.includes('agent') && args.includes('launch')) {
-					const sid = `sess-${env}-${sessionCounter++}`;
-					payload = { ok: true, result: { outcome: { kind: 'chat', handle: sid, paneKey: `pane-${sid}` }, orcaSessionId: sid, worktreeId: 'wt-1', paneKey: `pane-${sid}` } };
+				if (cleanArgs[0] === 'tab' && cleanArgs[1] === 'create') {
+					const wsIdx = cleanArgs.indexOf('--workspace');
+					const wid = wsIdx >= 0 ? cleanArgs[wsIdx + 1] : 'w-mind';
+					const n = sessionCounter++;
+					return JSON.stringify({
+						result: {
+							type: 'tab_created',
+							tab: { tab_id: `${wid}:t${n}` },
+							root_pane: { pane_id: `${wid}:p${n}` },
+						},
+					});
 				}
-				else if (args.includes('worktree') && args.includes('create')) {
-					const sid = `sess-wt-${env}-${sessionCounter++}`;
-					payload = { ok: true, result: { launch: { outcome: { kind: 'chat', handle: sid, paneKey: `pane-${sid}` } }, orcaSessionId: sid, worktreeId: `wt-${sessionCounter}`, paneKey: `pane-${sid}` } };
+				if (cleanArgs[0] === 'worktree' && cleanArgs[1] === 'create') {
+					const n = sessionCounter++;
+					const wid = `wt${n}`;
+					return JSON.stringify({
+						result: {
+							type: 'worktree_created',
+							workspace: { workspace_id: wid, cwd: `/Users/anner/.worktrees/wt-${n}` },
+							tab: { tab_id: `${wid}:t1` },
+							root_pane: { pane_id: `${wid}:p1` },
+						},
+					});
 				}
-				else if (args.includes('chat') && args.includes('rename')) {
-					payload = { ok: true, result: { renamed: true } };
+				if (cleanArgs[0] === 'pane' && cleanArgs[1] === 'run') {
+					return '';
 				}
-				else if (args.includes('agent') && args.includes('show')) {
-					const target = args.find(a => a.startsWith('orca_session_id:')) || '';
-					const sid = target.replace('orca_session_id:', '');
+				if (cleanArgs[0] === 'agent' && cleanArgs[1] === 'wait') {
+					const paneId = cleanArgs[2] || 'w-mind:p1';
+					return JSON.stringify({ result: { type: 'agent', agent: { pane_id: paneId, agent: 'agy', agent_status: 'idle' } } });
+				}
+				if (cleanArgs[0] === 'agent' && cleanArgs[1] === 'prompt') {
+					return JSON.stringify({ result: { type: 'ok' } });
+				}
+				if (cleanArgs[0] === 'agent' && cleanArgs[1] === 'get') {
+					const paneId = cleanArgs[2] || '';
 					if (agentShowDelayMs > 0) {
 						await new Promise(r => setTimeout(r, agentShowDelayMs));
 					}
 					const resolved = typeof agentShowStateResolver === 'function'
-						? agentShowStateResolver(sid, env)
+						? agentShowStateResolver(paneId, env)
 						: null;
+					if (resolved?.closed) {
+						return JSON.stringify({ error: { code: 'agent_not_found', message: `agent target ${paneId} not found` } });
+					}
 					const placeState = resolved?.state || 'working';
-					const lastMsg = resolved?.lastAssistantMessage || '';
-					payload = {
-						ok: true,
+					return JSON.stringify({
 						result: {
-							kind: 'chat',
-							places: resolved?.closed ? [] : [{ orcaSessionId: sid, state: placeState, lastAssistantMessage: lastMsg, worktreeId: 'wt-1' }],
+							type: 'agent',
+							agent: {
+								pane_id: paneId,
+								agent: 'agy',
+								agent_status: placeState,
+								lastAssistantMessage: resolved?.lastAssistantMessage || '',
+							},
 						},
-					};
+					});
 				}
-				else if (args.includes('agent') && args.includes('send')) {
-					payload = { ok: true, result: { sent: true } };
+				if (cleanArgs[0] === 'agent' && cleanArgs[1] === 'read') {
+					const paneId = cleanArgs[2] || '';
+					const resolved = typeof agentShowStateResolver === 'function'
+						? agentShowStateResolver(paneId, env)
+						: null;
+					return String(resolved?.lastAssistantMessage || 'OK');
 				}
-				else if (args.includes('agent') && args.includes('list')) {
+				if (cleanArgs[0] === 'agent' && cleanArgs[1] === 'list') {
 					const resolvedAgents = typeof agentShowStateResolver === 'function'
 						? (agentShowStateResolver('*', env)?.agents || [])
 						: [];
-					payload = { ok: true, result: { agents: resolvedAgents } };
+					return JSON.stringify({ result: { type: 'agents', agents: resolvedAgents } });
 				}
-				return JSON.stringify(payload);
+				return JSON.stringify({ result: { type: 'ok' } });
 			};
 
 			if (!isSshRemote) {
@@ -395,9 +441,10 @@ function createHarness({ agentShowDelayMs = 0, agentShowStateResolver = null } =
 	// Reset interval counter so we assert mindOrca.js + bridge.js create ZERO setIntervals
 	intervalCalls = 0;
 
-	// 2. Load real mindOrca.js
-	vm.runInContext(fs.readFileSync(MIND_ORCA_PATH, 'utf8'), ctx, { filename: MIND_ORCA_PATH });
-	win.ZoteroMindOrca = ctx.ZoteroMindOrca;
+	// 2. Load real mindHerdr.js (also registers ZoteroMindOrca alias on window)
+	vm.runInContext(fs.readFileSync(MIND_HERDR_PATH, 'utf8'), ctx, { filename: MIND_HERDR_PATH });
+	ctx.ZoteroMindHerdr = win.ZoteroMindHerdr;
+	ctx.ZoteroMindOrca = win.ZoteroMindOrca;
 
 	// 3. Load real bridge.js and start it
 	vm.runInContext(fs.readFileSync(BRIDGE_PATH, 'utf8'), ctx, { filename: BRIDGE_PATH });

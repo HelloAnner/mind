@@ -2,29 +2,55 @@
 'use strict';
 
 /**
- * ZoteroMindOrca — Mind-to-Orca Collaborative Control Plane
+ * ZoteroMindHerdr — Mind-to-Herdr Collaborative Control Plane
  *
- * Stored under ~/Zotero/mind-orca/ (sibling to mind-plan/, mind-sources/, mind-graph/):
+ * Stored under ~/Zotero/mind-herdr/ (auto-migrated seamlessly from legacy ~/Zotero/mind-orca/):
  *   - config.json       : defaults, presets, annotation classification rules, L1/L3/L4 bindings
  *   - runs.json         : rolling history & active run ledger (7-state FSM)
  *   - models-cache.json : per-env model & effort catalog cache (30-min TTL, non-blocking UI)
- *   - prompts/*.md      : 5 editable scenario prompt templates
+ *   - sessions.json     : 7-day sticky Herdr pane/tab conversation map
+ *   - lifecycle.json    : Worktree & Tab lifecycle GC ledger (24h PDF protect, 72h orphan fallback)
+ *   - doc-memory.json   : cross-tab PDF revision context carryover memory
+ *   - prompts/*.md      : 6 editable scenario prompt templates
  *
  * Zero-idle-CPU architecture:
  *   - Zero timers / zero subprocesses when no runs are active.
- *   - Coalesces polling per active environment (1 `orca --environment <env> agent list --json` per tick).
+ *   - Native multi-machine socket forwarding (`herdr --machine <env>`), with automatic SSH fallback.
+ *   - Coalesces polling per active environment (1 `herdr [--machine <env>] agent list` per tick).
  *   - Adaptive cadence: 5s (0-30s) -> 10s (30s-3m) -> 20s (>3m) -> 45s (blurred/hidden).
  *   - Instant wake-up when remote `ssh 1001 zmind` writes back PDFs or Plan updates.
  */
-var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
+var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 	const SCHEMA_VERSION = 1;
 	const MAX_RUNS = 500;
 	const DISCOVERY_TTL_MS = 60 * 1000;
 	const MODELS_TTL_MS = 30 * 60 * 1000;
 	const ACTIVE_STATES = new Set(['dispatching', 'working', 'waiting_input']);
 	const VALID_STATES = new Set(['idle', 'dispatching', 'working', 'waiting_input', 'done', 'error', 'stale']);
-	const DEFAULT_ORCA_BIN = '/Applications/Orca.app/Contents/Resources/bin/orca';
-	const EXTRA_PATH = '/Applications/Orca.app/Contents/Resources/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin';
+	const HOME_DIR = (() => {
+		try {
+			return Services.dirsvc.get('Home', Components.interfaces.nsIFile).path;
+		}
+		catch (_) {
+			return '/Users/anner';
+		}
+	})();
+	const DEFAULT_HERDR_BIN = PathUtils.join(HOME_DIR, '.local', 'bin', 'herdr');
+	const EXTRA_PATH = `${PathUtils.join(HOME_DIR, '.local', 'bin')}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`;
+
+	function normalizeAgentKind(agent) {
+		let a = String(agent || '').trim().toLowerCase();
+		if (!a || a === 'antigravity') return 'agy';
+		return a;
+	}
+
+	function shellQuote(val) {
+		return `'${String(val ?? '').replace(/'/g, "'\\''")}'`;
+	}
+
+	function sleepMs(ms) {
+		return new Promise(resolve => setTimeout(resolve, ms));
+	}
 
 	const PRESET_META = {
 		'pdf-revise': { id: 'pdf-revise', label: '修订 PDF', shortLabel: '修订', desc: '按批注增量修订原生源码并覆盖入库' },
@@ -62,7 +88,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 3. 沿用原首次创建日期前缀与原干净标题/文件名（绝不加 v2/v3），经 \`--based-on {{doc.itemKey}} --source-dir\` 导入 1001。
 4. 保留类标注必须按原 \`type\`（highlight/image/underline/note）、原 \`color\` 与新版精确 PDF 坐标重建，严禁降级为普通便签；重建时必须使用 \`zmind ann batch-add <newKey> --file <migrated.json>\`（严禁手写脚本直调底层 HTTP \`/mind/annotations/add\`）。注意：**带肯定/认可评论的黄色高亮**（如「对，这个思路可以」「赞同」「很好」）属于保留类标注，须连同原评论一并迁入新版，严禁按 \`comment != ""\` 一刀切当成修改意见丢弃。
 5. 用 \`ann list <newKey>\` 核验无误后，迁移 \`mind-plan\` 与 \`mind-graph\` 引用到 \`<newKey>\`，再执行 \`zmind item delete {{doc.itemKey}}\`。
-6. {{#if plan.autoCloseGate}}修订并核验完成后，将关联门禁节点 \`{{plan.id}}\` 标为 \`done\` 并更新产物 Key。{{else}}修订入库后将关联 Plan 节点 \`{{plan.id}}\` 挂上新文档 Key、追加修订备注，并确保其 \`humanGate\` 设为 \`review\`（待我确认）等待人工复读放行（\`--based-on\` 入库后控制面会自动把新版 PDF 放回左侧「等待处理」顶部；若未走 \`--based-on\`，完工前执行 \`ssh 1001 '~/bin/zmind orca waiting add <newKey>'\` 将其重新加回「等待处理」）。{{/if}}
+6. {{#if plan.autoCloseGate}}修订并核验完成后，将关联门禁节点 \`{{plan.id}}\` 标为 \`done\` 并更新产物 Key。{{else}}修订入库后将关联 Plan 节点 \`{{plan.id}}\` 挂上新文档 Key、追加修订备注，并确保其 \`humanGate\` 设为 \`review\`（待我确认）等待人工复读放行（\`--based-on\` 入库后控制面会自动把新版 PDF 放回左侧「等待处理」顶部；若未走 \`--based-on\`，完工前执行 \`ssh 1001 '~/bin/zmind herdr waiting add <newKey>'\` 将其重新加回「等待处理」）。{{/if}}
 7. 交付汇报三项：(1) 新旧 Key 与源码版本；(2) 每条修改意见的改法；(3) 保留类标注重建核验结果。
 `,
 		'plan-execute': `# 任务：执行 Mind Plan 卡片 [{{plan.id}}] {{plan.title}}
@@ -79,7 +105,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 {{/if}}{{#if plan.unblocks}}- 完工后将解锁下游：{{plan.unblocksList}}
 {{/if}}
 ## 执行约束与回写规范
-1. 当前工作目录：\`{{target.worktreePath}}\`（环境 \`{{target.env}}\`）。节点已自动置为 \`in_progress\`（\`--actor orca-{{plan.id}}\`）。
+1. 当前工作目录：\`{{target.worktreePath}}\`（环境 \`{{target.env}}\`）。节点已自动置为 \`in_progress\`（\`--actor herdr-{{plan.id}}\`）。
 2. 先通读挂载支撑文档、用户在前置已确认/已阅读文档中留下的全部批注与重点高亮、以及 1-hop 图谱上下文，把批注意见作为硬约束一并落实。
 3. 若本卡为全局架构/关键子专题设计，须输出 Warm-Stone 矢量 PDF 及源码入库 1001；若本卡为非文档执行任务且下游汇入 \`humanGate\` 门禁（如选岗/改代码/发帖/视频剪辑），须按 \`action-brief-pdf\` 规范在 \`1002\`（视频关键帧在 \`1003\`）编译 **2–4 页《执行核验 PDF》**入库 \`1001\` 并挂到下游门禁节点，严禁越过未关闭门禁推进下游。
 4. 若本卡直接解锁下游 \`humanGate\` 门禁卡且产出了新 PDF，完工前须同步执行 \`ssh 1001 '~/bin/zmind plan doc add <gateId> <pdfKey>'\` 将该 PDF 挂载至下游门禁卡（控制面 Auto-Relay 亦会自动兜底继承），确保「待我阅读 / 待我批注」队列一键直达刚出炉的 PDF。
@@ -205,36 +231,40 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		}
 	}
 
-	function getOrcaDir() {
+	function getHerdrDir() {
+		return PathUtils.join(Zotero.DataDirectory.dir, 'mind-herdr');
+	}
+
+	function getLegacyOrcaDir() {
 		return PathUtils.join(Zotero.DataDirectory.dir, 'mind-orca');
 	}
 
 	function getConfigPath() {
-		return PathUtils.join(getOrcaDir(), 'config.json');
+		return PathUtils.join(getHerdrDir(), 'config.json');
 	}
 
 	function getRunsPath() {
-		return PathUtils.join(getOrcaDir(), 'runs.json');
+		return PathUtils.join(getHerdrDir(), 'runs.json');
 	}
 
 	function getModelsCachePath() {
-		return PathUtils.join(getOrcaDir(), 'models-cache.json');
+		return PathUtils.join(getHerdrDir(), 'models-cache.json');
 	}
 
 	function getSessionsPath() {
-		return PathUtils.join(getOrcaDir(), 'sessions.json');
+		return PathUtils.join(getHerdrDir(), 'sessions.json');
 	}
 
 	function getLifecyclePath() {
-		return PathUtils.join(getOrcaDir(), 'lifecycle.json');
+		return PathUtils.join(getHerdrDir(), 'lifecycle.json');
 	}
 
 	function getDocMemoryPath() {
-		return PathUtils.join(getOrcaDir(), 'doc-memory.json');
+		return PathUtils.join(getHerdrDir(), 'doc-memory.json');
 	}
 
 	function getPromptsDir() {
-		return PathUtils.join(getOrcaDir(), 'prompts');
+		return PathUtils.join(getHerdrDir(), 'prompts');
 	}
 
 	function getSourcesIndexPath() {
@@ -244,9 +274,10 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 	function defaultConfig() {
 		return {
 			version: SCHEMA_VERSION,
-			orcaBin: DEFAULT_ORCA_BIN,
+			herdrBin: DEFAULT_HERDR_BIN,
 			ui: {
 				clickMode: 'popover',
+				focusHerdrOnLaunch: false,
 				focusOrcaOnLaunch: false,
 				autoCloseTabHours: 12,
 				sessionStickinessDays: 7,
@@ -262,13 +293,12 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				notifyOnHumanGate: true,
 			},
 			defaults: {
-				agent: 'antigravity',
-				surface: 'chat',
+				agent: 'agy',
+				surface: 'herdr',
 				model: 'gemini-4-neon',
 				effort: 'high',
 				fallbackTarget: {
 					env: '1002',
-					repoId: '202ebe8b-dee3-40d1-bb66-f2cbef643963',
 					repoName: '1002 用户目录',
 					worktreePath: '/Users/anner',
 				},
@@ -278,7 +308,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				'plan-execute': { model: 'gemini-4-neon', effort: 'high' },
 				'action-brief-pdf': { model: 'gemini-4-neon', effort: 'high' },
 				'pdf-discuss': { model: 'gemini-4-neon', effort: 'medium' },
-				'pdf-to-code': { agent: 'antigravity', model: 'gemini-4-neon', effort: 'high' },
+				'pdf-to-code': { agent: 'agy', model: 'gemini-4-neon', effort: 'high' },
 				'pdf-export-feishu': { model: 'gemini-4-carbon', effort: 'medium' },
 			},
 			annotationRules: {
@@ -287,10 +317,13 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			},
 			bindings: {
 				collections: {
-					mind: { env: 'local', repoId: '51d665e7-5f69-4bbd-95c7-ac687449c419', repoName: 'mind', worktreePath: '/Users/anner/mind' },
-					'职场/帆软/wufan': { env: '1002', repoId: '29bebbde-a1c9-4dbf-9101-ccda024507ca', repoName: 'wufan', worktreePath: '/Users/anner/fanruan/wufan' },
-					'职场/项目/cnpc': { env: '1002', repoId: '0e027914-905f-4ebd-bdfb-d6f8e1f62a54', repoName: 'cnpc', worktreePath: '/Users/anner/cnpc' },
-					'职场/副业': { env: '1002', repoId: '1f4f92ae-2c84-413c-a7a4-e2e2da97cc14', repoName: 'AI-Foreign-Trade-Assistant', worktreePath: '/Users/anner/AI-Foreign-Trade-Assistant' },
+					mind: { env: 'local', repoName: 'mind', worktreePath: '/Users/anner/mind' },
+					'职场/帆软/wufan': { env: '1002', repoName: 'wufan', worktreePath: '/Users/anner/fanruan/wufan' },
+					'职场/项目/cnpc': { env: '1002', repoName: 'cnpc', worktreePath: '/Users/anner/cnpc' },
+					'职场/项目/机会雷达': { env: '1002', repoName: 'opportunity-radar-system', worktreePath: '/Users/anner/opportunity-radar-system' },
+					'技术/面试': { env: '1002', repoName: 'cv', worktreePath: '/Users/anner/notes/cv' },
+					'AI/FDE交付': { env: '1002', repoName: 'cv', worktreePath: '/Users/anner/notes/cv' },
+					'职场/副业/外贸获客': { env: '1002', repoName: 'AI-Foreign-Trade-Assistant', worktreePath: '/Users/anner/AI-Foreign-Trade-Assistant' },
 				},
 				series: {},
 				items: {},
@@ -301,15 +334,17 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 	function cleanTarget(raw) {
 		if (!raw || typeof raw !== 'object') return null;
 		let out = {};
-		for (let k of ['env', 'repoId', 'repoName', 'worktreePath', 'agent', 'model', 'effort', 'surface']) {
+		for (let k of ['env', 'repoId', 'repoName', 'worktreePath', 'workspaceId', 'agent', 'model', 'effort', 'surface']) {
 			let v = raw[k];
 			if (v !== undefined && v !== null && String(v).trim()) {
 				out[k] = String(v).trim();
 			}
 		}
+		if (out.agent) {
+			out.agent = normalizeAgentKind(out.agent);
+		}
 		if (out.surface) {
-			// Mind enforces structured Chat mode everywhere (no terminal launches)
-			out.surface = 'chat';
+			out.surface = 'herdr';
 		}
 		return Object.keys(out).length ? out : null;
 	}
@@ -317,12 +352,38 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 	function normalizeConfig(parsed) {
 		let base = defaultConfig();
 		if (!parsed || typeof parsed !== 'object') return base;
+		let focusOnLaunch = parsed.ui?.focusHerdrOnLaunch !== undefined
+			? !!parsed.ui.focusHerdrOnLaunch
+			: !!parsed.ui?.focusOrcaOnLaunch;
+		let normalizePresetMap = (raw) => {
+			let out = { ...base.presets };
+			if (raw && typeof raw === 'object') {
+				for (let [k, v] of Object.entries(raw)) {
+					if (!v || typeof v !== 'object') continue;
+					out[k] = {
+						...v,
+						...(v.agent ? { agent: normalizeAgentKind(v.agent) } : {}),
+					};
+				}
+			}
+			return out;
+		};
+		let normalizeBindingMap = (raw, fallback = {}) => {
+			if (!raw || typeof raw !== 'object') return fallback;
+			let out = {};
+			for (let [k, v] of Object.entries(raw)) {
+				let cleaned = cleanTarget(v);
+				if (cleaned) out[k] = cleaned;
+			}
+			return out;
+		};
 		return {
 			version: SCHEMA_VERSION,
-			orcaBin: String(parsed.orcaBin || base.orcaBin).trim(),
+			herdrBin: String(parsed.herdrBin || base.herdrBin).trim(),
 			ui: {
 				clickMode: parsed.ui?.clickMode === 'instant' ? 'instant' : 'popover',
-				focusOrcaOnLaunch: !!parsed.ui?.focusOrcaOnLaunch,
+				focusHerdrOnLaunch: focusOnLaunch,
+				focusOrcaOnLaunch: focusOnLaunch,
 				autoCloseTabHours: Number.isFinite(Number(parsed.ui?.autoCloseTabHours))
 					? Math.max(0, Number(parsed.ui.autoCloseTabHours))
 					: base.ui.autoCloseTabHours,
@@ -349,16 +410,13 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				notifyOnHumanGate: parsed.autoRelay?.notifyOnHumanGate !== false,
 			},
 			defaults: {
-				agent: String(parsed.defaults?.agent || base.defaults.agent).trim(),
-				surface: 'chat',
+				agent: normalizeAgentKind(parsed.defaults?.agent || base.defaults.agent),
+				surface: 'herdr',
 				model: String(parsed.defaults?.model ?? base.defaults.model).trim(),
 				effort: String(parsed.defaults?.effort ?? base.defaults.effort).trim(),
 				fallbackTarget: cleanTarget(parsed.defaults?.fallbackTarget) || base.defaults.fallbackTarget,
 			},
-			presets: {
-				...base.presets,
-				...(parsed.presets && typeof parsed.presets === 'object' ? parsed.presets : {}),
-			},
+			presets: normalizePresetMap(parsed.presets),
 			annotationRules: {
 				revisionColors: Array.isArray(parsed.annotationRules?.revisionColors)
 					? parsed.annotationRules.revisionColors.map(c => String(c || '').trim().toLowerCase()).filter(Boolean)
@@ -366,15 +424,9 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				commentImpliesRevision: parsed.annotationRules?.commentImpliesRevision !== false,
 			},
 			bindings: {
-				collections: (parsed.bindings?.collections && typeof parsed.bindings.collections === 'object')
-					? parsed.bindings.collections
-					: base.bindings.collections,
-				series: (parsed.bindings?.series && typeof parsed.bindings.series === 'object')
-					? parsed.bindings.series
-					: {},
-				items: (parsed.bindings?.items && typeof parsed.bindings.items === 'object')
-					? parsed.bindings.items
-					: {},
+				collections: normalizeBindingMap(parsed.bindings?.collections, base.bindings.collections),
+				series: normalizeBindingMap(parsed.bindings?.series, {}),
+				items: normalizeBindingMap(parsed.bindings?.items, {}),
 			},
 		};
 	}
@@ -404,11 +456,50 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		}
 	}
 
+	async function migrateFromLegacyOrcaIfNeeded() {
+		let cfgPath = getConfigPath();
+		if (await IOUtils.exists(cfgPath)) return;
+		let legacyDir = getLegacyOrcaDir();
+		let legacyCfgPath = PathUtils.join(legacyDir, 'config.json');
+		if (!(await IOUtils.exists(legacyCfgPath))) return;
+		try {
+			let rawLegacy = JSON.parse(await IOUtils.readUTF8(legacyCfgPath));
+			let migrated = normalizeConfig(rawLegacy);
+			await writeJsonAtomic(cfgPath, migrated);
+			// Preserve cross-tab PDF revision carryover memory seamlessly
+			let legacyDm = PathUtils.join(legacyDir, 'doc-memory.json');
+			if (await IOUtils.exists(legacyDm) && !(await IOUtils.exists(getDocMemoryPath()))) {
+				await IOUtils.writeUTF8(getDocMemoryPath(), await IOUtils.readUTF8(legacyDm));
+			}
+			// Preserve any user-edited prompt templates
+			let legacyPrompts = PathUtils.join(legacyDir, 'prompts');
+			if (await IOUtils.exists(legacyPrompts)) {
+				await IOUtils.makeDirectory(getPromptsDir(), { ignoreExisting: true, createAncestors: true });
+				for (let name of Object.keys(DEFAULT_PROMPTS)) {
+					let src = PathUtils.join(legacyPrompts, `${name}.md`);
+					let dst = PathUtils.join(getPromptsDir(), `${name}.md`);
+					if ((await IOUtils.exists(src)) && !(await IOUtils.exists(dst))) {
+						let content = await IOUtils.readUTF8(src);
+						content = content
+							.replace(/zmind orca waiting add/g, 'zmind herdr waiting add')
+							.replace(/--actor orca-/g, '--actor herdr-');
+						await IOUtils.writeUTF8(dst, content);
+					}
+				}
+			}
+			Zotero.debug('[MindHerdr] Migrated config, prompts, and doc-memory from legacy ~/Zotero/mind-orca/');
+		}
+		catch (e) {
+			Zotero.debug(`[MindHerdr] Legacy migration skipped: ${e?.message || e}`);
+		}
+	}
+
 	async function ensureLoaded() {
 		if (_config && _runs && _modelsCache) return { config: _config, runs: _runs, modelsCache: _modelsCache };
 		if (_loadPromise) return _loadPromise;
 		_loadPromise = (async () => {
-			await IOUtils.makeDirectory(getOrcaDir(), { ignoreExisting: true, createAncestors: true });
+			await IOUtils.makeDirectory(getHerdrDir(), { ignoreExisting: true, createAncestors: true });
+			await migrateFromLegacyOrcaIfNeeded();
 			await materializeDefaultPrompts();
 
 			// config.json
@@ -652,7 +743,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		}
 		if (!rounds.length && !previousSessionId) return '';
 		let lines = [
-			'（原 Orca 对话 Tab 已关闭或超过保护期回收，以下为 Mind 自动续接的本篇文档前序修订记忆；请继承已确认的口径与设计边界，勿推翻此前已定稿结论；如需深查某轮完整对话，可按下方会话 ID 执行 `orca agent read orca_session_id:<id>`）',
+			'（原 Herdr 会话 Tab 已关闭或超过保护期回收，以下为 Mind 自动续接的本篇文档前序修订记忆；请继承已确认的口径与设计边界，勿推翻此前已定稿结论）',
 		];
 		for (let r of rounds) {
 			let dt = r.at ? r.at.slice(0, 16).replace('T', ' ') : '';
@@ -664,16 +755,17 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			if (r.planNote) lines.push(`  - Plan 备注：${r.planNote}`);
 		}
 		if (previousSessionId && !rounds.some(r => r.orcaSessionId === previousSessionId)) {
-			lines.push(`- 上一轮已关闭会话 ID：\`${previousSessionId}\`（可用 \`orca agent read orca_session_id:${previousSessionId}\` 按需回溯）`);
+			lines.push(`- 上一轮已关闭会话 Pane：\`${previousSessionId}\``);
 		}
 		return lines.join('\n');
 	}
 
 	function isIsolatedManagedWorktreePath(wtPath, slug = '') {
 		let p = String(wtPath || '').trim();
-		if (!p) return false;
-		if (p.includes('/orca/workspaces/')) return true;
-		if (slug && /^wt-/i.test(String(slug).trim()) && p.endsWith('/' + String(slug).trim())) return true;
+		let s = String(slug || '').trim();
+		if (!p && !s) return false;
+		if (p.includes('/.herdr/worktrees/') || p.includes('/worktrees/') || p.includes('/orca/workspaces/')) return true;
+		if (s && /^wt-/i.test(s) && (!p || p.endsWith('/' + s))) return true;
 		return false;
 	}
 
@@ -710,6 +802,9 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			_lifecycle.tabs[run.orcaSessionId] = {
 				env: run.env || target?.env || '1002',
 				orcaSessionId: run.orcaSessionId,
+				paneId: run.paneId || run.orcaSessionId,
+				tabId: run.tabId || prev.tabId || '',
+				workspaceId: run.workspaceId || prev.workspaceId || '',
 				runId: run.runId || prev.runId || '',
 				kind: run.preset || prev.kind || 'pdf-revise',
 				scope: isOrphanPdf ? 'orphan_pdf' : 'plan_bound',
@@ -729,17 +824,18 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			};
 		}
 
-		let wtPath = matchedWorktree?.path || (run.worktreeId && run.worktreeId.includes('::') ? run.worktreeId.split('::').slice(1).join('::') : '') || target?.worktreePath || '';
+		let wtPath = matchedWorktree?.path || run.worktreePath || target?.worktreePath || '';
 		let wtSlug = run.worktreeSlug || matchedWorktree?.name || '';
 		if (isIsolatedManagedWorktreePath(wtPath, wtSlug)) {
-			let wtKey = lifecycleWorktreeKey(run.env || target?.env, run.repoId || target?.repoId, wtSlug || wtPath);
+			let wtKey = lifecycleWorktreeKey(run.env || target?.env, run.repoId || run.workspaceId || target?.repoId, wtSlug || wtPath);
 			let prevWt = _lifecycle.worktrees[wtKey] || {};
 			let planIds = Array.from(new Set([...(prevWt.planIds || []), ...(run.planId ? [run.planId] : [])]));
 			_lifecycle.worktrees[wtKey] = {
 				env: run.env || target?.env || '1002',
 				repoId: run.repoId || target?.repoId || prevWt.repoId || '',
 				repoName: run.repoName || target?.repoName || prevWt.repoName || '',
-				worktreeId: run.worktreeId || matchedWorktree?.id || prevWt.worktreeId || '',
+				workspaceId: run.workspaceId || matchedWorktree?.workspaceId || prevWt.workspaceId || '',
+				worktreeId: run.worktreeId || run.workspaceId || matchedWorktree?.id || prevWt.worktreeId || '',
 				worktreeSlug: wtSlug || prevWt.worktreeSlug || '',
 				worktreePath: wtPath || prevWt.worktreePath || '',
 				createdByMind: Boolean(createdWorktree || prevWt.createdByMind),
@@ -844,6 +940,9 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			_sessions.entries[k] = {
 				bindingKey: k,
 				orcaSessionId: run.orcaSessionId,
+				paneId: run.paneId || run.orcaSessionId,
+				tabId: run.tabId || prev?.tabId || '',
+				workspaceId: run.workspaceId || prev?.workspaceId || '',
 				env: run.env,
 				repoName: run.repoName || '',
 				worktreeId: run.worktreeId || '',
@@ -1090,20 +1189,155 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		return () => _listeners.delete(fn);
 	}
 
-	// ---- Orca CLI Subprocess Bridge ----
+	// ---- Herdr CLI Subprocess Bridge (Local + Native --machine Forwarding + SSH Fallback) ----
 
-	async function runOrca(args = [], { env = null, timeoutMs = 25000 } = {}) {
-		await ensureLoaded();
-		let bin = _config.orcaBin || DEFAULT_ORCA_BIN;
-		if (!(await IOUtils.exists(bin))) {
-			throw new Error(`Orca CLI binary not found at ${bin}`);
+	async function resolveHerdrBin() {
+		let candidates = [
+			_config?.herdrBin,
+			DEFAULT_HERDR_BIN,
+			'/Users/anner/.local/bin/herdr',
+			'/opt/homebrew/bin/herdr',
+			'/usr/local/bin/herdr',
+		].filter(Boolean);
+		for (let c of candidates) {
+			try {
+				if (await IOUtils.exists(c)) return c;
+			}
+			catch (_) {}
 		}
-		let fullArgs = [];
-		if (env && env !== 'default') {
-			fullArgs.push('--environment', String(env));
-		}
-		fullArgs.push(...args.map(a => String(a)));
+		return _config?.herdrBin || DEFAULT_HERDR_BIN;
+	}
 
+	function normalizeEnvKey(env) {
+		let s = String(env || '').trim();
+		if (!s || s === 'default' || s === '1001') return 'local';
+		return s;
+	}
+
+	function extractLastAssistantSnippet(rawText = '') {
+		let text = String(rawText || '')
+			// Strip ANSI escape sequences if present
+			.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+			.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+			.replace(/\r/g, '');
+		if (!text.trim()) return '';
+		let lines = text.split('\n');
+
+		// Trim trailing interactive TUI composer/status chrome (empty `>` prompt + divider rules + shortcut bars)
+		while (lines.length > 0) {
+			let l = lines[lines.length - 1].trim();
+			if (
+				!l
+				|| /^[─━═\-─]{8,}$/.test(l)
+				|| /^[>❯›]\s*$/.test(l)
+				|| /(ctrl\+c|shift\+tab|esc to interrupt|for shortcuts|\? for help|Gemini .*\((Low|Medium|High|XHigh)\)|Claude .*\((Low|Medium|High)\)|accept edits|bypass permissions)/i.test(l)
+			) {
+				lines.pop();
+				continue;
+			}
+			break;
+		}
+		if (!lines.length) return '';
+
+		// Locate the last non-empty user prompt line (`> ...` or `❯ ...`) and take the assistant reply after it
+		let lastPromptIdx = -1;
+		for (let i = lines.length - 1; i >= 0; i--) {
+			let t = lines[i].trim();
+			if (/^[>❯]\s+\S/.test(t)) {
+				lastPromptIdx = i;
+				break;
+			}
+		}
+		let bodyLines = lastPromptIdx >= 0 ? lines.slice(lastPromptIdx + 1) : lines.slice(-24);
+		let cleaned = bodyLines
+			.filter(l => !/^[─━═]{8,}$/.test(l.trim()))
+			.map(l => l.replace(/^\s{1,2}/, ''))
+			.join('\n')
+			.replace(/\n{3,}/g, '\n\n')
+			.trim();
+		return cleaned;
+	}
+
+	function parseAgyModelsOutput(rawText = '') {
+		let groups = new Map(); // baseId -> { id, label, efforts: Map<val, label> }
+		let effortLabelMap = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max', none: 'None' };
+		for (let rawLine of String(rawText || '').split(/\r?\n/)) {
+			let line = rawLine.trim();
+			if (!line || /^fetching/i.test(line)) continue;
+			let parts = line.split(/\t+/);
+			let fullId = String(parts[0] || '').trim();
+			let fullLabel = String(parts[1] || fullId).trim();
+			if (!fullId || fullId.includes(' ')) continue;
+
+			let m = fullId.match(/^(.+)-(none|low|medium|high|xhigh|max)$/i);
+			let baseId = m ? m[1] : fullId;
+			let effortVal = m ? m[2].toLowerCase() : '';
+			let baseLabel = fullLabel.replace(/\s*\((None|Low|Medium|High|XHigh|Max)\)\s*$/i, '').trim() || baseId;
+
+			if (!groups.has(baseId)) {
+				groups.set(baseId, {
+					id: baseId,
+					label: baseLabel,
+					isDefault: baseId === 'gemini-4-neon',
+					defaultEffort: effortVal || '',
+					efforts: new Map(),
+				});
+			}
+			let g = groups.get(baseId);
+			if (effortVal) {
+				g.efforts.set(effortVal, { value: effortVal, label: effortLabelMap[effortVal] || effortVal });
+				if (effortVal === 'high') g.defaultEffort = 'high';
+			}
+		}
+		const effortOrder = ['low', 'medium', 'high', 'xhigh', 'max', 'none'];
+		return Array.from(groups.values()).map(g => ({
+			id: g.id,
+			label: g.label,
+			isDefault: g.isDefault,
+			defaultEffort: g.defaultEffort,
+			efforts: Array.from(g.efforts.values()).sort((a, b) => {
+				let ia = effortOrder.indexOf(a.value);
+				let ib = effortOrder.indexOf(b.value);
+				return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+			}),
+		}));
+	}
+
+	function buildAgentLaunchCommand(target) {
+		let kind = normalizeAgentKind(target?.agent);
+		let model = String(target?.model || '').trim();
+		let effort = String(target?.effort || '').trim();
+		if (kind === 'agy') {
+			// Invoking `agy` inside Herdr's interactive login zsh pane preserves user aliases
+			// (e.g. HTTPS_PROXY on 1001 and `--dangerously-skip-permissions` on 1001/1002).
+			let parts = ['agy'];
+			if (model) parts.push('--model', shellQuote(model));
+			if (effort) parts.push('--effort', shellQuote(effort));
+			return parts.join(' ');
+		}
+		if (kind === 'claude') {
+			let parts = ['claude', '--dangerously-skip-permissions'];
+			if (model) parts.push('--model', shellQuote(model));
+			return parts.join(' ');
+		}
+		if (kind === 'codex') {
+			let parts = ['codex', '--full-auto'];
+			if (model) parts.push('--model', shellQuote(model));
+			return parts.join(' ');
+		}
+		if (kind === 'cc') {
+			return `cc ${shellQuote(model || 'codex:gpt-6.2-sol')}`;
+		}
+		if (kind === 'pi') {
+			let parts = ['pi'];
+			if (model) parts.push('--model', shellQuote(model));
+			if (effort) parts.push('--thinking', shellQuote(effort));
+			return parts.join(' ');
+		}
+		return `${shellQuote(kind)}${model ? ` --model ${shellQuote(model)}` : ''}`;
+	}
+
+	async function execSubprocessWithPipes(command, args, { envVars = null, stdinText = null, timeoutMs = 25000 } = {}) {
 		let Subprocess = getSubprocess();
 		let curPath = '';
 		try {
@@ -1113,11 +1347,12 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		}
 		catch (_) {}
 		let mergedPath = curPath ? `${EXTRA_PATH}:${curPath}` : EXTRA_PATH;
+		let environment = { PATH: mergedPath, ...(envVars || {}) };
 
 		let proc = await Subprocess.call({
-			command: bin,
-			arguments: fullArgs,
-			environment: { PATH: mergedPath },
+			command,
+			arguments: args.map(a => String(a)),
+			environment,
 			environmentAppend: true,
 			stderr: 'pipe',
 		});
@@ -1141,40 +1376,16 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		}
 
 		try {
-			let [stdout, stderr, exitInfo] = await Promise.all([
-				readAll(proc.stdout),
-				readAll(proc.stderr),
-				proc.wait(),
-			]);
+			let stdoutPromise = readAll(proc.stdout);
+			let stderrPromise = readAll(proc.stderr);
+			let waitPromise = proc.wait();
+			if (stdinText !== null && stdinText !== undefined) {
+				await proc.stdin.write(String(stdinText));
+				await proc.stdin.close();
+			}
+			let [stdout, stderr, exitInfo] = await Promise.all([stdoutPromise, stderrPromise, waitPromise]);
 			if (timer) clearTimeout(timer);
-			if (timedOut) {
-				let err = new Error(`orca ${args.slice(0, 2).join(' ')} timed out after ${timeoutMs}ms`);
-				err.code = 'TIMEOUT';
-				throw err;
-			}
-			let trimmed = stdout.trim();
-			let parsed = null;
-			if (trimmed) {
-				try {
-					parsed = JSON.parse(trimmed);
-				}
-				catch (_) {
-					// Attempt to parse trailing JSON object if warnings preceded stdout
-					let idx = trimmed.indexOf('{');
-					if (idx >= 0) {
-						try { parsed = JSON.parse(trimmed.slice(idx)); } catch (__) {}
-					}
-				}
-			}
-			if (exitInfo.exitCode !== 0 || (parsed && parsed.ok === false)) {
-				let msg = parsed?.error?.message || parsed?.error || stderr.trim() || trimmed || `orca exited with code ${exitInfo.exitCode}`;
-				let err = new Error(String(msg));
-				err.exitCode = exitInfo.exitCode;
-				err.operationId = parsed?.error?.operationId || parsed?.operationId || null;
-				err.raw = parsed || { stdout: trimmed, stderr: stderr.trim() };
-				throw err;
-			}
-			return parsed !== null ? parsed : { ok: true, result: trimmed };
+			return { stdout, stderr, exitCode: exitInfo.exitCode, timedOut };
 		}
 		finally {
 			if (timer) clearTimeout(timer);
@@ -1182,36 +1393,20 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 	}
 
 	/**
-	 * Invoke the remote host's own deployed Orca CLI locally over SSH (`ORCA_USER_DATA_PATH=$HOME/.orca`).
-	 * Passing argv via stdin JSON avoids any shell quoting issues and lets remote `orcad` hosts (1002/1003)
-	 * open true native structured Antigravity Chat Tabs (`--surface chat`) that immediately appear in local
-	 * 1001 Orca Desktop (whereas remote WebSocket `--environment` CLI calls reject `--surface chat`).
+	 * Fallback SSH transport when a target host (e.g. 1003 before `herdr machine add`)
+	 * is not yet saved in local `herdr machine list`. Wraps `/usr/bin/ssh` in `/bin/sh`
+	 * so OpenSSH's `closefrom(3)` never kills Gecko Subprocess's fd-3 sentinel pipe.
 	 */
-	async function runRemoteHostOrca(env, args = [], { timeoutMs = 35000 } = {}) {
-		let host = String(env || '').trim();
-		if (!host || host === 'local' || host === 'default') {
-			return runOrca(args, { env: 'local', timeoutMs });
-		}
-		let Subprocess = getSubprocess();
-		let remoteScript = [
-			'NODE=$(ls -td "$HOME"/.orca-remote/runtimes/*/bin/node 2>/dev/null | head -n 1);',
-			'[ -x "$NODE" ] || NODE=$(command -v node);',
-			'CLI="";',
-			'if [ -f "$HOME/.orca-remote/orcad-active.json" ] && [ -x "$NODE" ]; then',
-			'ACTIVE_VER=$("$NODE" -e \'try{const d=JSON.parse(require("fs").readFileSync(process.env.HOME+"/.orca-remote/orcad-active.json","utf8"));if(d&&d.active)process.stdout.write(String(d.active));}catch(_){}\' 2>/dev/null);',
-			'[ -n "$ACTIVE_VER" ] && [ -f "$HOME/.orca-remote/orcad-$ACTIVE_VER/out/cli/index.js" ] && CLI="$HOME/.orca-remote/orcad-$ACTIVE_VER/out/cli/index.js";',
-			'fi;',
-			'[ -f "$CLI" ] || CLI=$(ls -td "$HOME"/.orca-remote/orcad-*/out/cli/index.js 2>/dev/null | head -n 1);',
-			'if [ -z "$NODE" ] || [ -z "$CLI" ]; then echo \'{"ok":false,"error":{"message":"Remote Orca CLI not found"}}\'; exit 1; fi;',
-			'ORCA_USER_DATA_PATH="$HOME/.orca" ORCA_REMOTE_CLI="$CLI" "$NODE" -e \'const fs=require("fs"),cp=require("child_process");const a=JSON.parse(fs.readFileSync(0,"utf8"));const r=cp.spawnSync(process.execPath,[process.env.ORCA_REMOTE_CLI,...a],{env:process.env,stdio:["ignore","inherit","inherit"]});process.exit(r.status===null?1:r.status);\'',
-		].join(' ');
-
-		// Wrap `/usr/bin/ssh` in `/bin/sh` with a trailing `; rc=$?; exit $rc` (disabling bash's implicit `exec`
-		// optimization): OpenSSH calls `closefrom(3)` on startup, which otherwise closes Gecko `Subprocess.call`'s
-		// sentinel pipe on fd 3 and causes `subprocess_unix.worker.js` to immediately SIGKILL (-9) ssh in ~18ms!
-		let proc = await Subprocess.call({
-			command: '/bin/sh',
-			arguments: [
+	async function runRemoteHostHerdr(host, args = [], { timeoutMs = 30000 } = {}) {
+		let remotePy = 'import json,os,shutil,subprocess,sys; '
+			+ 'os.environ["PATH"]=os.path.expanduser("~/.local/bin")+":/opt/homebrew/bin:/usr/local/bin:"+os.environ.get("PATH",""); '
+			+ 'bin_path=shutil.which("herdr") or os.path.expanduser("~/.local/bin/herdr"); '
+			+ 'argv=json.load(sys.stdin); '
+			+ 'p=subprocess.run([bin_path]+argv); '
+			+ 'sys.exit(p.returncode)';
+		let res = await execSubprocessWithPipes(
+			'/bin/sh',
+			[
 				'-c',
 				'/usr/bin/ssh "$@"; rc=$?; exit $rc',
 				'_',
@@ -1221,105 +1416,156 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				'-o', 'ForwardX11Trusted=no',
 				'-o', 'ConnectTimeout=8',
 				host,
-				remoteScript,
+				`python3 -c ${shellQuote(remotePy)}`,
 			],
-			environment: { DISPLAY: null },
-			environmentAppend: true,
-			stderr: 'pipe',
-		});
-
-		async function readAll(pipe) {
-			let chunks = [];
-			let chunk;
-			while ((chunk = await pipe.readString())) {
-				chunks.push(chunk);
+			{
+				envVars: { DISPLAY: null },
+				stdinText: JSON.stringify(args.map(a => String(a))),
+				timeoutMs,
 			}
-			return chunks.join('');
-		}
+		);
+		return parseHerdrExecResult(res, args, { label: `ssh ${host} herdr`, timeoutMs });
+	}
 
-		let timer = null;
-		let timedOut = false;
-		if (timeoutMs > 0) {
-			timer = setTimeout(() => {
-				timedOut = true;
-				try { proc.kill(); } catch (_) {}
-			}, timeoutMs);
+	function parseHerdrExecResult(res, args, { label = 'herdr', timeoutMs = 25000 } = {}) {
+		if (res.timedOut) {
+			let err = new Error(`${label} ${args.slice(0, 2).join(' ')} timed out after ${timeoutMs}ms`);
+			err.code = 'TIMEOUT';
+			throw err;
 		}
+		let trimmedOut = String(res.stdout || '').trim();
+		let trimmedErr = String(res.stderr || '').trim();
+		let parsed = null;
+		let candidate = trimmedOut || trimmedErr;
+		if (candidate && (candidate.startsWith('{') || candidate.startsWith('['))) {
+			try {
+				parsed = JSON.parse(candidate);
+			}
+			catch (_) {
+				let first = candidate.indexOf('{');
+				let last = candidate.lastIndexOf('}');
+				if (first >= 0 && last > first) {
+					try { parsed = JSON.parse(candidate.slice(first, last + 1)); } catch (__) {}
+				}
+			}
+		}
+		if (res.exitCode !== 0 || (parsed && (parsed.error || parsed.ok === false))) {
+			let errObj = parsed?.error && typeof parsed.error === 'object' ? parsed.error : null;
+			let msg = errObj?.message || parsed?.error || trimmedErr || trimmedOut || `${label} exited with code ${res.exitCode}`;
+			let err = new Error(String(msg));
+			err.exitCode = res.exitCode;
+			err.code = errObj?.code || null;
+			err.raw = parsed || { stdout: trimmedOut, stderr: trimmedErr };
+			throw err;
+		}
+		if (parsed !== null) {
+			return parsed;
+		}
+		return { ok: true, text: String(res.stdout || ''), result: trimmedOut };
+	}
+
+	async function runHerdr(args = [], { env = null, timeoutMs = 25000 } = {}) {
+		await ensureLoaded();
+		let bin = await resolveHerdrBin();
+		if (!(await IOUtils.exists(bin))) {
+			throw new Error(`Herdr CLI binary not found at ${bin}`);
+		}
+		let envKey = normalizeEnvKey(env);
+		let fullArgs = [];
+		if (envKey && envKey !== 'local') {
+			fullArgs.push('--machine', envKey);
+		}
+		fullArgs.push(...args.map(a => String(a)));
 
 		try {
-			// Start reading stdout/stderr concurrently with stdin write so large prompts never deadlock pipes
-			let stdoutPromise = readAll(proc.stdout);
-			let stderrPromise = readAll(proc.stderr);
-			let waitPromise = proc.wait();
-			let payload = JSON.stringify(args.map(a => String(a)));
-			await proc.stdin.write(payload);
-			await proc.stdin.close();
-			let [stdout, stderr, exitInfo] = await Promise.all([
-				stdoutPromise,
-				stderrPromise,
-				waitPromise,
-			]);
-			if (timer) clearTimeout(timer);
-			if (timedOut) {
-				let err = new Error(`Remote Orca Chat launch timed out after ${timeoutMs}ms (${host})`);
-				err.code = 'TIMEOUT';
-				throw err;
-			}
-			let trimmed = String(stdout || '').trim();
-			let parsed = null;
-			if (trimmed) {
-				try {
-					parsed = JSON.parse(trimmed);
-				}
-				catch (_) {
-					let first = trimmed.indexOf('{');
-					let last = trimmed.lastIndexOf('}');
-					if (first >= 0 && last > first) {
-						try { parsed = JSON.parse(trimmed.slice(first, last + 1)); } catch (__) {}
-					}
-				}
-			}
-			if (exitInfo.exitCode !== 0 || (parsed && parsed.ok === false)) {
-				let msg = parsed?.error?.message || parsed?.error || stderr.trim() || trimmed || `Remote Orca (${host}) exited with code ${exitInfo.exitCode}`;
-				let err = new Error(String(msg));
-				err.exitCode = exitInfo.exitCode;
-				err.code = parsed?.error?.code || null;
-				err.operationId = parsed?.error?.operationId || parsed?.operationId || null;
-				throw err;
-			}
-			return parsed !== null ? parsed : { ok: true, result: trimmed };
+			let res = await execSubprocessWithPipes(bin, fullArgs, { timeoutMs });
+			return parseHerdrExecResult(res, args, { label: envKey === 'local' ? 'herdr' : `herdr(${envKey})`, timeoutMs });
 		}
-		finally {
-			if (timer) clearTimeout(timer);
+		catch (e) {
+			let msg = String(e?.message || '');
+			let code = String(e?.code || '').toLowerCase();
+			// If `--machine <host>` isn't saved in local Herdr yet, fall back cleanly to SSH invoking remote `herdr`
+			if (envKey !== 'local' && (code === 'machine_not_found' || /unknown machine|machine .* not found|no saved machine/i.test(msg))) {
+				return runRemoteHostHerdr(envKey, args, { timeoutMs });
+			}
+			throw e;
 		}
+	}
+
+	async function runHostShell(env, shellCommand, { timeoutMs = 25000 } = {}) {
+		let envKey = normalizeEnvKey(env);
+		let res;
+		if (envKey === 'local') {
+			res = await execSubprocessWithPipes('/bin/zsh', ['-lic', shellCommand], { timeoutMs });
+		}
+		else {
+			res = await execSubprocessWithPipes(
+				'/bin/sh',
+				[
+					'-c',
+					'/usr/bin/ssh "$@"; rc=$?; exit $rc',
+					'_',
+					'-T',
+					'-o', 'BatchMode=yes',
+					'-o', 'ForwardX11=no',
+					'-o', 'ForwardX11Trusted=no',
+					'-o', 'ConnectTimeout=8',
+					envKey,
+					`zsh -lic ${shellQuote(shellCommand)}`,
+				],
+				{ envVars: { DISPLAY: null }, timeoutMs }
+			);
+		}
+		if (res.timedOut) {
+			let err = new Error(`Shell command on ${envKey} timed out after ${timeoutMs}ms`);
+			err.code = 'TIMEOUT';
+			throw err;
+		}
+		if (res.exitCode !== 0) {
+			throw new Error(String(res.stderr || res.stdout || `exit ${res.exitCode}`).trim());
+		}
+		return String(res.stdout || '');
 	}
 
 	async function getHealth() {
 		await ensureLoaded();
-		let bin = _config.orcaBin || DEFAULT_ORCA_BIN;
+		let bin = await resolveHerdrBin();
 		let binExists = await IOUtils.exists(bin);
 		if (!binExists) {
-			return { ok: false, orcaBin: bin, error: 'Orca CLI binary not found', environments: [] };
+			return { ok: false, herdrBin: bin, orcaBin: bin, error: 'Herdr CLI binary not found', environments: [] };
 		}
 		let t0 = Date.now();
 		try {
-			let envRes = await runOrca(['environment', 'list', '--json'], { timeoutMs: 8000 });
+			let [statusRes, machinesRes] = await Promise.all([
+				runHerdr(['status'], { timeoutMs: 8000 }),
+				runHerdr(['machine', 'list', '--json'], { timeoutMs: 8000 }).catch(() => []),
+			]);
+			let statusText = String(statusRes?.text || statusRes?.result || '');
+			let serverRunning = /server:\s*\n\s*status:\s*running/i.test(statusText) || !/not running/i.test(statusText);
 			let envs = [
-				{ id: 'local', name: 'local', kind: 'local', connected: true, endpoint: 'local' },
+				{ id: 'local', name: 'local', kind: 'local', connected: serverRunning, endpoint: 'local-socket' },
 			];
-			for (let e of (envRes?.result?.environments || [])) {
+			let machineList = Array.isArray(machinesRes) ? machinesRes : (machinesRes?.result?.machines || []);
+			for (let m of machineList) {
+				if (!m) continue;
 				envs.push({
-					id: e.id,
-					name: e.name,
-					kind: 'environment',
-					connected: true,
-					endpoint: e.endpoints?.[0]?.endpoint || '',
-					localPort: e.orcadDeployment?.localPort || null,
+					id: m.id || m.label || m.target,
+					name: m.label || m.target || m.id,
+					kind: 'herdr-machine',
+					connected: m.enabled !== false,
+					endpoint: m.target || '',
+					session: m.session || 'default',
 				});
 			}
+			// Always expose 1003 as SSH-fallback target if user hasn't registered it in `herdr machine` yet
+			if (!envs.some(e => e.name === '1003')) {
+				envs.push({ id: '1003', name: '1003', kind: 'ssh-fallback', connected: false, endpoint: 'ssh:1003' });
+			}
 			return {
-				ok: true,
+				ok: serverRunning,
+				herdrBin: bin,
 				orcaBin: bin,
+				backend: 'herdr',
 				latencyMs: Date.now() - t0,
 				environments: envs,
 				activeRuns: getActiveRuns().length,
@@ -1328,7 +1574,9 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		catch (e) {
 			return {
 				ok: false,
+				herdrBin: bin,
 				orcaBin: bin,
+				backend: 'herdr',
 				latencyMs: Date.now() - t0,
 				error: e?.message || String(e),
 				environments: [],
@@ -1338,34 +1586,97 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 
 	async function discover(env = '1002', { refresh = false } = {}) {
 		await ensureLoaded();
-		let envKey = String(env || 'local').trim();
+		let envKey = normalizeEnvKey(env);
 		let cached = _discoveryCache.get(envKey);
 		if (!refresh && cached && (Date.now() - cached.ts) < DISCOVERY_TTL_MS) {
 			return cached.data;
 		}
-		let [repoRes, wtRes, agentRes] = await Promise.all([
-			runOrca(['repo', 'list', '--json'], { env: envKey, timeoutMs: 12000 }),
-			runOrca(['worktree', 'list', '--json'], { env: envKey, timeoutMs: 12000 }),
-			runOrca(['agent', 'installed', '--json'], { env: envKey, timeoutMs: 12000 }).catch(() => ({ result: { agents: [] } })),
+		let [wsRes, paneRes] = await Promise.all([
+			runHerdr(['workspace', 'list'], { env: envKey, timeoutMs: 12000 }),
+			runHerdr(['pane', 'list'], { env: envKey, timeoutMs: 12000 }).catch(() => ({ result: { panes: [] } })),
 		]);
-		let repos = (repoRes?.result?.repos || []).map(r => ({
-			id: r.id,
-			name: r.displayName || r.name || PathUtils.filename(r.path || '') || r.id,
-			path: r.path || '',
-			kind: r.kind || 'folder',
-		}));
-		let worktrees = (wtRes?.result?.worktrees || wtRes?.result?.workspaces || []).map(w => ({
-			id: w.id,
-			name: w.displayName || w.name || '',
-			path: w.path || '',
-			repoId: w.repoId || '',
-			branch: w.branch || '',
-		}));
-		let agents = (agentRes?.result?.agents || []).map(a => ({
-			id: a.id,
-			name: a.name || a.id,
-			default: !!a.default,
-		}));
+		let rawWorkspaces = wsRes?.result?.workspaces || [];
+		let rawPanes = paneRes?.result?.panes || [];
+
+		let panesByWs = new Map();
+		for (let p of rawPanes) {
+			if (!p?.workspace_id) continue;
+			if (!panesByWs.has(p.workspace_id)) panesByWs.set(p.workspace_id, []);
+			panesByWs.get(p.workspace_id).push(p);
+		}
+
+		let repos = [];
+		let worktrees = [];
+		let seenPaths = new Set();
+
+		for (let w of rawWorkspaces) {
+			let wid = String(w.workspace_id || '').trim();
+			let label = String(w.label || wid).trim();
+			let panes = panesByWs.get(wid) || [];
+			// Pick most representative cwd (prefer matching label basename or shortest non-empty path)
+			let cwds = panes.map(p => String(p.cwd || p.foreground_cwd || '').trim()).filter(Boolean);
+			let bestCwd = '';
+			if (label === '~') {
+				bestCwd = cwds.find(c => /^\/Users\/[^/]+$/.test(c)) || cwds[0] || '/Users/anner';
+			}
+			else {
+				let lblLower = label.toLowerCase();
+				bestCwd = cwds.find(c => c.toLowerCase().endsWith('/' + lblLower))
+					|| cwds.slice().sort((a, b) => a.length - b.length)[0]
+					|| '';
+			}
+			if (bestCwd) seenPaths.add(bestCwd);
+			let isWt = isIsolatedManagedWorktreePath(bestCwd, label);
+			if (isWt) {
+				worktrees.push({
+					id: wid,
+					workspaceId: wid,
+					name: label,
+					path: bestCwd,
+					repoId: wid,
+					branch: label,
+				});
+			}
+			else {
+				repos.push({
+					id: wid,
+					workspaceId: wid,
+					name: label,
+					path: bestCwd,
+					kind: 'workspace',
+					paneCount: Number(w.pane_count || panes.length || 0),
+					tabCount: Number(w.tab_count || 0),
+				});
+			}
+		}
+
+		// Merge configured directories for this env so bound paths without an open workspace remain selectable
+		let configuredTargets = [
+			_config?.defaults?.fallbackTarget,
+			...Object.values(_config?.bindings?.collections || {}),
+			...Object.values(_config?.bindings?.series || {}),
+			...Object.values(_config?.bindings?.items || {}),
+		].filter(t => t && normalizeEnvKey(t.env) === envKey && t.worktreePath);
+		for (let t of configuredTargets) {
+			if (seenPaths.has(t.worktreePath)) continue;
+			seenPaths.add(t.worktreePath);
+			let fallbackName = t.repoName || PathUtils.filename(t.worktreePath) || t.worktreePath;
+			repos.push({
+				id: `path:${t.worktreePath}`,
+				workspaceId: '',
+				name: fallbackName,
+				path: t.worktreePath,
+				kind: 'folder',
+			});
+		}
+
+		let agents = [
+			{ id: 'agy', name: 'Antigravity (agy)', default: true },
+			{ id: 'claude', name: 'Claude Code', default: false },
+			{ id: 'codex', name: 'Codex', default: false },
+			{ id: 'cc', name: 'cc (GPT-6.2 Sol)', default: false },
+			{ id: 'pi', name: 'pi', default: false },
+		];
 		let data = { env: envKey, fetchedAt: new Date().toISOString(), repos, worktrees, agents };
 		_discoveryCache.set(envKey, { ts: Date.now(), data });
 		return data;
@@ -1373,14 +1684,14 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 
 	async function getModels(env = '1002', { agent = '', refresh = false, backgroundRefresh = true } = {}) {
 		await ensureLoaded();
-		let envKey = String(env || 'local').trim();
+		let envKey = normalizeEnvKey(env);
 		let entry = _modelsCache[envKey] || null;
 		let isFresh = entry && entry.fetchedAt && (Date.now() - Date.parse(entry.fetchedAt)) < MODELS_TTL_MS;
 
 		const filterByAgent = (list) => {
 			if (!agent) return list;
-			let al = String(agent).trim().toLowerCase();
-			return list.filter(x => String(x.agent || '').toLowerCase() === al);
+			let al = normalizeAgentKind(agent);
+			return list.filter(x => normalizeAgentKind(x.agent) === al);
 		};
 
 		if (entry && !refresh) {
@@ -1396,24 +1707,36 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			};
 		}
 
-		// Cold or forced refresh
-		let res = await runOrca(['agent', 'models', '--json'], { env: envKey, timeoutMs: 45000 });
-		let list = Array.isArray(res?.result) ? res.result : (res?.result?.agents || []);
-		let normalized = list.map(item => ({
-			agent: item.agent,
-			error: item.error || null,
-			models: Array.isArray(item.models)
-				? item.models.map(m => ({
-					id: m.id,
-					label: m.label || m.id,
-					isDefault: !!m.isDefault,
-					defaultEffort: m.defaultEffort || m.declaredDefaultEffort || '',
-					efforts: Array.isArray(m.efforts)
-						? m.efforts.map(ef => typeof ef === 'string' ? { value: ef, label: ef } : { value: ef.value, label: ef.label || ef.value })
-						: [],
-				}))
-				: [],
-		}));
+		let agyModels = [];
+		let agyError = null;
+		try {
+			let raw = await runHostShell(envKey, 'agy models', { timeoutMs: 25000 });
+			agyModels = parseAgyModelsOutput(raw);
+		}
+		catch (e) {
+			agyError = e?.message || String(e);
+			// Fallback defaults when host is temporarily offline
+			agyModels = [
+				{ id: 'gemini-4-neon', label: 'Gemini Neon', isDefault: true, defaultEffort: 'high', efforts: [{ value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }, { value: 'xhigh', label: 'XHigh' }] },
+				{ id: 'gemini-4-carbon', label: 'Gemini Carbon', isDefault: false, defaultEffort: 'high', efforts: [{ value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }] },
+				{ id: 'claude-opus-5-5', label: 'Claude Opus 5.5', isDefault: false, defaultEffort: 'high', efforts: [{ value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }] },
+				{ id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', isDefault: false, defaultEffort: 'high', efforts: [{ value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }] },
+			];
+		}
+
+		let normalized = [
+			{ agent: 'agy', error: agyError, models: agyModels },
+			{
+				agent: 'cc',
+				error: null,
+				models: [
+					{ id: 'codex:gpt-6.2-sol', label: 'GPT-6.2 Sol (cc)', isDefault: true, defaultEffort: '', efforts: [] },
+				],
+			},
+			{ agent: 'claude', error: null, models: [] },
+			{ agent: 'codex', error: null, models: [] },
+			{ agent: 'pi', error: null, models: [] },
+		];
 		_modelsCache[envKey] = { fetchedAt: new Date().toISOString(), agents: normalized };
 		void persistModelsCache();
 		return {
@@ -1747,16 +2070,15 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			}
 		}
 
-		let agent = singleOverride?.agent || planProfileOverride?.agent || boundTarget.agent || presetProfile?.agent || _config.defaults.agent || 'antigravity';
-		// Mind strictly launches native Chat sessions everywhere (never Terminal)
-		let surface = 'chat';
+		let agent = normalizeAgentKind(singleOverride?.agent || planProfileOverride?.agent || boundTarget.agent || presetProfile?.agent || _config.defaults.agent || 'agy');
+		let surface = 'herdr';
 		let model = singleOverride?.model ?? planProfileOverride?.model ?? boundTarget.model ?? presetProfile?.model ?? _config.defaults.model ?? '';
 		let effort = singleOverride?.effort ?? planProfileOverride?.effort ?? boundTarget.effort ?? presetProfile?.effort ?? _config.defaults.effort ?? '';
 
-		// Guardrail 2: Orca CLI requires --model whenever --effort is passed
+		// Guardrail 2: ensure model is set whenever effort is passed
 		if (effort && !model) {
 			let cachedEnvModels = _modelsCache?.[env]?.agents || [];
-			let agentModels = cachedEnvModels.find(a => a.agent === agent)?.models || [];
+			let agentModels = cachedEnvModels.find(a => normalizeAgentKind(a.agent) === agent)?.models || [];
 			let defModel = agentModels.find(m => m.isDefault) || agentModels[0];
 			if (defModel?.id) {
 				model = defModel.id;
@@ -1765,7 +2087,6 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				model = _config.defaults.model;
 			}
 			else {
-				// Avoid CLI crash if no model can be determined
 				effort = '';
 			}
 		}
@@ -1791,26 +2112,27 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 
 	async function hydrateTargetFromDiscovery(target) {
 		if (!target?.env) return target;
-		if (target.repoId && target.worktreePath) return target;
+		if (target.workspaceId && target.worktreePath) return target;
 		try {
 			let disc = await discover(target.env);
 			let matchedRepo = null;
-			if (target.repoId) {
-				matchedRepo = disc.repos.find(r => r.id === target.repoId);
+			if (target.worktreePath) {
+				matchedRepo = disc.repos.find(r => r.path && r.path === target.worktreePath);
+			}
+			if (!matchedRepo && target.repoId) {
+				matchedRepo = disc.repos.find(r => r.id === target.repoId || r.workspaceId === target.repoId);
 			}
 			if (!matchedRepo && target.repoName) {
 				let ql = target.repoName.toLowerCase();
 				matchedRepo = disc.repos.find(r => r.name.toLowerCase() === ql)
-					|| disc.repos.find(r => r.path.toLowerCase().endsWith('/' + ql));
-			}
-			if (!matchedRepo && target.worktreePath) {
-				matchedRepo = disc.repos.find(r => r.path === target.worktreePath);
+					|| disc.repos.find(r => r.path && r.path.toLowerCase().endsWith('/' + ql));
 			}
 			if (matchedRepo) {
 				return {
 					...target,
-					repoId: matchedRepo.id,
-					repoName: matchedRepo.name,
+					repoId: matchedRepo.workspaceId || matchedRepo.id || target.repoId || '',
+					workspaceId: matchedRepo.workspaceId || target.workspaceId || '',
+					repoName: target.repoName || matchedRepo.name,
 					worktreePath: target.worktreePath || matchedRepo.path,
 				};
 			}
@@ -1943,15 +2265,19 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		if (!patch || typeof patch !== 'object') {
 			return { ok: true, config: _config };
 		}
-		if (patch.orcaBin && String(patch.orcaBin).trim()) {
-			_config.orcaBin = String(patch.orcaBin).trim();
+		if (patch.herdrBin && String(patch.herdrBin).trim()) {
+			_config.herdrBin = String(patch.herdrBin).trim();
 		}
 		if (patch.ui && typeof patch.ui === 'object') {
 			if (patch.ui.clickMode === 'instant' || patch.ui.clickMode === 'popover') {
 				_config.ui.clickMode = patch.ui.clickMode;
 			}
-			if (patch.ui.focusOrcaOnLaunch !== undefined) {
-				_config.ui.focusOrcaOnLaunch = Boolean(patch.ui.focusOrcaOnLaunch);
+			if (patch.ui.focusHerdrOnLaunch !== undefined || patch.ui.focusOrcaOnLaunch !== undefined) {
+				let v = patch.ui.focusHerdrOnLaunch !== undefined
+					? Boolean(patch.ui.focusHerdrOnLaunch)
+					: Boolean(patch.ui.focusOrcaOnLaunch);
+				_config.ui.focusHerdrOnLaunch = v;
+				_config.ui.focusOrcaOnLaunch = v;
 			}
 			if (patch.ui.autoCloseTabHours !== undefined && Number.isFinite(Number(patch.ui.autoCloseTabHours))) {
 				_config.ui.autoCloseTabHours = Math.max(0, Number(patch.ui.autoCloseTabHours));
@@ -2470,7 +2796,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			planId: planNode?.id || planId,
 		});
 		if (existing && !opts.forceNew) {
-			let err = new Error(`Active Orca session already running (${existing.title || existing.runId}).`);
+			let err = new Error(`Active Herdr session already running (${existing.title || existing.runId}).`);
 			err.code = 'ACTIVE_RUN_EXISTS';
 			err.status = 409;
 			err.activeRun = existing;
@@ -2520,9 +2846,13 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			title: sessionTitle,
 			promptPreview: prompt.slice(0, 320),
 			orcaSessionId: '',
+			sessionId: '',
+			workspaceId: target.workspaceId || '',
+			tabId: '',
+			paneId: '',
 			terminalHandle: '',
 			paneKey: '',
-			outcomeKind: '',
+			outcomeKind: 'herdr',
 			operationId: '',
 			state: 'dispatching',
 			lastMessage: '',
@@ -2548,10 +2878,12 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		emitStateChange({ reason: 'dispatching', run });
 		scheduleNextPollIfNeeded();
 
-		// Fire asynchronous Orca launch (or sticky session reuse!) without blocking caller
-		let focusOrca = opts.focus !== undefined ? !!opts.focus : !!_config.ui.focusOrcaOnLaunch;
+		// Fire asynchronous Herdr launch (or sticky pane reuse!) without blocking caller
+		let focusHerdr = opts.focus !== undefined
+			? !!opts.focus
+			: !!(_config.ui.focusHerdrOnLaunch || _config.ui.focusOrcaOnLaunch);
 		void executeLaunchAsync(run, target, prompt, {
-			focus: focusOrca,
+			focus: focusHerdr,
 			retryOperationId: opts.retryOperationId || '',
 			forceNew: !!opts.forceNew,
 			markInProgress: shouldMarkInProgress,
@@ -2564,11 +2896,38 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		};
 	}
 
+	async function waitForHerdrAgentReady(env, paneId, { maxWaitMs = 28000 } = {}) {
+		let deadline = Date.now() + maxWaitMs;
+		let lastErr = null;
+		while (Date.now() < deadline) {
+			let remaining = Math.max(2500, Math.min(12000, deadline - Date.now()));
+			try {
+				let w = await runHerdr(
+					['agent', 'wait', paneId, '--until', 'idle', '--until', 'done', '--until', 'blocked', '--timeout', String(remaining)],
+					{ env, timeoutMs: remaining + 4000 }
+				);
+				return w?.result?.agent || w?.result || { pane_id: paneId, agent_status: 'idle' };
+			}
+			catch (e) {
+				lastErr = e;
+				let code = String(e?.code || '').toLowerCase();
+				let msg = String(e?.message || '');
+				if (code === 'agent_not_found' || /agent target .* not found/i.test(msg)) {
+					await sleepMs(350);
+					continue;
+				}
+				throw e;
+			}
+		}
+		throw lastErr || new Error(`Herdr agent in pane ${paneId} did not become ready within ${maxWaitMs}ms`);
+	}
+
 	async function executeLaunchAsync(run, target, prompt, { focus = false, retryOperationId = '', forceNew = false, markInProgress = false, prevPlanStatus = '' } = {}) {
 		try {
+			let envKey = normalizeEnvKey(target.env);
 			let closedPreviousSessionId = '';
-			// 0. Check persisted sticky Chat session map: reuse the SAME Orca Chat Tab for iterative doc/card revisions!
-			//    Fallback: if mapping exists in sessions.json but session is gone in Orca, snapshot memory, drop it, and open a fresh Chat Tab with carryover context.
+			// 0. Check persisted 7-day sticky session map: reuse the SAME Herdr Pane/Tab for iterative doc/card revisions!
+			//    Fallback: if pane was manually closed or agent exited, snapshot memory, drop mapping, and open a fresh Tab with carryover context.
 			if (!forceNew && !retryOperationId) {
 				let sticky = findStickySession({
 					kind: run.kind,
@@ -2578,19 +2937,23 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 					env: target.env,
 				});
 				if (sticky?.entry?.orcaSessionId) {
-					let sid = sticky.entry.orcaSessionId;
+					let paneId = sticky.entry.paneId || sticky.entry.orcaSessionId;
 					try {
-						let showRes = await runOrca(['agent', 'show', `orca_session_id:${sid}`, '--json'], { env: target.env, timeoutMs: 8000 });
-						let remoteKind = String(showRes?.result?.kind || '').toLowerCase();
-						let places = showRes?.result?.places || [];
-						if (remoteKind !== 'terminal' && places.length > 0) {
-							await runOrca(['agent', 'send', `orca_session_id:${sid}`, prompt, '--json'], { env: target.env, timeoutMs: 20000 });
-							run.outcomeKind = 'chat';
-							run.orcaSessionId = sid;
-							run.terminalHandle = '';
+						let getRes = await runHerdr(['agent', 'get', paneId], { env: envKey, timeoutMs: 8000 });
+						let ag = getRes?.result?.agent || null;
+						let agStatus = String(ag?.agent_status || '').toLowerCase();
+						if (ag && agStatus !== 'blocked') {
+							await runHerdr(['agent', 'prompt', paneId, prompt], { env: envKey, timeoutMs: 20000 });
+							run.outcomeKind = 'herdr';
+							run.orcaSessionId = paneId;
+							run.sessionId = paneId;
+							run.paneId = paneId;
+							run.tabId = ag.tab_id || sticky.entry.tabId || '';
+							run.workspaceId = ag.workspace_id || sticky.entry.workspaceId || '';
+							run.terminalHandle = ag.terminal_id || '';
+							run.paneKey = paneId;
 							run.reusedSession = true;
-							run.worktreeId = places[0]?.worktreeId || sticky.entry.worktreeId || '';
-							run.paneKey = String(places[0]?.paneKey || '');
+							run.worktreeId = run.workspaceId || sticky.entry.worktreeId || '';
 							let reuseStore = window.ZoteroMindPlan?.getCachedState?.() || null;
 							let reuseSuperseded = isRunSupersededByPlanDone(run, buildPlanNodeMap(reuseStore));
 							run.state = reuseSuperseded ? 'done' : 'working';
@@ -2602,6 +2965,9 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 								run.autoCloseAt = new Date(Date.now() + closeHours * 3600 * 1000).toISOString();
 								run.autoCloseState = 'scheduled';
 							}
+							if (focus) {
+								void openInHerdr(run.runId);
+							}
 							await recordStickySession(run, { reused: true });
 							await recordLifecycleOnLaunch(run, { createdWorktree: false, target });
 							await persistRuns();
@@ -2609,31 +2975,33 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 							emitStateChange({ reason: reuseSuperseded ? 'plan-done' : 'working', run, reusedSession: true });
 							scheduleNextPollIfNeeded();
 							scheduleNextAutoCloseCheck();
-							showToast(`已复用原 Orca 对话 → ${run.env}（${run.title}）`, 'ok', 3600);
+							showToast(`已复用原 Herdr 会话 → ${run.env}（${run.title}）`, 'ok', 3600);
 							return;
 						}
 						else {
-							// Session manually closed or gone in Orca -> preserve memory snapshot for logical carryover into the fresh Chat Tab!
-							closedPreviousSessionId = sid;
-							let prevRun = (_runs || []).find(x => x.orcaSessionId === sid) || null;
+							// Pane gone or blocked -> preserve carryover snapshot before opening a fresh tab
+							closedPreviousSessionId = paneId;
+							let prevRun = (_runs || []).find(x => x.orcaSessionId === paneId) || null;
 							if (prevRun) await recordDocMemorySnapshot(prevRun, { reason: 'session-closed' });
-							if (_lifecycle?.tabs?.[sid]) {
-								_lifecycle.tabs[sid].gcState = 'closed';
-								_lifecycle.tabs[sid].lastGcNote = 'manually closed before next trigger';
+							if (_lifecycle?.tabs?.[paneId]) {
+								_lifecycle.tabs[paneId].gcState = 'closed';
+								_lifecycle.tabs[paneId].lastGcNote = agStatus === 'blocked' ? 'blocked before next trigger' : 'manually closed before next trigger';
 								await persistLifecycle();
 							}
-							await removeStickySessionById(sid, 'orca-missing');
+							await removeStickySessionById(paneId, agStatus === 'blocked' ? 'herdr-blocked' : 'herdr-missing');
 						}
 					}
 					catch (reuseErr) {
-						Zotero.debug(`[MindOrca] sticky session reuse skipped (${sid}): ${reuseErr?.message || reuseErr}`);
-						closedPreviousSessionId = sid;
-						await removeStickySessionById(sid, 'reuse-failed');
+						Zotero.debug(`[MindHerdr] sticky session reuse skipped (${paneId}): ${reuseErr?.message || reuseErr}`);
+						closedPreviousSessionId = paneId;
+						let prevRun = (_runs || []).find(x => x.orcaSessionId === paneId) || null;
+						if (prevRun) await recordDocMemorySnapshot(prevRun, { reason: 'session-closed' }).catch(() => {});
+						await removeStickySessionById(paneId, 'reuse-failed');
 					}
 				}
 			}
 
-			// Cross-tab PDF logical carryover: when opening a fresh Chat Tab for an existing PDF series, inject prior revision memory automatically
+			// Cross-tab PDF logical carryover: inject prior revision memory when opening a fresh Tab for an existing PDF series
 			let effectivePrompt = prompt;
 			if ((run.preset === 'pdf-revise' || run.kind === 'doc') && !effectivePrompt.includes('## 前序修订上下文')) {
 				let carryover = buildCarryoverContextForDoc({
@@ -2653,104 +3021,132 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				}
 			}
 
-			let disc = await discover(target.env).catch(() => null);
+			let disc = await discover(envKey, { refresh: true }).catch(() => ({ repos: [], worktrees: [] }));
+			let desiredCwd = String(target.worktreePath || '/Users/anner').trim() || '/Users/anner';
+			let repoLabel = String(target.repoName || PathUtils.filename(desiredCwd) || 'work').trim();
+
+			let workspaceId = '';
+			let tabId = '';
+			let paneId = '';
+			let terminalId = '';
+			let effectiveWorktreePath = desiredCwd;
 			let matchedWt = null;
-			let useWorktreeCreate = false;
+			let createdWorktree = false;
 
-			if (disc && run.worktreeSlug && target.repoId) {
-				matchedWt = disc.worktrees.find(w =>
-					w.repoId === target.repoId
-					&& (w.name === run.worktreeSlug || w.path.endsWith('/' + run.worktreeSlug))
+			// 1. Resolve or create Workspace / Isolated Git Worktree + fresh named Tab
+			if (run.worktreeSlug) {
+				let slugLower = String(run.worktreeSlug).trim().toLowerCase();
+				matchedWt = (disc.worktrees || []).find(w =>
+					(w.name && w.name.toLowerCase() === slugLower)
+					|| (w.path && w.path.toLowerCase().endsWith('/' + slugLower))
 				);
-				if (!matchedWt) {
-					let repoObj = disc.repos.find(r => r.id === target.repoId);
-					if (repoObj && repoObj.kind === 'git') {
-						useWorktreeCreate = true;
-					}
-				}
-			}
-
-			const buildChatLaunchArgs = (effortOverride = target.effort) => {
-				if (useWorktreeCreate) {
-					let args = ['worktree', 'create', '--repo', `id:${target.repoId}`, '--name', run.worktreeSlug, '--agent', target.agent, '--no-parent', '--surface', 'chat', '--prompt', effectivePrompt, '--json'];
-					if (target.model) {
-						args.push('--model', target.model);
-						if (effortOverride) args.push('--effort', effortOverride);
-					}
-					if (focus) args.push('--activate');
-					if (retryOperationId) args.push('--retry-launch', retryOperationId);
-					return { args, timeoutMs: 45000 };
-				}
-				let wtSelector = '';
-				if (matchedWt?.id) {
-					wtSelector = `id:${matchedWt.id}`;
-				}
-				else if (target.repoId && target.worktreePath) {
-					wtSelector = `id:${target.repoId}::${target.worktreePath}`;
-				}
-				else if (target.worktreePath) {
-					wtSelector = `path:${target.worktreePath}`;
-				}
-				let args = ['agent', 'launch', '--agent', target.agent, '--surface', 'chat', '--prompt', effectivePrompt, '--json'];
-				if (wtSelector) args.push('--worktree', wtSelector);
-				if (target.model) {
-					args.push('--model', target.model);
-					if (effortOverride) args.push('--effort', effortOverride);
-				}
-				if (focus) args.push('--focus');
-				if (retryOperationId) args.push('--retry-launch', retryOperationId);
-				return { args, timeoutMs: 35000 };
-			};
-
-			// Strictly Chat-only launch: remote hosts (1002/1003) invoke their own local Orca CLI over SSH so Orca opens
-			// a native structured Chat Tab synced into 1001 Orca Desktop; never silently fall back to Terminal.
-			const invokeChatLaunch = async (effortVal) => {
-				let chatReq = buildChatLaunchArgs(effortVal);
-				if (target.env && target.env !== 'local') {
-					return runRemoteHostOrca(target.env, chatReq.args, { timeoutMs: chatReq.timeoutMs });
-				}
-				return runOrca(chatReq.args, { env: 'local', timeoutMs: chatReq.timeoutMs });
-			};
-
-			let res;
-			try {
-				res = await invokeChatLaunch(target.effort);
-			}
-			catch (launchErr) {
-				let msg = String(launchErr?.message || '');
-				// Auto-downgrade unsupported effort (e.g. xhigh -> high, or omit effort if model takes none)
-				if (/does not support effort|unsupported.*effort/i.test(msg) && target.effort) {
-					let fallbackEffort = target.effort === 'xhigh' ? 'high' : '';
-					Zotero.debug(`[MindOrca] model ${target.model} rejected effort "${target.effort}", retrying with "${fallbackEffort || 'default'}"`);
-					target.effort = fallbackEffort;
-					run.effort = fallbackEffort;
-					res = await invokeChatLaunch(fallbackEffort);
+				if (matchedWt?.workspaceId) {
+					workspaceId = matchedWt.workspaceId;
+					effectiveWorktreePath = matchedWt.path || desiredCwd;
 				}
 				else {
-					throw launchErr;
+					// Attempt to create an isolated Git worktree workspace natively via Herdr
+					let baseWs = (disc.repos || []).find(r =>
+						r.workspaceId && ((r.path && r.path === desiredCwd) || (r.name && r.name.toLowerCase() === repoLabel.toLowerCase()))
+					);
+					try {
+						let wtArgs = ['worktree', 'create', '--cwd', desiredCwd, '--branch', run.worktreeSlug, '--label', run.worktreeSlug, '--no-focus'];
+						if (baseWs?.workspaceId) {
+							wtArgs.push('--workspace', baseWs.workspaceId);
+						}
+						let wtRes = await runHerdr(wtArgs, { env: envKey, timeoutMs: 30000 });
+						let wtCreated = wtRes?.result || {};
+						workspaceId = wtCreated.workspace?.workspace_id || '';
+						tabId = wtCreated.tab?.tab_id || '';
+						paneId = wtCreated.root_pane?.pane_id || '';
+						terminalId = wtCreated.root_pane?.terminal_id || '';
+						effectiveWorktreePath = wtCreated.root_pane?.cwd || desiredCwd;
+						createdWorktree = Boolean(workspaceId);
+						if (tabId && run.title) {
+							void runHerdr(['tab', 'rename', tabId, run.title], { env: envKey, timeoutMs: 8000 }).catch(() => {});
+						}
+					}
+					catch (wtErr) {
+						Zotero.debug(`[MindHerdr] worktree create fallback to workspace (${run.worktreeSlug}): ${wtErr?.message || wtErr}`);
+					}
 				}
 			}
 
-			let outcome = res?.result?.outcome || res?.result?.launch?.outcome || {};
-			let outcomeKind = String(outcome.kind || '').toLowerCase();
-			let rawHandle = String(outcome.handle || '').trim();
-			let sessionId = extractSessionIdFromLaunch(res);
-			let cleanSessionId = String(sessionId || '')
-				.replace(/^orca_session_id:/, '')
-				.replace(/^structured-agent-session-/, '');
-			let isTerminal = outcomeKind === 'terminal' || rawHandle.startsWith('term_') || cleanSessionId.startsWith('term_');
-
-			if (isTerminal || !cleanSessionId) {
-				let receiptDetail = res?.result?.receipt?.detail || '';
-				throw new Error(receiptDetail || `Orca Chat launch on ${target.env} did not return a structured chat session (kind=${outcomeKind || 'unknown'}).`);
+			if (!paneId) {
+				if (!workspaceId) {
+					let matchedWs = (disc.repos || []).find(r => r.workspaceId && r.path && r.path === desiredCwd)
+						|| (disc.repos || []).find(r => r.workspaceId && r.name && r.name.toLowerCase() === repoLabel.toLowerCase())
+						|| (desiredCwd === '/Users/anner' ? (disc.repos || []).find(r => r.workspaceId && r.name === '~') : null);
+					if (matchedWs?.workspaceId) {
+						workspaceId = matchedWs.workspaceId;
+					}
+					else {
+						let wsCreateRes = await runHerdr(
+							['workspace', 'create', '--cwd', desiredCwd, '--label', repoLabel, '--no-focus'],
+							{ env: envKey, timeoutMs: 15000 }
+						);
+						let wsData = wsCreateRes?.result || {};
+						workspaceId = wsData.workspace?.workspace_id || '';
+						tabId = wsData.tab?.tab_id || '';
+						paneId = wsData.root_pane?.pane_id || '';
+						terminalId = wsData.root_pane?.terminal_id || '';
+						if (tabId && run.title) {
+							void runHerdr(['tab', 'rename', tabId, run.title], { env: envKey, timeoutMs: 8000 }).catch(() => {});
+						}
+					}
+				}
+				if (!paneId) {
+					let tabArgs = ['tab', 'create', '--workspace', workspaceId, '--cwd', effectiveWorktreePath, '--label', run.title || 'Mind Task', '--no-focus'];
+					let tabRes = await runHerdr(tabArgs, { env: envKey, timeoutMs: 15000 });
+					let tabData = tabRes?.result || {};
+					tabId = tabData.tab?.tab_id || '';
+					paneId = tabData.root_pane?.pane_id || '';
+					terminalId = tabData.root_pane?.terminal_id || '';
+				}
 			}
 
-			run.outcomeKind = 'chat';
-			run.orcaSessionId = cleanSessionId;
-			run.terminalHandle = '';
-			run.paneKey = String(outcome.paneKey || '');
+			if (!paneId) {
+				throw new Error(`Herdr failed to allocate a pane on ${envKey} (${desiredCwd}).`);
+			}
 
-			run.worktreeId = res?.result?.worktreeId || matchedWt?.id || (target.repoId && target.worktreePath ? `${target.repoId}::${target.worktreePath}` : '');
+			// 2. Start interactive agent CLI inside the fresh login zsh pane (preserves PATH, proxy & aliases!)
+			let launchCmd = buildAgentLaunchCommand(target);
+			await runHerdr(['pane', 'run', paneId, launchCmd], { env: envKey, timeoutMs: 15000 });
+
+			let readyAgent = null;
+			try {
+				readyAgent = await waitForHerdrAgentReady(envKey, paneId, { maxWaitMs: 28000 });
+			}
+			catch (waitErr) {
+				// Auto-downgrade effort (e.g. xhigh -> high -> default) if agy rejected an unsupported effort level
+				if (normalizeAgentKind(target.agent) === 'agy' && target.effort) {
+					let fallbackEffort = target.effort === 'xhigh' ? 'high' : '';
+					Zotero.debug(`[MindHerdr] agent startup retry with effort "${fallbackEffort || 'default'}" after: ${waitErr?.message || waitErr}`);
+					target.effort = fallbackEffort;
+					run.effort = fallbackEffort;
+					let retryCmd = buildAgentLaunchCommand(target);
+					await runHerdr(['pane', 'run', paneId, retryCmd], { env: envKey, timeoutMs: 15000 });
+					readyAgent = await waitForHerdrAgentReady(envKey, paneId, { maxWaitMs: 28000 });
+				}
+				else {
+					throw waitErr;
+				}
+			}
+
+			// 3. Deliver full prompt atomically via Herdr's bracketed-paste `agent prompt`
+			await runHerdr(['agent', 'prompt', paneId, effectivePrompt], { env: envKey, timeoutMs: 20000 });
+
+			run.outcomeKind = 'herdr';
+			run.orcaSessionId = paneId;
+			run.sessionId = paneId;
+			run.paneId = paneId;
+			run.tabId = readyAgent?.tab_id || tabId;
+			run.workspaceId = readyAgent?.workspace_id || workspaceId;
+			run.terminalHandle = readyAgent?.terminal_id || terminalId;
+			run.paneKey = paneId;
+			run.worktreeId = run.workspaceId;
+			run.worktreePath = effectiveWorktreePath;
+
 			let launchStore = window.ZoteroMindPlan?.getCachedState?.() || null;
 			let launchSuperseded = isRunSupersededByPlanDone(run, buildPlanNodeMap(launchStore));
 			run.state = launchSuperseded ? 'done' : 'working';
@@ -2763,23 +3159,20 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				run.autoCloseState = 'scheduled';
 			}
 
-			// Immediately rename Orca Chat Tab to the clean human-readable title (matching Plan card title!)
-			if (run.title && run.orcaSessionId) {
-				void runOrca(['chat', 'rename', '--session', run.orcaSessionId, '--name', run.title, '--json'], {
-					env: target.env,
-					timeoutMs: 10000,
-				}).catch((e) => Zotero.debug(`[MindOrca] chat rename skipped: ${e?.message || e}`));
+			if (focus) {
+				void openInHerdr(run.runId);
 			}
 
+			_discoveryCache.delete(envKey);
 			await recordStickySession(run, { reused: false });
-			await recordLifecycleOnLaunch(run, { createdWorktree: useWorktreeCreate, matchedWorktree: matchedWt, target });
+			await recordLifecycleOnLaunch(run, { createdWorktree, matchedWorktree: matchedWt, target: { ...target, worktreePath: effectiveWorktreePath } });
 			await persistRuns();
 			await syncRunToPlanNode(run, { markInProgress: !launchSuperseded && markInProgress });
 			emitStateChange({ reason: launchSuperseded ? 'plan-done' : 'working', run });
 			scheduleNextPollIfNeeded();
 			scheduleNextAutoCloseCheck();
 			let carryHint = run.usedCarryover ? '（已自动续接前序修订上下文）' : '';
-			showToast(`已启动 Orca 对话 → ${run.env}（${run.title}）${carryHint}`, 'ok', 3800);
+			showToast(`已启动 Herdr 会话 → ${run.env}（${run.title}）${carryHint}`, 'ok', 3800);
 		}
 		catch (e) {
 			run.state = 'error';
@@ -2787,27 +3180,25 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			if (e?.operationId) run.operationId = e.operationId;
 			run.updatedAt = new Date().toISOString();
 			await persistRuns();
-			// Never leave a Plan card stuck in `in_progress` when Orca launch failed with no live session
 			let revertStatus = (!run.orcaSessionId && prevPlanStatus && prevPlanStatus !== 'in_progress') ? prevPlanStatus : '';
 			await syncRunToPlanNode(run, { revertToStatus: revertStatus });
 			emitStateChange({ reason: 'error', run });
 			scheduleNextPollIfNeeded();
-			showToast(`Orca Chat 启动失败（${run.env}）：${run.error.slice(0, 140)}`, 'err', 5500);
+			showToast(`Herdr 会话启动失败（${run.env}）：${run.error.slice(0, 140)}`, 'err', 5500);
 		}
 	}
 
-	async function sendToRun(runId, text, { now = false } = {}) {
+	async function sendToRun(runId, text) {
 		await ensureLoaded();
-		let run = _runs.find(r => r.runId === runId || r.orcaSessionId === runId);
+		let run = _runs.find(r => r.runId === runId || r.orcaSessionId === runId || r.paneId === runId);
 		if (!run) throw new Error(`Run not found: ${runId}`);
 		let msg = String(text || '').trim();
 		if (!msg) throw new Error('Message text is required.');
-		if (!run.orcaSessionId) {
-			throw new Error('This run has no active Orca Chat session yet.');
+		let paneId = run.paneId || run.orcaSessionId;
+		if (!paneId) {
+			throw new Error('This run has no active Herdr pane yet.');
 		}
-		let args = ['agent', 'send', `orca_session_id:${run.orcaSessionId}`, msg, '--json'];
-		if (now) args.push('--now');
-		let res = await runOrca(args, { env: run.env, timeoutMs: 20000 });
+		let res = await runHerdr(['agent', 'prompt', paneId, msg], { env: run.env, timeoutMs: 20000 });
 		run.state = 'working';
 		run.closedByPlanDone = false;
 		run.userReopenedAfterDone = true;
@@ -2820,34 +3211,64 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		return { ok: true, run, result: res?.result || res };
 	}
 
-	async function readRun(runId, { limit = 10 } = {}) {
+	async function readRun(runId, { limit = 10, lines = 120 } = {}) {
 		await ensureLoaded();
-		let run = _runs.find(r => r.runId === runId || r.orcaSessionId === runId);
+		let run = _runs.find(r => r.runId === runId || r.orcaSessionId === runId || r.paneId === runId);
 		if (!run) throw new Error(`Run not found: ${runId}`);
-		if (run.orcaSessionId) {
-			let res = await runOrca(['agent', 'read', `orca_session_id:${run.orcaSessionId}`, '--limit', String(limit || 10), '--json'], {
-				env: run.env,
-				timeoutMs: 15000,
-			});
-			return { ok: true, run, data: res?.result || res };
+		let paneId = run.paneId || run.orcaSessionId;
+		if (paneId) {
+			let readLines = Math.max(40, Math.min(400, Number(lines) || (Number(limit) || 10) * 12));
+			let res = await runHerdr(
+				['agent', 'read', paneId, '--source', 'recent-unwrapped', '--lines', String(readLines)],
+				{ env: run.env, timeoutMs: 15000 }
+			);
+			let rawText = String(res?.text || res?.result?.text || res?.result || '');
+			let snippet = extractLastAssistantSnippet(rawText);
+			if (snippet && snippet !== run.lastMessage) {
+				run.lastMessage = snippet.slice(0, 600);
+				void persistRuns();
+			}
+			return {
+				ok: true,
+				run,
+				text: snippet,
+				rawText,
+				data: {
+					messages: snippet ? [{ role: 'assistant', text: snippet }] : [],
+					rawText,
+				},
+			};
 		}
-		return { ok: true, run, messages: [] };
+		return { ok: true, run, text: '', messages: [] };
 	}
 
-	async function openInOrca(runId = null) {
+	async function openInHerdr(runId = null) {
 		await ensureLoaded();
-		try {
-			await Zotero.Utilities.Internal.exec('/usr/bin/open', ['-a', 'Orca']);
-		}
-		catch (_) {}
 		if (runId) {
-			let run = _runs.find(r => r.runId === runId || r.orcaSessionId === runId);
-			if (run?.worktreeId) {
-				void runOrca(['worktree', 'activate', '--worktree', `id:${run.worktreeId}`, '--json'], { env: run.env, timeoutMs: 8000 }).catch(() => {});
+			let run = _runs.find(r => r.runId === runId || r.orcaSessionId === runId || r.paneId === runId);
+			let paneId = run?.paneId || run?.orcaSessionId;
+			let tabId = run?.tabId;
+			if (paneId) {
+				try {
+					await runHerdr(['agent', 'focus', paneId], { env: run.env, timeoutMs: 8000 });
+				}
+				catch (_) {
+					if (tabId) {
+						void runHerdr(['tab', 'focus', tabId], { env: run.env, timeoutMs: 8000 }).catch(() => {});
+					}
+				}
+			}
+			else if (tabId) {
+				void runHerdr(['tab', 'focus', tabId], { env: run.env, timeoutMs: 8000 }).catch(() => {});
 			}
 		}
+		try {
+			await Zotero.Utilities.Internal.exec('/usr/bin/open', ['-a', 'Ghostty']);
+		}
+		catch (_) {}
 		return { ok: true };
 	}
+	const openInOrca = openInHerdr;
 
 	// ---- 12h Auto-Close Tab Callback & Restart-Persistent Scheduler ----
 
@@ -2922,21 +3343,34 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 
 	async function closeRunTab(runId, { reason = 'auto-close-12h' } = {}) {
 		await ensureLoaded();
-		let run = _runs.find(r => r.runId === runId || r.orcaSessionId === runId);
+		let run = _runs.find(r => r.runId === runId || r.orcaSessionId === runId || r.paneId === runId);
 		if (!run) return { ok: false, outcome: 'not_found' };
 		let nowIso = new Date().toISOString();
+		let paneId = run.paneId || run.orcaSessionId;
+		let tabId = run.tabId || '';
 
-		// Structured Chat Tab: check if manually closed via `agent show`; if still open, try `chat close` when supported
-		if (run.orcaSessionId) {
+		if (paneId || tabId) {
 			try {
-				let showRes = await runOrca(['agent', 'show', `orca_session_id:${run.orcaSessionId}`, '--json'], { env: run.env, timeoutMs: 10000 });
-				let places = showRes?.result?.places || [];
-				if (!places.length) {
+				let ag = null;
+				if (paneId) {
+					try {
+						let getRes = await runHerdr(['agent', 'get', paneId], { env: run.env, timeoutMs: 8000 });
+						ag = getRes?.result?.agent || null;
+						if (ag?.tab_id && !tabId) tabId = ag.tab_id;
+					}
+					catch (getErr) {
+						let code = String(getErr?.code || '').toLowerCase();
+						if (code !== 'agent_not_found' && !/not found/i.test(String(getErr?.message || ''))) {
+							throw getErr;
+						}
+					}
+				}
+				if (!ag && !tabId) {
 					let wasActive = ACTIVE_STATES.has(run.state);
 					run.autoCloseState = 'already_closed';
 					run.autoClosedAt = nowIso;
 					if (wasActive) run.state = 'stale';
-					await removeStickySessionById(run.orcaSessionId, 'already-closed');
+					await removeStickySessionById(paneId, 'already-closed');
 					await persistRuns();
 					if (wasActive && run.planId) await syncRunToPlanNode(run);
 					emitAutoCloseEvent({ runId: run.runId, outcome: 'already_closed', reason, title: run.title });
@@ -2945,35 +3379,25 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 					}
 					return { ok: true, outcome: 'already_closed' };
 				}
-				let remoteState = String(places[0]?.state || '').toLowerCase();
-				if (reason === 'auto-close-12h' && (remoteState === 'working' || remoteState === 'running')) {
+				let remoteState = String(ag?.agent_status || '').toLowerCase();
+				if (reason === 'auto-close-12h' && (remoteState === 'working' || remoteState === 'blocked')) {
 					run.autoCloseAt = new Date(Date.now() + 3600 * 1000).toISOString();
 					await persistRuns();
 					return { ok: true, outcome: 'deferred_working' };
 				}
-				// Attempt official `orca chat close` if a newer Orca CLI version exposes it
-				try {
-					await runOrca(['chat', 'close', '--session', run.orcaSessionId, '--json'], { env: run.env, timeoutMs: 10000 });
-					run.autoCloseState = 'closed';
-					run.autoClosedAt = nowIso;
-					await removeStickySessionById(run.orcaSessionId, reason);
-					await persistRuns();
-					emitStateChange({ reason: 'auto-close', run });
-					emitAutoCloseEvent({ runId: run.runId, outcome: 'closed', reason, title: run.title });
-					return { ok: true, outcome: 'closed' };
+				if (tabId) {
+					await runHerdr(['tab', 'close', tabId], { env: run.env, timeoutMs: 10000 }).catch(() => {});
 				}
-				catch (closeErr) {
-					let cmsg = String(closeErr?.message || '');
-					if (/unknown command|invalid_argument/i.test(cmsg)) {
-						// Orca CLI v1.4.316 does not yet expose `orca chat close`; mark cleanly without retry storm
-						run.autoCloseState = 'cli_unsupported';
-						run.autoClosedAt = nowIso;
-						await persistRuns();
-						emitAutoCloseEvent({ runId: run.runId, outcome: 'cli_unsupported', reason, title: run.title });
-						return { ok: false, outcome: 'cli_unsupported', error: cmsg };
-					}
-					throw closeErr;
+				else if (paneId) {
+					await runHerdr(['pane', 'close', paneId], { env: run.env, timeoutMs: 10000 }).catch(() => {});
 				}
+				run.autoCloseState = 'closed';
+				run.autoClosedAt = nowIso;
+				await removeStickySessionById(paneId || tabId, reason);
+				await persistRuns();
+				emitStateChange({ reason: 'auto-close', run });
+				emitAutoCloseEvent({ runId: run.runId, outcome: 'closed', reason, title: run.title });
+				return { ok: true, outcome: 'closed' };
 			}
 			catch (e) {
 				run.autoCloseAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
@@ -3053,42 +3477,41 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			if (includeWorktrees) {
 				let envsToScan = new Set(['local', '1002']);
 				for (let wt of Object.values(_lifecycle?.worktrees || {})) {
-					if (wt?.env) envsToScan.add(wt.env);
+					if (wt?.env) envsToScan.add(normalizeEnvKey(wt.env));
 				}
 				let discoveredByEnv = new Map();
 				for (let env of envsToScan) {
 					try {
-						let wtRes = await runOrca(['worktree', 'list', '--json'], { env, timeoutMs: 10000 });
-						let list = wtRes?.result?.worktrees || wtRes?.result?.workspaces || [];
-						discoveredByEnv.set(env, list);
+						let disc = await discover(env, { refresh: true });
+						discoveredByEnv.set(env, disc?.worktrees || []);
 					}
 					catch (_) {
 						discoveredByEnv.set(env, []);
 					}
 				}
 
-				// Build candidate list from discovered isolated `/orca/workspaces/*` worktrees
 				let candidates = [];
 				let seenWtIds = new Set();
 				for (let [env, list] of discoveredByEnv.entries()) {
 					for (let w of list) {
 						let wtPath = String(w.path || '').trim();
 						let wtName = String(w.name || wtPath.split('/').pop() || '').trim();
-						let wtId = String(w.id || (w.repoId && wtPath ? `${w.repoId}::${wtPath}` : '')).trim();
+						let wtId = String(w.workspaceId || w.id || '').trim();
 						if (!isIsolatedManagedWorktreePath(wtPath, wtName)) continue; // Hard guard: NEVER touch main repo roots!
 						if (!wtId || seenWtIds.has(`${env}::${wtId}`)) continue;
 						seenWtIds.add(`${env}::${wtId}`);
 
 						let lcEntry = Object.values(_lifecycle?.worktrees || {}).find(x =>
-							x && x.env === env && (x.worktreeId === wtId || x.worktreePath === wtPath || (x.worktreeSlug && x.worktreeSlug === wtName))
+							x && normalizeEnvKey(x.env) === env && (x.workspaceId === wtId || x.worktreeId === wtId || x.worktreePath === wtPath || (x.worktreeSlug && x.worktreeSlug === wtName))
 						) || null;
 						candidates.push({
 							env,
+							workspaceId: wtId,
 							worktreeId: wtId,
 							worktreeSlug: wtName,
 							worktreePath: wtPath,
-							branch: String(w.branch || '').replace(/^refs\/heads\//, ''),
-							repoId: String(w.repoId || lcEntry?.repoId || ''),
+							branch: String(w.branch || wtName).replace(/^refs\/heads\//, ''),
+							repoId: String(w.repoId || lcEntry?.repoId || wtId),
 							lcEntry,
 						});
 					}
@@ -3140,12 +3563,15 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 						}
 					}
 
-					// Gate 2: Check for active Orca sessions inside this worktree
+					// Gate 2: Check for active Herdr agent panes inside this worktree workspace
 					let activeSessions = [];
 					try {
-						let alRes = await runOrca(['agent', 'list', '--worktree', `id:${cand.worktreeId}`, '--json'], { env: cand.env, timeoutMs: 10000 });
-						let agents = alRes?.result?.agents || alRes?.result?.items || [];
-						activeSessions = agents.filter(a => ['working', 'running', 'waiting', 'blocked'].includes(String(a.state || '').toLowerCase()));
+						let alRes = await runHerdr(['agent', 'list'], { env: cand.env, timeoutMs: 10000 });
+						let agents = alRes?.result?.agents || [];
+						activeSessions = agents.filter(a =>
+							a.workspace_id === cand.workspaceId
+							&& ['working', 'blocked'].includes(String(a.agent_status || '').toLowerCase())
+						);
 					}
 					catch (_) {}
 					if (activeSessions.length > 0) {
@@ -3168,10 +3594,10 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 
 					if (dryRun) continue;
 
-					// Gate 3: Safe Orca native removal (NEVER --force; --delete-branch only deletes proven-merged branches)
+					// Gate 3: Safe Herdr native worktree removal (NEVER --force; git rejects dirty checkouts!)
 					try {
-						let rmRes = await runOrca(
-							['worktree', 'rm', '--worktree', `id:${cand.worktreeId}`, '--delete-branch', '--json'],
+						await runHerdr(
+							['worktree', 'remove', '--workspace', cand.workspaceId],
 							{ env: cand.env, timeoutMs: 25000 }
 						);
 						let wtKey = lifecycleWorktreeKey(cand.env, cand.repoId, cand.worktreeSlug);
@@ -3179,17 +3605,17 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 							...(cand.lcEntry || {}),
 							env: cand.env,
 							repoId: cand.repoId,
+							workspaceId: cand.workspaceId,
 							worktreeId: cand.worktreeId,
 							worktreeSlug: cand.worktreeSlug,
 							worktreePath: cand.worktreePath,
 							gcState: 'removed',
 							removedAt: nowIso,
 							lastGcAt: nowIso,
-							lastGcNote: `branchDeleteOutcome=${rmRes?.result?.branchDeleteOutcome || 'unknown'}`,
+							lastGcNote: 'herdr worktree removed',
 						};
-						// Also close any lifecycle tabs & sticky sessions owned by this removed worktree
 						for (let [sid, tab] of Object.entries(_lifecycle.tabs || {})) {
-							if (tab && tab.worktreeId === cand.worktreeId && tab.gcState !== 'closed') {
+							if (tab && (tab.workspaceId === cand.workspaceId || tab.worktreeId === cand.worktreeId) && tab.gcState !== 'closed') {
 								tab.gcState = 'closed';
 								tab.lastGcAt = nowIso;
 								tab.lastGcNote = 'closed with removed worktree';
@@ -3199,9 +3625,10 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 						report.worktrees.removed.push({
 							env: cand.env,
 							worktreeSlug: cand.worktreeSlug,
-							branchDeleted: !!rmRes?.result?.branchDeleted,
-							branchDeleteOutcome: rmRes?.result?.branchDeleteOutcome || '',
+							branchDeleted: false,
+							branchDeleteOutcome: 'herdr_removed',
 						});
+						_discoveryCache.delete(cand.env);
 					}
 					catch (rmErr) {
 						let msg = String(rmErr?.message || rmErr).slice(0, 260);
@@ -3333,68 +3760,70 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 
 					if (dryRun) continue;
 
-					// Execute reclaim on eligible tab
+					// Execute native Herdr tab reclaim on eligible tab
 					try {
-						let showRes = await runOrca(['agent', 'show', `orca_session_id:${sid}`, '--json'], { env: tab.env, timeoutMs: 8000 });
-						let places = showRes?.result?.places || [];
-						let linkedRun = (_runs || []).find(r => r.orcaSessionId === sid) || null;
-						if (!places.length) {
+						let paneId = tab.paneId || sid;
+						let tabId = tab.tabId || '';
+						let linkedRun = (_runs || []).find(r => r.orcaSessionId === sid || r.paneId === paneId) || null;
+						let ag = null;
+						try {
+							let getRes = await runHerdr(['agent', 'get', paneId], { env: tab.env, timeoutMs: 8000 });
+							ag = getRes?.result?.agent || null;
+							if (ag?.tab_id && !tabId) tabId = ag.tab_id;
+						}
+						catch (getErr) {
+							let code = String(getErr?.code || '').toLowerCase();
+							if (code !== 'agent_not_found' && !/not found/i.test(String(getErr?.message || ''))) {
+								throw getErr;
+							}
+						}
+						if (!ag) {
 							if (isPdf && linkedRun) await recordDocMemorySnapshot(linkedRun, { reason: 'gc-already-closed' });
 							await removeStickySessionById(sid, 'gc-already-closed');
 							tab.gcState = 'closed';
 							tab.lastGcAt = nowIso;
-							tab.lastGcNote = `${eligibleReason}（桌面端已关闭）`;
+							tab.lastGcNote = `${eligibleReason}（Herdr 中已关闭）`;
 							if (linkedRun) {
 								linkedRun.autoCloseState = 'already_closed';
 								linkedRun.autoClosedAt = nowIso;
 							}
-							report.tabs.closed.push({ orcaSessionId: sid, title: tab.title, outcome: 'already_closed' });
+							report.tabs.closed.push({ orcaSessionId: sid, tabId, title: tab.title, outcome: 'already_closed' });
 							continue;
 						}
-						let remoteState = String(places[0]?.state || '').toLowerCase();
-						if (['working', 'running', 'waiting', 'blocked'].includes(remoteState)) {
+						let remoteState = String(ag.agent_status || '').toLowerCase();
+						if (['working', 'blocked'].includes(remoteState)) {
 							tab.protectUntil = new Date(now + 2 * 3600 * 1000).toISOString();
 							tab.lastGcAt = nowIso;
 							tab.lastGcNote = `deferred (${remoteState})`;
-							report.tabs.deferredWorking.push({ orcaSessionId: sid, title: tab.title, remoteState });
+							report.tabs.deferredWorking.push({ orcaSessionId: sid, tabId, title: tab.title, remoteState });
 							continue;
 						}
-						// Capture carryover memory before releasing sticky session
 						if (isPdf && linkedRun) {
-							if (places[0]?.lastAssistantMessage && !linkedRun.lastMessage) {
-								linkedRun.lastMessage = String(places[0].lastAssistantMessage).slice(0, 600);
+							if (!linkedRun.lastMessage) {
+								try {
+									let rd = await runHerdr(['agent', 'read', paneId, '--source', 'recent-unwrapped', '--lines', '90'], { env: tab.env, timeoutMs: 8000 });
+									let snip = extractLastAssistantSnippet(rd?.text || rd?.result || '');
+									if (snip) linkedRun.lastMessage = snip.slice(0, 600);
+								}
+								catch (_) {}
 							}
 							await recordDocMemorySnapshot(linkedRun, { reason: 'gc-reclaim' });
 						}
 						await removeStickySessionById(sid, 'gc-reclaim');
-						// Attempt native `orca chat close` (works seamlessly once Orca CLI adds it)
-						try {
-							await runOrca(['chat', 'close', '--session', sid, '--json'], { env: tab.env, timeoutMs: 10000 });
-							tab.gcState = 'closed';
-							tab.lastGcAt = nowIso;
-							tab.lastGcNote = `${eligibleReason}（已自动关闭 Tab）`;
-							if (linkedRun) {
-								linkedRun.autoCloseState = 'closed';
-								linkedRun.autoClosedAt = nowIso;
-							}
-							report.tabs.closed.push({ orcaSessionId: sid, title: tab.title, outcome: 'closed' });
+						if (tabId) {
+							await runHerdr(['tab', 'close', tabId], { env: tab.env, timeoutMs: 10000 });
 						}
-						catch (closeErr) {
-							let cmsg = String(closeErr?.message || '');
-							if (/unknown command|invalid_argument/i.test(cmsg)) {
-								tab.gcState = 'soft_reclaimed';
-								tab.lastGcAt = nowIso;
-								tab.lastGcNote = `${eligibleReason}（已软回收映射与记忆；Orca CLI 暂不支持 chat close，可在桌面端随手关闭）`;
-								if (linkedRun) {
-									linkedRun.autoCloseState = 'cli_unsupported';
-									linkedRun.autoClosedAt = nowIso;
-								}
-								report.tabs.softReclaimed.push({ orcaSessionId: sid, title: tab.title, reason: eligibleReason });
-							}
-							else {
-								throw closeErr;
-							}
+						else {
+							await runHerdr(['pane', 'close', paneId], { env: tab.env, timeoutMs: 10000 });
 						}
+						tab.gcState = 'closed';
+						tab.lastGcAt = nowIso;
+						tab.lastGcNote = `${eligibleReason}（已自动关闭 Herdr Tab）`;
+						if (linkedRun) {
+							linkedRun.autoCloseState = 'closed';
+							linkedRun.autoClosedAt = nowIso;
+						}
+						report.tabs.closed.push({ orcaSessionId: sid, tabId, title: tab.title, outcome: 'closed' });
 					}
 					catch (err) {
 						tab.lastGcAt = nowIso;
@@ -3778,18 +4207,25 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 			}
 			return false;
 		}
-		let remoteState = String(match.state || '').toLowerCase();
+		let remoteState = String(match.agent_status || match.state || '').toLowerCase();
 		let nextState = r.state;
 		if (remoteState === 'working' || remoteState === 'running') {
 			nextState = 'working';
 		}
+		else if (remoteState === 'blocked') {
+			nextState = 'waiting_input';
+		}
 		else if (remoteState === 'done' || remoteState === 'idle') {
-			nextState = inferWaitingInput(match.lastAssistantMessage) ? 'waiting_input' : 'done';
+			nextState = inferWaitingInput(match.lastAssistantMessage || r.lastMessage) ? 'waiting_input' : 'done';
 		}
 		else if (remoteState === 'error' || remoteState === 'failed') {
 			nextState = 'error';
 		}
-		let nextMsg = String(match.lastAssistantMessage || '').slice(0, 600);
+		let nextMsg = match.lastAssistantMessage !== undefined
+			? String(match.lastAssistantMessage || '').slice(0, 600)
+			: String(r.lastMessage || '');
+		if (match.tab_id && !r.tabId) r.tabId = match.tab_id;
+		if (match.workspace_id && !r.workspaceId) r.workspaceId = match.workspace_id;
 		if (nextState !== r.state || nextMsg !== r.lastMessage) {
 			let prevState = r.state;
 			r.state = nextState;
@@ -3806,6 +4242,25 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		return false;
 	}
 
+	async function hydrateHerdrSnippetIfSettled(r, ag) {
+		if (!ag) return ag;
+		let st = String(ag.agent_status || '').toLowerCase();
+		if (st === 'done' || st === 'idle' || st === 'blocked') {
+			let paneId = r.paneId || r.orcaSessionId;
+			if (paneId) {
+				try {
+					let rd = await runHerdr(['agent', 'read', paneId, '--source', 'recent-unwrapped', '--lines', '90'], { env: r.env, timeoutMs: 8000 });
+					let snip = extractLastAssistantSnippet(rd?.text || rd?.result || '');
+					if (snip) {
+						return { ...ag, lastAssistantMessage: snip };
+					}
+				}
+				catch (_) {}
+			}
+		}
+		return ag;
+	}
+
 	async function syncActiveRuns({ env = null, runId = null, focusOnly = false } = {}) {
 		await ensureLoaded();
 		let ownsPollLock = !runId;
@@ -3814,35 +4269,45 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 		let changed = [];
 		let freedWorktrees = new Set();
 		try {
-			// 0. Reconcile any runs whose owning Plan node is already `done` BEFORE querying Orca
+			// 0. Reconcile any runs whose owning Plan node is already `done` BEFORE querying Herdr
 			let reconciled = await reconcileRunsWithPlanStore();
 			for (let wk of reconciled.freedWorktrees) freedWorktrees.add(wk);
 
 			let scope = focusOnly ? getCurrentFocusScope() : null;
 			let targets = runId
-				? _runs.filter(r => r.runId === runId || r.orcaSessionId === runId)
+				? _runs.filter(r => r.runId === runId || r.orcaSessionId === runId || r.paneId === runId)
 				: (focusOnly ? getFocusScopedActiveRuns(scope) : getActiveRuns());
-			if (env) targets = targets.filter(r => r.env === env);
+			if (env) targets = targets.filter(r => normalizeEnvKey(r.env) === normalizeEnvKey(env));
 
-			// Filter out runs already superseded by `plan-done` so we don't issue redundant `agent show` calls
 			let preStore = window.ZoteroMindPlan?.getCachedState?.() || null;
 			let prePlanMap = buildPlanNodeMap(preStore);
-			let withSession = targets.filter(r => Boolean(r.orcaSessionId) && !(isRunSupersededByPlanDone(r, prePlanMap) && !ACTIVE_STATES.has(r.state)));
+			let withSession = targets.filter(r => Boolean(r.paneId || r.orcaSessionId) && !(isRunSupersededByPlanDone(r, prePlanMap) && !ACTIVE_STATES.has(r.state)));
 
 			let getFreshPlanNodeMap = () => {
 				let st = window.ZoteroMindPlan?.getCachedState?.() || preStore;
 				return buildPlanNodeMap(st);
 			};
 
-			// Single-target fast path for chat runs: query ONLY that single session via `agent show`!
+			// Single-target fast path: query ONLY that single pane via `herdr agent get`!
 			if (withSession.length === 1) {
 				let r = withSession[0];
+				let paneId = r.paneId || r.orcaSessionId;
 				let prevState = r.state;
 				try {
-					let res = await runOrca(['agent', 'show', `orca_session_id:${r.orcaSessionId}`, '--json'], { env: r.env, timeoutMs: 10000 });
-					let places = res?.result?.places || [];
-					let match = places[0] || null;
-					// Re-read fresh planNodeMap AFTER awaiting subprocess in case `plan done` fired mid-flight!
+					let match = null;
+					try {
+						let res = await runHerdr(['agent', 'get', paneId], { env: r.env, timeoutMs: 10000 });
+						match = res?.result?.agent || null;
+					}
+					catch (getErr) {
+						let code = String(getErr?.code || '').toLowerCase();
+						if (code !== 'agent_not_found' && !/not found/i.test(String(getErr?.message || ''))) {
+							throw getErr;
+						}
+					}
+					if (match && (prevState === 'working' || prevState === 'dispatching' || runId)) {
+						match = await hydrateHerdrSnippetIfSettled(r, match);
+					}
 					if (applyRemoteAgentSnapshot(r, match, { planNodeMap: getFreshPlanNodeMap() })) {
 						changed.push(r);
 						if (ACTIVE_STATES.has(prevState) && !ACTIVE_STATES.has(r.state) && r.worktreeSlug) {
@@ -3851,25 +4316,31 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 					}
 				}
 				catch (e) {
-					Zotero.debug(`[MindOrca] agent show ${r.orcaSessionId} failed: ${e?.message || e}`);
+					Zotero.debug(`[MindHerdr] agent get ${paneId} failed: ${e?.message || e}`);
 				}
 			}
 			else if (withSession.length > 1) {
-				// Multiple running chat nodes in Plan view: 1 coalesced `agent list` per active env
+				// Multiple running nodes in Plan view: 1 coalesced `herdr agent list` per active env
 				let byEnv = new Map();
 				for (let r of withSession) {
-					if (!byEnv.has(r.env)) byEnv.set(r.env, []);
-					byEnv.get(r.env).push(r);
+					let ek = normalizeEnvKey(r.env);
+					if (!byEnv.has(ek)) byEnv.set(ek, []);
+					byEnv.get(ek).push(r);
 				}
 				for (let [envKey, envRuns] of byEnv.entries()) {
 					try {
-						let res = await runOrca(['agent', 'list', '--json'], { env: envKey, timeoutMs: 12000 });
+						let res = await runHerdr(['agent', 'list'], { env: envKey, timeoutMs: 12000 });
 						let agents = res?.result?.agents || [];
-						let bySession = new Map(agents.map(a => [a.orcaSessionId, a]));
+						let byPane = new Map(agents.map(a => [a.pane_id, a]));
 						let freshPlanMap = getFreshPlanNodeMap();
 						for (let r of envRuns) {
 							let prevState = r.state;
-							if (applyRemoteAgentSnapshot(r, bySession.get(r.orcaSessionId) || null, { planNodeMap: freshPlanMap })) {
+							let paneId = r.paneId || r.orcaSessionId;
+							let match = byPane.get(paneId) || null;
+							if (match && (prevState === 'working' || prevState === 'dispatching')) {
+								match = await hydrateHerdrSnippetIfSettled(r, match);
+							}
+							if (applyRemoteAgentSnapshot(r, match, { planNodeMap: freshPlanMap })) {
 								changed.push(r);
 								if (ACTIVE_STATES.has(prevState) && !ACTIVE_STATES.has(r.state) && r.worktreeSlug) {
 									freedWorktrees.add(normalizeWorktreeKey(r.worktreeSlug));
@@ -3878,7 +4349,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 						}
 					}
 					catch (e) {
-						Zotero.debug(`[MindOrca] poll env ${envKey} failed: ${e?.message || e}`);
+						Zotero.debug(`[MindHerdr] poll env ${envKey} failed: ${e?.message || e}`);
 					}
 				}
 			}
@@ -4352,7 +4823,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				showToast(`Auto-Relay 已接力 ${dispatched.length} 项下游任务；${stoppedAtGates.length} 项人工门禁已入「等待处理」`, 'ok', 4200);
 			}
 			else if (dispatched.length > 0) {
-				showToast(`Auto-Relay 已自动接力拉起 ${dispatched.length} 项下游 Orca 任务`, 'ok', 3800);
+				showToast(`Auto-Relay 已自动接力拉起 ${dispatched.length} 项下游 Herdr 任务`, 'ok', 3800);
 			}
 			else if (stoppedAtGates.length > 0 && _config?.autoRelay?.notifyOnHumanGate !== false) {
 				showToast(`已到达人工门禁：${stoppedAtGates[0].title}（已进入「等待处理」）`, 'info', 4200);
@@ -5684,7 +6155,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 				let prevStatus = targetPlan?.status || '';
 				if (targetPlan && targetPlan.status !== 'done') {
 					await ZoteroMindPlan.updateNode(targetPlan.id, {
-						appendNote: `[${new Date().toISOString().slice(0, 16).replace('T', ' ')}] 用户点击「已批注」，正在派发 Orca 修订文档`,
+						appendNote: `[${new Date().toISOString().slice(0, 16).replace('T', ' ')}] 用户点击「已批注」，正在派发 Herdr 修订文档`,
 					}, { origin: 'ui', actor: 'mind-orca', immediatePersist: true });
 				}
 				let res = await trigger({
@@ -5792,7 +6263,7 @@ var ZoteroMindOrca = window.ZoteroMindOrca = (function () {
 
 		let toastParts = [`已标记「${decisionLabel}」`];
 		if (unlockedRuns.length > 0) {
-			toastParts.push(`已自动触发下一轮 ${unlockedRuns.length} 项 Orca 任务`);
+			toastParts.push(`已自动触发下一轮 ${unlockedRuns.length} 项 Herdr 任务`);
 		}
 		else if (unlockedCount > 0) {
 			toastParts.push(`已解锁 ${unlockedCount} 项下游`);
@@ -6180,7 +6651,7 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 			className: 'zmo-input',
 			type: 'text',
 			value: buildSessionTitle({ preset: activePreset, planNode: effectivePlanNode, docInfo: resolved.docInfo }),
-			placeholder: 'Orca 会话标题（默认与 Plan 卡片一致）',
+			placeholder: 'Herdr 会话标题（默认与 Plan 卡片一致）',
 		});
 		let noteInput = el('textarea', {
 			className: 'zmo-textarea',
@@ -6197,9 +6668,9 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 		repoSelect.appendChild(el('option', { value: `${selectedRepoId}||${selectedRepoName}||${selectedWorktreePath}` }, selectedRepoName || selectedWorktreePath || '默认目录'));
 
 		let agentSelect = el('select', { className: 'zmo-select' });
-		for (let ag of ['antigravity', 'dsh', 'claude', 'codex', 'pi']) {
-			let opt = el('option', { value: ag }, ag);
-			if (ag === selectedAgent) opt.selected = true;
+		for (let ag of ['agy', 'claude', 'codex', 'cc', 'pi']) {
+			let opt = el('option', { value: ag }, ag === 'agy' ? 'agy (Antigravity)' : ag);
+			if (ag === normalizeAgentKind(selectedAgent)) opt.selected = true;
 			agentSelect.appendChild(opt);
 		}
 
@@ -6210,11 +6681,11 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 			modelSelect.replaceChildren();
 			effortSelect.replaceChildren();
 			let cachedAgents = _modelsCache?.[selectedEnv]?.agents || [];
-			let agentEntry = cachedAgents.find(a => a.agent === selectedAgent);
+			let agentEntry = cachedAgents.find(a => normalizeAgentKind(a.agent) === normalizeAgentKind(selectedAgent));
 			let models = agentEntry?.models || [];
 			if (!models.length) {
 				models = [
-					{ id: 'gemini-4-neon', label: 'Gemini Neon', efforts: [{ value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }, { value: 'xhigh', label: 'Extra' }] },
+					{ id: 'gemini-4-neon', label: 'Gemini Neon', efforts: [{ value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }, { value: 'xhigh', label: 'XHigh' }] },
 					{ id: 'gemini-4-carbon', label: 'Gemini Carbon', efforts: [{ value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }] },
 				];
 			}
@@ -6330,8 +6801,8 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 					el('button', {
 						type: 'button',
 						className: 'zmo-btn',
-						onClick: () => void openInOrca(activeExisting.runId),
-					}, '切去 Orca')
+						onClick: () => void openInHerdr(activeExisting.runId),
+					}, '切去 Herdr')
 				))
 			);
 		}
@@ -6424,7 +6895,7 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 		pop.append(...[
 			el('div', { className: 'zmo-head' },
 				el('div', { className: 'zmo-title' },
-					'派发到 Orca',
+					'派发到 Herdr',
 					el('span', { className: 'zmo-tier', title: resolved.reason }, `${resolved.tier} · ${resolved.reason.slice(0, 18)}`)
 				),
 				el('button', { type: 'button', className: 'zmo-close', onClick: closeOverlay }, '×')
@@ -6433,7 +6904,7 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 			tabsWrap,
 			el('div', { className: 'zmo-row zmo-grid-2' },
 				el('div', {}, el('span', { className: 'zmo-label' }, '目标机器'), envSelect),
-				el('div', {}, el('span', { className: 'zmo-label' }, '目标项目仓库'), repoSelect)
+				el('div', {}, el('span', { className: 'zmo-label' }, '目标工作区 / 目录'), repoSelect)
 			),
 			el('div', { className: 'zmo-row zmo-grid-3' },
 				el('div', {}, el('span', { className: 'zmo-label' }, '执行引擎'), agentSelect),
@@ -6441,7 +6912,7 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 				el('div', {}, el('span', { className: 'zmo-label' }, '思考强度'), effortSelect)
 			),
 			el('div', { className: 'zmo-row' },
-				el('span', { className: 'zmo-label' }, 'Orca 标签页标题（默认与 Plan 卡片一致）'),
+				el('span', { className: 'zmo-label' }, 'Herdr 标签页标题（默认与 Plan 卡片一致）'),
 				titleInput
 			),
 			annSection,
@@ -6473,9 +6944,9 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 	async function openRunInspector(runId, { anchorX = null, anchorY = null } = {}) {
 		await ensureLoaded();
 		ensureStyles();
-		let run = _runs.find(r => r.runId === runId || r.orcaSessionId === runId);
+		let run = _runs.find(r => r.runId === runId || r.orcaSessionId === runId || r.paneId === runId);
 		if (!run) {
-			showToast('未找到对应的 Orca 运行记录', 'err');
+			showToast('未找到对应的 Herdr 运行记录', 'err');
 			return null;
 		}
 		closeOverlay();
@@ -6488,12 +6959,12 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 		let replyInput = el('input', {
 			className: 'zmo-input',
 			type: 'text',
-			placeholder: '向此 Orca 会话追加一句指令（Enter 发送）…',
+			placeholder: '向此 Herdr 会话追加一句指令（Enter 发送）…',
 		});
 		let msgBox = el('div', { className: 'zmo-msg-preview' },
 			run.error
 				? `错误：${run.error}`
-				: (run.lastMessage || '远端 Agent 正在执行，尚未返回最新回复…')
+				: (run.lastMessage || '远端 Agent 正在执行，点击「刷新状态」可拉取最新终端输出…')
 		);
 
 		async function doSend() {
@@ -6502,7 +6973,7 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 			try {
 				await sendToRun(run.runId, txt);
 				replyInput.value = '';
-				showToast('指令已发送至 Orca 会话', 'ok');
+				showToast('指令已发送至 Herdr 会话', 'ok');
 				closeOverlay();
 			}
 			catch (e) {
@@ -6545,7 +7016,12 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 						className: 'zmo-btn',
 						onClick: async () => {
 							await syncActiveRuns({ runId: run.runId });
-							msgBox.textContent = run.error ? `错误：${run.error}` : (run.lastMessage || '已刷新，暂无新消息');
+							try {
+								let rd = await readRun(run.runId, { lines: 100 });
+								if (rd?.text) run.lastMessage = rd.text.slice(0, 600);
+							}
+							catch (_) {}
+							msgBox.textContent = run.error ? `错误：${run.error}` : (run.lastMessage || '已刷新，暂无新输出');
 						},
 					}, '刷新状态'),
 					run.state === 'error' ? el('button', {
@@ -6561,7 +7037,7 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 								forceNew: true,
 								retryOperationId: run.operationId || '',
 							});
-							showToast('已重新派发到 Orca', 'ok');
+							showToast('已重新派发到 Herdr', 'ok');
 						},
 					}, '重试') : null
 				),
@@ -6569,8 +7045,8 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 					el('button', {
 						type: 'button',
 						className: 'zmo-btn',
-						onClick: () => void openInOrca(run.runId),
-					}, '在 Orca 中打开'),
+						onClick: () => void openInHerdr(run.runId),
+					}, '在 Herdr 中打开'),
 					el('button', {
 						type: 'button',
 						className: 'zmo-btn',
@@ -6667,7 +7143,7 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 				el('button', { type: 'button', className: 'zmo-close', onClick: closeOverlay }, '×')
 			),
 			el('div', { className: 'zmo-row zmo-subtext' },
-				`前置依赖均已满足、已自动跳过人工门禁${skippedConflict.length ? `及 ${skippedConflict.length} 项同 worktree 冲突` : ''}，每张卡将按继承的项目与模型配置各开一个独立 Orca Tab。`
+				`前置依赖均已满足、已自动跳过人工门禁${skippedConflict.length ? `及 ${skippedConflict.length} 项同 worktree 冲突` : ''}，每张卡将按继承的项目与模型配置各开一个独立 Herdr Tab。`
 			),
 			el('div', { className: 'zmo-row' }, listBox),
 			el('div', { className: 'zmo-foot' },
@@ -6690,7 +7166,7 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 									failed++;
 								}
 							}
-							showToast(`Wave 已并发派发 ${launched} 个 Orca Tab${failed ? `（${failed} 项跳过/失败）` : ''}`, failed ? 'info' : 'ok', 4200);
+							showToast(`Wave 已并发派发 ${launched} 个 Herdr Tab${failed ? `（${failed} 项跳过/失败）` : ''}`, failed ? 'info' : 'ok', 4200);
 						},
 					}, `并发拉起 (${selectedIds.size})`)
 				)
@@ -6807,6 +7283,7 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 			await sweepExpiredSessions();
 			return JSON.parse(JSON.stringify(_sessions || { version: SCHEMA_VERSION, ttlDays: 7, entries: {} }));
 		},
+		openInHerdr,
 		openInOrca,
 		notifyExternalWrite,
 		getWaitingQueue,
@@ -6826,3 +7303,4 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 		VALID_STATES,
 	};
 })();
+window.ZoteroMindOrca = ZoteroMindHerdr;

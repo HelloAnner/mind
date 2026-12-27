@@ -1852,7 +1852,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	}
 
 	async function refreshWaitingQueueData(rerender = true) {
-		if (!window.ZoteroMindOrca) return;
+		if (!window.ZoteroMindHerdr) return;
 		if (_waitingRefreshInFlight) {
 			_waitingRefreshPending = true;
 			return;
@@ -1860,7 +1860,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		_waitingRefreshInFlight = true;
 		_waitingRefreshPending = false;
 		try {
-			let res = await window.ZoteroMindOrca.getWaitingQueue();
+			let res = await window.ZoteroMindHerdr.getWaitingQueue();
 			if (res && res.counts) {
 				_waitingData = res;
 				if (rerender) scheduleRender(40);
@@ -2001,7 +2001,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				if (primaryDoc?.key) {
 					let openKey = primaryDoc.key;
 					try {
-						let latestK = await window.ZoteroMindOrca?.resolveLatestDocKey?.(primaryDoc.key, { healPlanId: item.planId || '' });
+						let latestK = await window.ZoteroMindHerdr?.resolveLatestDocKey?.(primaryDoc.key, { healPlanId: item.planId || '' });
 						if (latestK) openKey = latestK;
 					}
 					catch (_) {}
@@ -2016,7 +2016,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				}
 				if (item.orcaRun?.runId) {
 					let rect = row.getBoundingClientRect();
-					void window.ZoteroMindOrca?.openRunInspector(item.orcaRun.runId, { anchorX: rect.right + 180, anchorY: rect.top });
+					void window.ZoteroMindHerdr?.openRunInspector(item.orcaRun.runId, { anchorX: rect.right + 180, anchorY: rect.top });
 				}
 				else if (item.planId) {
 					void window.ZoteroMindPlanView?.open?.();
@@ -3301,8 +3301,8 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				void refreshWaitingQueueData(true);
 				scheduleRender(120);
 			});
-			if (window.ZoteroMindOrca?.subscribe) {
-				window.ZoteroMindOrca.subscribe(() => {
+			if (window.ZoteroMindHerdr?.subscribe) {
+				window.ZoteroMindHerdr.subscribe(() => {
 					void refreshWaitingQueueData(true);
 				});
 			}

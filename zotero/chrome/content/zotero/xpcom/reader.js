@@ -1251,7 +1251,7 @@ class ReaderInstance {
 				return new targetWindow.Promise(async (resolve) => {
 					let res = null;
 					try {
-						let mo = this._window?.ZoteroMindOrca;
+						let mo = this._window?.ZoteroMindHerdr || this._window?.ZoteroMindOrca;
 						if (mo && this._item?.key) {
 							res = await mo.getReaderToolbarState(this._item.key);
 						}
@@ -1274,7 +1274,7 @@ class ReaderInstance {
 				return new targetWindow.Promise(async (resolve) => {
 					let ok = false;
 					try {
-						let mo = this._window?.ZoteroMindOrca;
+						let mo = this._window?.ZoteroMindHerdr || this._window?.ZoteroMindOrca;
 						if (mo && this._item?.key) {
 							let rect = this._iframe?.getBoundingClientRect?.() || { left: 0, top: 0, width: 1000 };
 							let anchorX = rect.left + (payload?.clientX || rect.width - 140);

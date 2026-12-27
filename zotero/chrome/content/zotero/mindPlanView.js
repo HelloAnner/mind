@@ -493,7 +493,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		waveBtn.addEventListener('click', (e) => {
 			e.stopPropagation();
 			let rect = waveBtn.getBoundingClientRect();
-			void window.ZoteroMindOrca?.launchCurrentWave({ anchorX: rect.left, anchorY: rect.bottom + 8 });
+			void window.ZoteroMindHerdr?.launchCurrentWave({ anchorX: rect.left, anchorY: rect.bottom + 8 });
 		});
 
 		let topbar = h('header', { className: 'zmp-topbar' },
@@ -1144,7 +1144,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			void fissionChild(node.id);
 		});
 
-		let orcaRun = window.ZoteroMindOrca?.getLatestRunFor?.({ planId: node.id }) || node.orcaRun || null;
+		let orcaRun = window.ZoteroMindHerdr?.getLatestRunFor?.({ planId: node.id }) || node.orcaRun || null;
 		let orcaState = orcaRun?.state || 'idle';
 		if (orcaState === 'done' && orcaRun?.updatedAt && (Date.now() - Date.parse(orcaRun.updatedAt)) > 24 * 60 * 60 * 1000) {
 			orcaState = 'idle';
@@ -1418,19 +1418,18 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			shelfItems.push(addSpecChip);
 		}
 
-		// 2c. Orca Target Binding & Live Run / Quick-Trigger Chip
+		// 2c. Herdr Target Binding & Live Run / Quick-Trigger Chip
 		if (node.orcaTarget?.env || node.orcaTarget?.repoName) {
 			let bindChip = h('button', {
 				type: 'button',
-				className: 'zmp-micro',
-				style: { background: '#E7EEF6', color: '#2463AE', borderColor: 'rgba(57,135,229,0.3)' },
-				title: `此节点及全部子孙节点继承 Orca 目标：${node.orcaTarget.env || '1002'} / ${node.orcaTarget.repoName || node.orcaTarget.worktreePath || ''}${node.orcaTarget.model ? ` · ${node.orcaTarget.model}` : ''}`,
+				className: 'zmp-micro zmp-micro-bind',
+				title: `此节点及全部子孙节点继承 Herdr 目标：${node.orcaTarget.env || '1002'} / ${node.orcaTarget.repoName || node.orcaTarget.worktreePath || ''}${node.orcaTarget.model ? ` · ${node.orcaTarget.model}` : ''}`,
 			}, `⚓ ${node.orcaTarget.env || '1002'}/${node.orcaTarget.repoName || '目录'}`);
 			bindChip.addEventListener('mousedown', (e) => e.stopPropagation());
 			bindChip.addEventListener('click', (e) => {
 				e.stopPropagation();
 				let rect = bindChip.getBoundingClientRect();
-				void window.ZoteroMindOrca?.openTriggerPopover({
+				void window.ZoteroMindHerdr?.openTriggerPopover({
 					planId: node.id,
 					docKey: node.docs?.[0]?.key || '',
 					preset: node.humanGate ? 'pdf-revise' : 'plan-execute',
@@ -1444,8 +1443,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		if (node.docCollection) {
 			let colChip = h('button', {
 				type: 'button',
-				className: 'zmp-micro',
-				style: { background: '#EDF3EE', color: '#2F6846', borderColor: 'rgba(94,138,106,0.34)' },
+				className: 'zmp-micro zmp-micro-col',
 				title: `此节点及子孙节点默认 PDF 归档目录：${node.docCollection}（点击修改）`,
 			}, `📂 ${node.docCollection}`);
 			colChip.addEventListener('mousedown', (e) => e.stopPropagation());
@@ -1469,27 +1467,13 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 						: (isDoneOrca ? '✓ 已回写' : '异常重试')));
 			let orcaStatusChip = h('button', {
 				type: 'button',
-				className: 'zmp-micro',
-				style: {
-					background: isDoneOrca ? '#EDF3EE' : '#F7EDE8',
-					color: isDoneOrca ? '#3B6147' : '#B85233',
-					borderColor: isDoneOrca ? 'rgba(94,138,106,0.4)' : 'rgba(217,119,87,0.45)',
-					fontWeight: '700',
-				},
+				className: `zmp-micro zmp-micro-herdr-status ${isDoneOrca ? 'is-done' : 'is-active'}`,
 				title: orcaRun.lastMessage
 					? `点击查看详情或追问 · 最新输出：${orcaRun.lastMessage.slice(0, 120)}`
-					: '点击查看 Orca 会话进度或追加指令',
+					: '点击查看 Herdr 会话进度或追加指令',
 			},
 				dotCls ? h('span', {
-					className: dotCls,
-					style: {
-						display: 'inline-block',
-						width: '6px',
-						height: '6px',
-						borderRadius: '99px',
-						background: '#D97757',
-						marginRight: '4px',
-					},
+					className: `zmp-micro-herdr-dot ${dotCls}`,
 				}) : null,
 				h('span', null, labelTxt)
 			);
@@ -1497,7 +1481,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			orcaStatusChip.addEventListener('click', (e) => {
 				e.stopPropagation();
 				let rect = orcaStatusChip.getBoundingClientRect();
-				void window.ZoteroMindOrca?.openRunInspector(orcaRun.runId, {
+				void window.ZoteroMindHerdr?.openRunInspector(orcaRun.runId, {
 					anchorX: rect.left + 120,
 					anchorY: rect.bottom + 8,
 				});
@@ -1507,17 +1491,16 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		else if (!isDone) {
 			let runBtn = h('button', {
 				type: 'button',
-				className: 'zmp-micro zmp-micro-ghost',
-				style: { color: '#B85233' },
+				className: 'zmp-micro zmp-micro-ghost zmp-micro-herdr-run',
 				title: node.humanGate
-					? '调用 Orca 按批注修订挂载的 PDF（Shift+点击静默直发）'
-					: '调用 Orca 新开独立 Tab 执行此卡片（Shift+点击静默直发）',
-			}, node.humanGate ? '▶ 修订' : '▶ Orca');
+					? '调用 Herdr 按批注修订挂载的 PDF（Shift+点击静默直发）'
+					: '调用 Herdr 新开独立 Tab 执行此卡片（Shift+点击静默直发）',
+			}, node.humanGate ? '▶ 修订' : '▶ Herdr');
 			runBtn.addEventListener('mousedown', (e) => e.stopPropagation());
 			runBtn.addEventListener('click', (e) => {
 				e.stopPropagation();
 				let rect = runBtn.getBoundingClientRect();
-				void window.ZoteroMindOrca?.openTriggerPopover({
+				void window.ZoteroMindHerdr?.openTriggerPopover({
 					planId: node.id,
 					docKey: node.docs?.[0]?.key || '',
 					preset: node.humanGate ? 'pdf-revise' : 'plan-execute',
@@ -2681,9 +2664,9 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				if (cardRect) openPopover('docs', node.id, cardRect.left, cardRect.bottom + 8);
 			}),
 			h('div', { className: 'zmp-pop-sep' }),
-			makeItem('⚡ 用 Orca 执行 / 配置模型', '', () => {
+			makeItem('⚡ 用 Herdr 执行 / 配置模型', '', () => {
 				let cardRect = _nodeCardMap.get(node.id)?.getBoundingClientRect();
-				void window.ZoteroMindOrca?.openTriggerPopover({
+				void window.ZoteroMindHerdr?.openTriggerPopover({
 					planId: node.id,
 					docKey: node.docs?.[0]?.key || '',
 					preset: node.humanGate ? 'pdf-revise' : 'plan-execute',
@@ -2693,7 +2676,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			}),
 			makeItem('⚡ 并发拉起此子树当前 Wave', '', () => {
 				let cardRect = _nodeCardMap.get(node.id)?.getBoundingClientRect();
-				void window.ZoteroMindOrca?.launchCurrentWave({
+				void window.ZoteroMindHerdr?.launchCurrentWave({
 					parentId: node.id,
 					anchorX: cardRect ? cardRect.left + 140 : null,
 					anchorY: cardRect ? cardRect.bottom + 8 : null,
@@ -3152,8 +3135,8 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				renderCanvas();
 			}
 		}, 15000);
-		if (!window._zmpOrcaUnsub && window.ZoteroMindOrca?.subscribe) {
-			window._zmpOrcaUnsub = window.ZoteroMindOrca.subscribe(() => {
+		if (!window._zmpOrcaUnsub && window.ZoteroMindHerdr?.subscribe) {
+			window._zmpOrcaUnsub = window.ZoteroMindHerdr.subscribe(() => {
 				if (_isOpen && !_dragState && !_editingId && !_popover) {
 					void ZoteroMindPlan.getState().then(st => {
 						if (st) _store = st;
@@ -3162,8 +3145,8 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				}
 			});
 		}
-		// Activate focus-scoped Orca polling ONLY for running Plan nodes while Plan view is open
-		try { window.ZoteroMindOrca?.onFocusChanged?.({ view: 'plan' }); } catch (_) {}
+		// Activate focus-scoped Herdr polling ONLY for running Plan nodes while Plan view is open
+		try { window.ZoteroMindHerdr?.onFocusChanged?.({ view: 'plan' }); } catch (_) {}
 	}
 
 	function close() {
@@ -3182,7 +3165,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		}
 		if (_rootEl) _rootEl.hidden = true;
 		void ZoteroMindPlan.persistNow(false);
-		try { window.ZoteroMindOrca?.onFocusChanged?.(); } catch (_) {}
+		try { window.ZoteroMindHerdr?.onFocusChanged?.(); } catch (_) {}
 	}
 
 	function toggle() {

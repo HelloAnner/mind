@@ -146,17 +146,17 @@ function Toolbar(props) {
 										'is-working': orcaState.state === 'working' || orcaState.state === 'dispatching',
 										'is-error': orcaState.state === 'waiting_input',
 									})}
-									title={`Orca ${orcaState.runEnv || ''} · ${orcaState.runTitle || orcaState.targetLabel || ''}${orcaState.lastMessage ? `\n最新进展：${orcaState.lastMessage.slice(0, 220)}` : '\n正在后台定时异步追踪当前文档状态（点击查看详情或追加指令）'}`}
+									title={`Herdr ${orcaState.runEnv || ''} · ${orcaState.runTitle || orcaState.targetLabel || ''}${orcaState.lastMessage ? `\n最新进展：${orcaState.lastMessage.slice(0, 220)}` : '\n正在后台定时异步追踪当前文档状态（点击查看详情或追加指令）'}`}
 									tabIndex={-1}
 									onClick={(e) => handleOrcaClick('inspect', e)}
 								>
 									<span className="orca-dot"/>
 									<span className="orca-status-label">
 										{orcaState.state === 'waiting_input'
-											? 'Orca 待回复'
+											? 'Herdr 待回复'
 											: orcaState.state === 'dispatching'
-												? 'Orca 派发中'
-												: `Orca ${orcaState.activePreset === 'pdf-to-code' ? '编码中' : '修订中'}${orcaState.elapsedMin > 0 ? ` · ${orcaState.elapsedMin}m` : ''}`}
+												? 'Herdr 派发中'
+												: `Herdr ${orcaState.activePreset === 'pdf-to-code' ? '编码中' : '修订中'}${orcaState.elapsedMin > 0 ? ` · ${orcaState.elapsedMin}m` : ''}`}
 									</span>
 									{orcaState.lastMessageSnippet && (
 										<span className="orca-status-snippet">· {orcaState.lastMessageSnippet}</span>
@@ -182,17 +182,17 @@ function Toolbar(props) {
 											'is-error': orcaState.state === 'error' || orcaState.state === 'stale',
 										})}
 										title={orcaState.state === 'done'
-											? `Orca 已完成 (${orcaState.runTitle || orcaState.targetLabel || ''})${orcaState.lastMessage ? `\n${orcaState.lastMessage.slice(0, 220)}` : ''}\n点击查看完整结果`
-											: `Orca ${orcaState.state === 'stale' ? '会话已关闭' : '运行异常'}${orcaState.runError ? `：${orcaState.runError}` : ''}\n点击查看或重试`}
+											? `Herdr 已完成 (${orcaState.runTitle || orcaState.targetLabel || ''})${orcaState.lastMessage ? `\n${orcaState.lastMessage.slice(0, 220)}` : ''}\n点击查看完整结果`
+											: `Herdr ${orcaState.state === 'stale' ? '会话已关闭' : '运行异常'}${orcaState.runError ? `：${orcaState.runError}` : ''}\n点击查看或重试`}
 										tabIndex={-1}
 										onClick={(e) => handleOrcaClick('inspect', e)}
 									>
 										<span>
 											{orcaState.state === 'done'
-												? 'Orca 已完成'
+												? 'Herdr 已完成'
 												: orcaState.state === 'stale'
-													? 'Orca 已关闭'
-													: 'Orca 异常'}
+													? 'Herdr 已关闭'
+													: 'Herdr 异常'}
 										</span>
 									</button>
 								)}
@@ -274,7 +274,7 @@ function Toolbar(props) {
 												className={cx('orca-btn', {
 													'is-annotate-focus': orcaState?.linkedPlanHumanGate === 'annotate' || (orcaState?.revisionCount || 0) > 0,
 												})}
-												title={`已批注（打回更新）→ ${orcaState?.targetLabel || '1002'}：保持 Plan 进行中、派发 Orca 按批注修订并原地追踪状态（Option+点击调模型/配置）`}
+												title={`已批注（打回更新）→ ${orcaState?.targetLabel || '1002'}：保持 Plan 进行中、派发 Herdr 按批注修订并原地追踪状态（Option+点击调模型/配置）`}
 												tabIndex={-1}
 												onClick={(e) => handleOrcaClick('decision-annotated', e)}
 											>

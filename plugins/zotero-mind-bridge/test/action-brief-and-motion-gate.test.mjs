@@ -17,7 +17,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 const MIND_PLAN_PATH = path.join(REPO_ROOT, 'zotero/chrome/content/zotero/mindPlan.js');
-const MIND_ORCA_PATH = path.join(REPO_ROOT, 'zotero/chrome/content/zotero/mindOrca.js');
+const MIND_HERDR_PATH = path.join(REPO_ROOT, 'zotero/chrome/content/zotero/mindHerdr.js');
 const BRIDGE_PATH = path.join(REPO_ROOT, 'plugins/zotero-mind-bridge/src/bridge.js');
 
 function createHarness() {
@@ -39,7 +39,10 @@ function createHarness() {
 	};
 
 	const IOUtils = {
-		async exists(p) { return fs.existsSync(p); },
+		async exists(p) {
+			if (p === '/usr/local/bin/herdr' || p === '/opt/homebrew/bin/herdr') return true;
+			return fs.existsSync(p);
+		},
 		async makeDirectory(p, opts = {}) {
 			if (opts.ignoreExisting === false && fs.existsSync(p)) throw new Error(`EEXIST: ${p}`);
 			fs.mkdirSync(p, { recursive: true });
@@ -134,40 +137,88 @@ function createHarness() {
 			let payloadReady = new Promise(r => { resolvePayload = r; });
 
 			const computePayload = (args, envOverride = null) => {
-				const envIdx = args.indexOf('--environment');
-				const env = envOverride || (envIdx >= 0 ? args[envIdx + 1] : 'local');
-				orcaCalls.push({ command, args: [...args, ...(envOverride ? ['--environment', envOverride] : [])], env });
-				let payload = { ok: true, result: {} };
-				if (args.includes('environment') && args.includes('list')) {
-					payload = { ok: true, result: { environments: [{ name: 'local', kind: 'local' }, { name: '1002', kind: 'remote' }, { name: '1003', kind: 'remote' }] } };
+				const machineIdx = args.indexOf('--machine');
+				const env = envOverride || (machineIdx >= 0 ? args[machineIdx + 1] : 'local');
+				const cleanArgs = machineIdx >= 0
+					? [...args.slice(0, machineIdx), ...args.slice(machineIdx + 2)]
+					: [...args];
+				orcaCalls.push({ command, args: [...args, ...(envOverride ? ['--machine', envOverride] : [])], env });
+
+				if (cleanArgs[0] === 'status') {
+					return 'server:\n  status: running\n';
 				}
-				else if (args.includes('repo') && args.includes('list')) {
-					payload = {
-						ok: true,
+				if (cleanArgs[0] === 'machine' && cleanArgs[1] === 'list') {
+					return JSON.stringify([
+						{ id: 'm-1002', label: '1002', host: '1002' },
+						{ id: 'm-1003', label: '1003', host: '1003' },
+					]);
+				}
+				if (cleanArgs[0] === 'workspace' && cleanArgs[1] === 'list') {
+					const workspaces = env === '1003'
+						? [{ workspace_id: 'w1003m', label: 'motion', cwd: '/Users/anner/motion' }]
+						: [
+							{ workspace_id: 'w1', label: 'mind', cwd: '/Users/anner/mind' },
+							{ workspace_id: 'w2', label: '~', cwd: '/Users/anner' },
+						];
+					return JSON.stringify({ result: { type: 'workspaces', workspaces } });
+				}
+				if (cleanArgs[0] === 'workspace' && cleanArgs[1] === 'create') {
+					const wid = `w${sessionCounter++}`;
+					return JSON.stringify({
 						result: {
-							repos: env === '1003'
-								? [{ id: 'e450bad6-d980-4e8d-972c-5aa5ceed8391', name: 'motion', kind: 'git', path: '/Users/anner/motion' }]
-								: [
-									{ id: '51d665e7-5f69-4bbd-95c7-ac687449c419', name: 'mind', kind: 'git', path: '/Users/anner/mind' },
-									{ id: '202ebe8b-dee3-40d1-bb66-f2cbef643963', name: '1002 用户目录', kind: 'dir', path: '/Users/anner' },
-								],
+							type: 'workspace_created',
+							workspace: { workspace_id: wid, label: 'new', cwd: '/Users/anner' },
+							tab: { tab_id: `${wid}:t1` },
+							root_pane: { pane_id: `${wid}:p1` },
 						},
-					};
+					});
 				}
-				else if (args.includes('worktree') && args.includes('list')) {
-					payload = { ok: true, result: { worktrees: [] } };
+				if (cleanArgs[0] === 'pane' && cleanArgs[1] === 'list') {
+					return JSON.stringify({ result: { type: 'panes', panes: [] } });
 				}
-				else if (args.includes('agent') && args.includes('installed')) {
-					payload = { ok: true, result: { agents: [{ id: 'antigravity', name: 'Antigravity' }] } };
+				if (cleanArgs[0] === 'tab' && cleanArgs[1] === 'create') {
+					const wsIdx = cleanArgs.indexOf('--workspace');
+					const wid = wsIdx >= 0 ? cleanArgs[wsIdx + 1] : 'w1';
+					const n = sessionCounter++;
+					return JSON.stringify({
+						result: {
+							type: 'tab_created',
+							tab: { tab_id: `${wid}:t${n}` },
+							root_pane: { pane_id: `${wid}:p${n}` },
+						},
+					});
 				}
-				else if (args.includes('agent') && args.includes('launch')) {
-					const sid = `sess-${env}-${sessionCounter++}`;
-					payload = { ok: true, result: { outcome: { kind: 'chat', handle: sid, paneKey: `pane-${sid}` }, orcaSessionId: sid, worktreeId: 'wt-1', paneKey: `pane-${sid}` } };
+				if (cleanArgs[0] === 'worktree' && cleanArgs[1] === 'create') {
+					const n = sessionCounter++;
+					const wid = `wt${n}`;
+					return JSON.stringify({
+						result: {
+							type: 'worktree_created',
+							workspace: { workspace_id: wid, cwd: `/Users/anner/.worktrees/wt-${n}` },
+							tab: { tab_id: `${wid}:t1` },
+							root_pane: { pane_id: `${wid}:p1` },
+						},
+					});
 				}
-				else if (args.includes('chat') && args.includes('rename')) {
-					payload = { ok: true, result: { renamed: true } };
+				if (cleanArgs[0] === 'pane' && cleanArgs[1] === 'run') {
+					return '';
 				}
-				return JSON.stringify(payload);
+				if (cleanArgs[0] === 'agent' && cleanArgs[1] === 'wait') {
+					const paneId = cleanArgs[2] || 'w1:p1';
+					return JSON.stringify({ result: { type: 'agent', agent: { pane_id: paneId, agent: 'agy', agent_status: 'idle' } } });
+				}
+				if (cleanArgs[0] === 'agent' && cleanArgs[1] === 'prompt') {
+					const paneId = cleanArgs[2] || 'w1:p1';
+					return JSON.stringify({ result: { type: 'ok', pane_id: paneId } });
+				}
+				if (cleanArgs[0] === 'agent' && cleanArgs[1] === 'get') {
+					const paneId = cleanArgs[2] || 'w1:p1';
+					return JSON.stringify({ result: { type: 'agent', agent: { pane_id: paneId, agent: 'agy', agent_status: 'working' } } });
+				}
+				if (cleanArgs[0] === 'agent' && cleanArgs[1] === 'read') {
+					return 'OK\n';
+				}
+				return JSON.stringify({ result: { type: 'ok' } });
 			};
 
 			if (!isSshRemote) {
@@ -296,7 +347,8 @@ function createHarness() {
 	const ctx = vm.createContext(sandbox);
 	vm.runInContext(fs.readFileSync(MIND_PLAN_PATH, 'utf8'), ctx, { filename: 'mindPlan.js' });
 	sandbox.ZoteroMindPlan = win.ZoteroMindPlan;
-	vm.runInContext(fs.readFileSync(MIND_ORCA_PATH, 'utf8'), ctx, { filename: 'mindOrca.js' });
+	vm.runInContext(fs.readFileSync(MIND_HERDR_PATH, 'utf8'), ctx, { filename: 'mindHerdr.js' });
+	sandbox.ZoteroMindHerdr = win.ZoteroMindHerdr;
 	sandbox.ZoteroMindOrca = win.ZoteroMindOrca;
 	vm.runInContext(fs.readFileSync(BRIDGE_PATH, 'utf8'), ctx, { filename: 'bridge.js' });
 
@@ -327,7 +379,7 @@ test('1. action-brief-pdf preset: prompt materialized, rendered & auto-routed aw
 		await h.init();
 
 		// Verify materialized prompt file exists on disk
-		const promptPath = path.join(h.dataDir, 'mind-orca', 'prompts', 'action-brief-pdf.md');
+		const promptPath = path.join(h.dataDir, 'mind-herdr', 'prompts', 'action-brief-pdf.md');
 		assert.ok(fs.existsSync(promptPath), 'action-brief-pdf.md must be materialized automatically');
 		const tpl = await h.mo.getPromptTemplate('action-brief-pdf');
 		assert.match(tpl, /2–4 页/);
@@ -506,21 +558,25 @@ test('3. Rejecting [v5 成片确认] via Reader「已批注」auto-derives v6 ed
 		assert.notEqual(`${v6Gate.schedule.date} ${v6Gate.schedule.startTime}`, '2026-12-27 21:00');
 		// 4. Publish node rewired from v5Gate -> v6Gate so it stays blocked!
 		assert.deepEqual([...updatedPub.dependsOn], [v6Gate.id]);
-		// 5. Orca launch went to --environment 1003 with v5 annotation comment & hook command
-		const launchCall = h.orcaCalls.find(c => c.args.includes('launch') && c.args.includes('1003'));
-		assert.ok(launchCall, 'Expected Orca launch on env 1003');
-		const promptIdx = launchCall.args.indexOf('--prompt');
-		const sentPrompt = launchCall.args[promptIdx + 1];
+		// 5. Herdr prompt went to --machine 1003 with v5 annotation comment & hook command
+		const promptCall = h.orcaCalls.find(c => c.args.includes('agent') && c.args.includes('prompt') && c.env === '1003');
+		assert.ok(promptCall, 'Expected Herdr agent prompt on env 1003');
+		const pIdx = promptCall.args.indexOf('prompt');
+		const sentPrompt = promptCall.args[pIdx + 2];
 		assert.match(sentPrompt, /第 22 秒字幕字体偏小/);
 		assert.match(sentPrompt, /motion_version_gate\.mjs/);
 
-		// 6. Bridge endpoint POST /mind/orca/motion-reject dry-run & idempotency
-		const dry = await h.bridge.invoke('POST', '/mind/orca/motion-reject', {
+		// 6. Bridge endpoint POST /mind/herdr/motion-reject & legacy /mind/orca/motion-reject dry-run & idempotency
+		const dry = await h.bridge.invoke('POST', '/mind/herdr/motion-reject', {
 			data: { planId: v5Gate.id, dryRun: true },
 		});
 		assert.equal(dry.ok, true);
 		assert.equal(dry.wouldCreateEdit, false, 'v6 edit node already exists (idempotent)');
 		assert.equal(dry.wouldCreateNextGate, false, 'v6 gate node already exists (idempotent)');
+		const dryAlias = await h.bridge.invoke('POST', '/mind/orca/motion-reject', {
+			data: { planId: v5Gate.id, dryRun: true },
+		});
+		assert.equal(dryAlias.ok, true);
 	}
 	finally {
 		h.cleanup();

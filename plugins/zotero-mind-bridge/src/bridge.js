@@ -1874,7 +1874,7 @@
 			}
 
 			try {
-				let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+				let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
 				if (mo?.notifyExternalWrite) {
 					void mo.notifyExternalWrite({ type: 'item-deleted', deletedKey: String(key).trim() });
 				}
@@ -1926,7 +1926,7 @@
 
 			if (basedOn) {
 				try {
-					let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+					let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
 					if (mo?.notifyExternalWrite) {
 						void mo.notifyExternalWrite({ type: 'item-replaced', oldKey: String(basedOn).trim(), newKey: att.key });
 					}
@@ -3285,43 +3285,43 @@
 			return { ok: true, open: false };
 		},
 
-		// ---- Mind Orca Control Plane (/mind/orca/*) ----
+		// ---- Mind Herdr Control Plane (/mind/herdr/* + legacy /mind/orca/* aliases) ----
 
-		'GET /mind/orca/health': async () => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'GET /mind/herdr/health': async () => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			return await mo.getHealth();
 		},
 
-		'GET /mind/orca/config': async () => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'GET /mind/herdr/config': async () => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			return { ok: true, config: await mo.getConfig() };
 		},
 
-		'POST /mind/orca/config': async (req) => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'POST /mind/herdr/config': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			return await mo.updateConfig(req.data || {});
 		},
 
-		'GET /mind/orca/bindings': async (req) => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'GET /mind/herdr/bindings': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			let scope = req.searchParams.get('scope') || '';
 			return await mo.listBindings({ scope });
 		},
 
-		'GET /mind/orca/relay': async (req) => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'GET /mind/herdr/relay': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			let limit = parseInt(req.searchParams.get('limit') || '20', 10) || 20;
 			return await mo.getAutoRelayStatus({ limit });
 		},
 
-		'POST /mind/orca/relay': async (req) => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'POST /mind/herdr/relay': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			let body = req.data || {};
 			if (body.planId || (Array.isArray(body.newlyDoneIds) && body.newlyDoneIds.length)) {
 				let ids = Array.isArray(body.newlyDoneIds) && body.newlyDoneIds.length
@@ -3345,21 +3345,21 @@
 			return await mo.getAutoRelayStatus();
 		},
 
-		'GET /mind/orca/sessions': async () => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'GET /mind/herdr/sessions': async () => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			return { ok: true, sessions: await mo.getStickySessions() };
 		},
 
-		'GET /mind/orca/lifecycle': async () => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'GET /mind/herdr/lifecycle': async () => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			return await mo.getLifecycleSummary();
 		},
 
-		'POST /mind/orca/gc': async (req) => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'POST /mind/herdr/gc': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			let body = req.data || {};
 			return await mo.sweepLifecycleGc({
 				dryRun: body.dryRun !== false && body.run !== true,
@@ -3369,17 +3369,17 @@
 			});
 		},
 
-		'GET /mind/orca/memory': async (req) => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'GET /mind/herdr/memory': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			let key = String(req.searchParams.get('key') || '').trim();
 			let seriesId = String(req.searchParams.get('seriesId') || '').trim();
 			return await mo.getDocMemory({ docKey: key, seriesId });
 		},
 
-		'POST /mind/orca/wave': async (req) => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'POST /mind/herdr/wave': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			let body = req.data || {};
 			return await mo.dispatchWaveHeadless({
 				parentId: body.parentId || body.parent || null,
@@ -3388,9 +3388,9 @@
 			});
 		},
 
-		'POST /mind/orca/motion-reject': async (req) => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'POST /mind/herdr/motion-reject': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			let body = req.data || {};
 			return await mo.deriveNextVideoVersionOnRejection({
 				planId: String(body.planId || body.plan || ''),
@@ -3401,9 +3401,9 @@
 			});
 		},
 
-		'GET /mind/orca/discovery': async (req) => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'GET /mind/herdr/discovery': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			let env = req.searchParams.get('env') || '1002';
 			let refresh = req.searchParams.get('refresh') === '1' || req.searchParams.get('refresh') === 'true';
 			let data = await mo.discover(env, { refresh });
@@ -3439,7 +3439,7 @@
 			let format = att.attachmentContentType === 'application/epub+zip' ? 'EPUB' : 'PDF';
 			let seriesId = '';
 			try {
-				let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+				let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
 				let info = mo?.inspectDocument ? await mo.inspectDocument(att.key) : null;
 				seriesId = info?.seriesId || '';
 			}
@@ -3488,9 +3488,9 @@
 			return { ok: true, ...res };
 		},
 
-		'GET /mind/orca/models': async (req) => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'GET /mind/herdr/models': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			let env = req.searchParams.get('env') || '1002';
 			let agent = req.searchParams.get('agent') || '';
 			let refresh = req.searchParams.get('refresh') === '1' || req.searchParams.get('refresh') === 'true';
@@ -3498,9 +3498,9 @@
 			return { ok: true, ...data };
 		},
 
-		'GET /mind/orca/resolve': async (req) => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'GET /mind/herdr/resolve': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			let docKey = req.searchParams.get('docKey') || '';
 			let planId = req.searchParams.get('planId') || '';
 			let preset = req.searchParams.get('preset') || '';
@@ -3530,27 +3530,27 @@
 			};
 		},
 
-		'POST /mind/orca/bind': async (req) => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'POST /mind/herdr/bind': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			return await mo.bindTarget(req.data || {});
 		},
 
-		'POST /mind/orca/unbind': async (req) => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'POST /mind/herdr/unbind': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			return await mo.unbindTarget(req.data || {});
 		},
 
-		'POST /mind/orca/trigger': async (req) => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'POST /mind/herdr/trigger': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			return await mo.trigger(req.data || {});
 		},
 
-		'GET /mind/orca/runs': async (req) => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'GET /mind/herdr/runs': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			let activeOnly = req.searchParams.get('activeOnly') === '1' || req.searchParams.get('activeOnly') === 'true';
 			let ref = req.searchParams.get('ref') || '';
 			let limit = parseInt(req.searchParams.get('limit') || '50', 10) || 50;
@@ -3558,31 +3558,31 @@
 			return { ok: true, count: runs.length, runs };
 		},
 
-		'POST /mind/orca/send': async (req) => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'POST /mind/herdr/send': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			let { runId, text, now = false } = req.data || {};
 			return await mo.sendToRun(runId, text, { now: !!now });
 		},
 
-		'GET /mind/orca/read': async (req) => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'GET /mind/herdr/read': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			let runId = req.searchParams.get('runId') || '';
 			let limit = parseInt(req.searchParams.get('limit') || '10', 10) || 10;
 			return await mo.readRun(runId, { limit });
 		},
 
-		'POST /mind/orca/sync': async (req) => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'POST /mind/herdr/sync': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			let { env = null, runId = null } = req.data || {};
 			return await mo.syncActiveRuns({ env, runId });
 		},
 
-		'GET /mind/orca/prompts': async (req) => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'GET /mind/herdr/prompts': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			let id = req.searchParams.get('id') || '';
 			if (id) {
 				let content = await mo.getPromptTemplate(id);
@@ -3592,22 +3592,22 @@
 			return { ok: true, prompts };
 		},
 
-		'POST /mind/orca/prompts': async (req) => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'POST /mind/herdr/prompts': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			let { id, content } = req.data || {};
 			return await mo.setPromptTemplate(id, content);
 		},
 
-		'GET /mind/orca/waiting': async () => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'GET /mind/herdr/waiting': async () => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			return await mo.getWaitingQueue();
 		},
 
-		'POST /mind/orca/waiting/add': async (req) => {
-			let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
-			if (!mo) throw new Error('ZoteroMindOrca is not available.');
+		'POST /mind/herdr/waiting/add': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo) throw new Error('ZoteroMindHerdr is not available.');
 			return await mo.pushToWaitingQueue(req.data || {});
 		},
 
@@ -3638,6 +3638,16 @@
 			};
 		},
 	};
+
+	// Register legacy /mind/orca/* aliases pointing to the exact same /mind/herdr/* handlers
+	for (let [routeKey, fn] of Object.entries(HANDLERS)) {
+		if (routeKey.includes(' /mind/herdr/')) {
+			let legacyKey = routeKey.replace(' /mind/herdr/', ' /mind/orca/');
+			if (!HANDLERS[legacyKey]) {
+				HANDLERS[legacyKey] = fn;
+			}
+		}
+	}
 
 	function registerEndpoints() {
 		// Group routes by path
@@ -3672,16 +3682,17 @@
 							&& !routePath.startsWith('/mind/plan/')
 							&& !routePath.startsWith('/mind/graph/')
 							&& !routePath.startsWith('/mind/reader/')
+							&& !routePath.startsWith('/mind/herdr/')
 							&& !routePath.startsWith('/mind/orca/');
 						let result = isLibraryWrite
 							? await withLibraryWriteLock(() => handler(request))
 							: await handler(request);
 						if (request.method === 'POST' && routePath.startsWith('/mind/plan/') && routePath !== '/mind/plan/open' && routePath !== '/mind/plan/close') {
 							try {
-								let mo = Zotero.getMainWindow()?.ZoteroMindOrca;
+								let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
 								if (mo?.notifyExternalWrite) {
 									let relayEvt = result?._autoRelayEvent || null;
-									// Dispatch completely asynchronously so HTTP response never blocks on Orca subprocesses
+									// Dispatch completely asynchronously so HTTP response never blocks on Herdr subprocesses
 									Promise.resolve().then(() => {
 										if (relayEvt) {
 											return mo.notifyExternalWrite(relayEvt);

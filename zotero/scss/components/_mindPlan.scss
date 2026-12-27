@@ -1125,6 +1125,71 @@
 	color: var(--zmp-text);
 }
 
+.zmp-micro-bind {
+	background: #e7eef6;
+	color: #2463ae;
+	border-color: rgba(57, 135, 229, 0.3);
+
+	@media (prefers-color-scheme: dark) {
+		background: #0b192c;
+		color: #79a8ff;
+		border-color: rgba(121, 168, 255, 0.34);
+	}
+}
+
+.zmp-micro-col {
+	background: #edf3ee;
+	color: #2f6846;
+	border-color: rgba(94, 138, 106, 0.34);
+
+	@media (prefers-color-scheme: dark) {
+		background: #071e12;
+		color: #00c06f;
+		border-color: rgba(0, 192, 111, 0.34);
+	}
+}
+
+.zmp-micro-herdr-status {
+	font-weight: 700;
+
+	&.is-active {
+		background: #f7ede8;
+		color: #b85233;
+		border-color: rgba(217, 119, 87, 0.45);
+
+		@media (prefers-color-scheme: dark) {
+			background: #23140b;
+			color: #ff9e64;
+			border-color: rgba(255, 158, 100, 0.42);
+		}
+	}
+
+	&.is-done {
+		background: #edf3ee;
+		color: #3b6147;
+		border-color: rgba(94, 138, 106, 0.4);
+
+		@media (prefers-color-scheme: dark) {
+			background: #071e12;
+			color: #00c06f;
+			border-color: rgba(0, 192, 111, 0.4);
+		}
+	}
+}
+
+.zmp-micro-herdr-dot {
+	display: inline-block;
+	width: 6px;
+	height: 6px;
+	border-radius: 99px;
+	background: var(--zmp-live);
+	margin-right: 4px;
+}
+
+.zmp-micro-herdr-run {
+	color: var(--zmp-live-deep);
+}
+
 .zmp-micro-wt {
 	max-width: 168px;
 	background: var(--zmp-wt-bg);

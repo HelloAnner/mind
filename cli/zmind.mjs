@@ -118,40 +118,40 @@ Commands:
                          (--source-dir <dir> | --tex <file.tex>) [--based-on <oldKey>] [--note "..."]
   source remove <key>    Remove source index entry [--delete-files]
 
-  orca envs              Check Orca CLI health & paired environments (local / 1002 / 1003)
-  orca projects          List repos, worktrees & agents [--env 1002] [--refresh]
-  orca models            List cached or live models & reasoning efforts [--env 1002] [--agent id] [--refresh]
-  orca bind <scope> <ref>
+  herdr envs             Check Herdr CLI health & saved machines (local / 1002 / 1003; alias: orca)
+  herdr projects         List workspaces, worktrees & agents [--env 1002] [--refresh]
+  herdr models           List cached or live models & reasoning efforts [--env 1002] [--agent id] [--refresh]
+  herdr bind <scope> <ref>
                          Bind collection|plan|doc|preset|defaults [--env 1002] [--repo name|id]
                          [--worktree-path p] [--agent id] [--model id] [--effort lvl] [--surface chat]
-  orca unbind <scope> <ref>
-                         Remove Orca binding from collection|plan|doc
-  orca bindings          List all configured Orca bindings across collections, docs, presets & Plan nodes
+  herdr unbind <scope> <ref>
+                         Remove Herdr binding from collection|plan|doc
+  herdr bindings         List all configured Herdr bindings across collections, docs, presets & Plan nodes
                          [--scope collection|plan|doc|preset|defaults]
-  orca resolve <ref>     Show resolved target, tier (L1-L4) & effective agent/model/effort [--preset p]
-  orca trigger <ref>     Launch Orca session [--preset pdf-revise|pdf-to-code|plan-execute|action-brief-pdf|pdf-discuss|pdf-export-feishu]
+  herdr resolve <ref>    Show resolved target, tier (L1-L4) & effective agent/model/effort [--preset p]
+  herdr trigger <ref>    Launch Herdr agent tab [--preset pdf-revise|pdf-to-code|plan-execute|action-brief-pdf|pdf-discuss|pdf-export-feishu]
                          [--env e] [--repo r] [--agent a] [--model m] [--effort lvl] [--title "..."]
                          [--note "..."] [--plan id] [--focus] [--force] [--auto-close-gate]
-  orca motion-reject <planId>
+  herdr motion-reject <planId>
                          Reject a video [vN 成片确认] gate node, auto-derive v(N+1) edit + gate nodes & rewire downstream
                          [--doc <key>] [--note "..."] [--dry-run] [--no-dispatch]
-  orca status [runId]    List active or inspect specific Orca run [--all] [--limit 20]
-  orca send <runId> <msg>
-                         Send follow-up message to an Orca session [--now]
-  orca read <runId>      Read latest messages from an Orca session [--limit 10]
-  orca sync              Force immediate status poll [--env 1002] [--runId id]
-  orca relay [status|on|off|history|run <planId>]
+  herdr status [runId]   List active or inspect specific Herdr run [--all] [--limit 20]
+  herdr send <runId> <msg>
+                         Send follow-up prompt to a Herdr agent pane [--now]
+  herdr read <runId>     Read latest output from a Herdr agent pane [--limit 10]
+  herdr sync             Force immediate status poll [--env 1002] [--runId id]
+  herdr relay [status|on|off|history|run <planId>]
                          Inspect/toggle Auto-Relay or manually trigger/dry-run relay [--dry-run] [--limit N]
-  orca wave [parentRef]  Preview or launch ready parallel Wave tasks [--dry-run] [--note "..."]
-  orca sessions          List 7-day sticky Orca chat sessions
-  orca gc                Preview or run safe Worktree & Tab lifecycle GC [--dry-run | --run]
+  herdr wave [parentRef] Preview or launch ready parallel Wave tasks [--dry-run] [--note "..."]
+  herdr sessions         List 7-day sticky Herdr agent pane sessions
+  herdr gc               Preview or run safe Worktree & Tab lifecycle GC [--dry-run | --run]
                          [--worktrees-only] [--tabs-only] [--include-untracked]
-  orca memory [docKey]   Inspect cross-tab PDF revision carryover memory (all docs or one key)
-  orca prompt list|get|set [preset]
-                         Inspect or update ~/Zotero/mind-orca/prompts/*.md [--file path | --content "..."]
-  orca waiting [add <ref>]
+  herdr memory [docKey]  Inspect cross-tab PDF revision carryover memory (all docs or one key)
+  herdr prompt list|get|set [preset]
+                         Inspect or update ~/Zotero/mind-herdr/prompts/*.md [--file path | --content "..."]
+  herdr waiting [add <ref>]
                          List today/overdue "等待处理" queue, or push a revised doc/plan back to top [--bucket review|annotate|reading] [--note "..."]
-  orca config [get|set]  Print or update ~/Zotero/mind-orca/config.json [--auto-relay on|off] [--max-relay N]
+  herdr config [get|set] Print or update ~/Zotero/mind-herdr/config.json [--auto-relay on|off] [--max-relay N]
                          [--notify-gate on|off] [--click-mode popover|instant] [--focus-on-launch on|off]
                          [--auto-close-hours N] [--stickiness-days N] [--pdf-protect-hours 24]
                          [--orphan-reclaim-hours 72] [--worktree-auto-prune on|off]
@@ -2717,7 +2717,7 @@ async function main() {
 		throw new Error(`Unknown plan subcommand: ${action}`);
 	}
 
-	if (cmd === 'orca') {
+	if (cmd === 'herdr' || cmd === 'orca') {
 		const action = (sub || 'status').toLowerCase();
 		const buildTargetFromFlags = () => {
 			const t = {};
@@ -2725,7 +2725,7 @@ async function main() {
 			if (flags['repo-id'] && flags['repo-id'] !== true) t.repoId = String(flags['repo-id']);
 			if (flags.repo && flags.repo !== true) {
 				const rv = String(flags.repo);
-				if (/^[0-9a-f-]{20,}$/i.test(rv)) t.repoId = rv;
+				if (/^(w[0-9A-Za-z]+|[0-9a-f-]{20,})$/i.test(rv)) t.repoId = rv;
 				else t.repoName = rv;
 			}
 			if (flags['worktree-path'] && flags['worktree-path'] !== true) t.worktreePath = String(flags['worktree-path']);
@@ -2737,9 +2737,9 @@ async function main() {
 		};
 
 		if (action === 'envs' || action === 'health') {
-			const data = await apiRequest('GET', '/mind/orca/health', { port });
+			const data = await apiRequest('GET', '/mind/herdr/health', { port });
 			outputResult(data, asJson, (d) => {
-				console.log(`Orca CLI: ${d.orcaBin} (${d.ok ? `OK, ${d.latencyMs}ms` : `ERR: ${d.error}`})`);
+				console.log(`Herdr CLI: ${d.herdrBin || d.orcaBin} (${d.ok ? `OK, ${d.latencyMs}ms` : `ERR: ${d.error}`})`);
 				for (const e of (d.environments || [])) {
 					console.log(`  - [${e.name}] ${e.kind} ${e.endpoint || ''}`);
 				}
@@ -2779,18 +2779,18 @@ async function main() {
 				if (flags['max-relay'] !== undefined && flags['max-relay'] !== true) autoRelay.maxConcurrentDispatch = Number(flags['max-relay']);
 				if (flags['notify-gate'] !== undefined) autoRelay.notifyOnHumanGate = parseBoolFlag(flags['notify-gate']);
 				if (Object.keys(autoRelay).length) patch.autoRelay = autoRelay;
-				const data = await apiRequest('POST', '/mind/orca/config', { port, body: patch });
+				const data = await apiRequest('POST', '/mind/herdr/config', { port, body: patch });
 				outputResult(data, asJson, (d) => console.log(JSON.stringify(d.config, null, 2)));
 				return;
 			}
-			const data = await apiRequest('GET', '/mind/orca/config', { port });
+			const data = await apiRequest('GET', '/mind/herdr/config', { port });
 			outputResult(data, asJson, (d) => console.log(JSON.stringify(d.config, null, 2)));
 			return;
 		}
 
 		if (action === 'bindings') {
 			const scope = (flags.scope && flags.scope !== true) ? String(flags.scope) : (rest[0] || '');
-			const data = await apiRequest('GET', '/mind/orca/bindings', { port, query: { scope } });
+			const data = await apiRequest('GET', '/mind/herdr/bindings', { port, query: { scope } });
 			outputResult(data, asJson, (d) => {
 				if (d.plans) {
 					console.log(`Plan Node Bindings (${d.plans.length}):`);
@@ -2831,14 +2831,14 @@ async function main() {
 			const rAct = (rest[0] || 'status').toLowerCase();
 			if (rAct === 'on' || rAct === 'enable' || rAct === 'off' || rAct === 'disable') {
 				const enabled = rAct === 'on' || rAct === 'enable';
-				const data = await apiRequest('POST', '/mind/orca/relay', { port, body: { enabled } });
+				const data = await apiRequest('POST', '/mind/herdr/relay', { port, body: { enabled } });
 				outputResult(data, asJson, (d) => console.log(`Auto-Relay: ${d.config?.enabled ? 'ON' : 'OFF'} (maxConcurrentDispatch=${d.config?.maxConcurrentDispatch || 6})`));
 				return;
 			}
 			if (rAct === 'run' || rAct === 'trigger') {
 				const planId = rest[1] || (flags.plan && flags.plan !== true ? String(flags.plan) : '');
-				if (!planId) throw new Error('Usage: zmind orca relay run <planId> [--dry-run]');
-				const data = await apiRequest('POST', '/mind/orca/relay', {
+				if (!planId) throw new Error('Usage: zmind herdr relay run <planId> [--dry-run]');
+				const data = await apiRequest('POST', '/mind/herdr/relay', {
 					port,
 					body: { planId, dryRun: Boolean(flags['dry-run']) },
 				});
@@ -2851,7 +2851,7 @@ async function main() {
 				return;
 			}
 			const limit = flags.limit && flags.limit !== true ? String(flags.limit) : '20';
-			const data = await apiRequest('GET', '/mind/orca/relay', { port, query: { limit } });
+			const data = await apiRequest('GET', '/mind/herdr/relay', { port, query: { limit } });
 			outputResult(data, asJson, (d) => {
 				console.log(`Auto-Relay: ${d.config?.enabled ? 'ON' : 'OFF'} (maxConcurrent=${d.config?.maxConcurrentDispatch || 6}, notifyGate=${d.config?.notifyOnHumanGate !== false ? 'ON' : 'OFF'})`);
 				if (!d.history?.length) {
@@ -2866,12 +2866,12 @@ async function main() {
 		}
 
 		if (action === 'sessions') {
-			const data = await apiRequest('GET', '/mind/orca/sessions', { port });
+			const data = await apiRequest('GET', '/mind/herdr/sessions', { port });
 			outputResult(data, asJson, (d) => {
 				const entries = Object.values(d.sessions?.entries || {});
-				console.log(`Sticky Orca Sessions (TTL ${d.sessions?.ttlDays || 7}d): ${entries.length} active`);
+				console.log(`Sticky Herdr Sessions (TTL ${d.sessions?.ttlDays || 7}d): ${entries.length} active`);
 				for (const e of entries) {
-					console.log(`  [${e.bindingKey}] ${e.env}/${e.repoName || '-'} | ${e.title || e.orcaSessionId} (reused ${e.reuseCount || 0}x, exp ${e.expiresAt?.slice(0, 10) || '-'})`);
+					console.log(`  [${e.bindingKey}] ${e.env}/${e.repoName || '-'} | ${e.title || e.paneId || e.orcaSessionId} (reused ${e.reuseCount || 0}x, exp ${e.expiresAt?.slice(0, 10) || '-'})`);
 				}
 			});
 			return;
@@ -2884,7 +2884,7 @@ async function main() {
 				dryRun: Boolean(flags['dry-run']),
 				note: flags.note && flags.note !== true ? String(flags.note) : '',
 			};
-			const data = await apiRequest('POST', '/mind/orca/wave', { port, body });
+			const data = await apiRequest('POST', '/mind/herdr/wave', { port, body });
 			outputResult(data, asJson, (d) => {
 				if (d.dryRun) {
 					console.log(`Wave Dry-Run: ${d.candidates?.length || 0} ready, ${d.waitingHuman?.length || 0} humanGate, ${d.skippedConflicts?.length || 0} conflict(s)`);
@@ -2898,16 +2898,16 @@ async function main() {
 			return;
 		}
 
-		if (action === 'projects' || action === 'repos' || action === 'discover') {
+		if (action === 'projects' || action === 'repos' || action === 'workspaces' || action === 'discover') {
 			const env = (flags.env && flags.env !== true) ? String(flags.env) : (rest[0] || '1002');
-			const data = await apiRequest('GET', '/mind/orca/discovery', {
+			const data = await apiRequest('GET', '/mind/herdr/discovery', {
 				port,
 				query: { env, refresh: flags.refresh ? '1' : '' },
 			});
 			outputResult(data, asJson, (d) => {
-				console.log(`Orca Environment [${d.env}] — ${(d.repos || []).length} repos, ${(d.worktrees || []).length} worktrees, ${(d.agents || []).length} agents:`);
+				console.log(`Herdr Environment [${d.env}] — ${(d.repos || []).length} workspaces, ${(d.worktrees || []).length} worktrees, ${(d.agents || []).length} agents:`);
 				for (const r of (d.repos || [])) {
-					console.log(`  [repo] ${r.name} (${r.kind})  ${r.path}  id=${r.id}`);
+					console.log(`  [ws] ${r.name} (${r.kind})  ${r.path}  id=${r.id}`);
 				}
 				if (d.agents?.length) {
 					console.log(`  Agents: ${d.agents.map(a => a.id).join(', ')}`);
@@ -2919,12 +2919,12 @@ async function main() {
 		if (action === 'models') {
 			const env = (flags.env && flags.env !== true) ? String(flags.env) : (rest[0] || '1002');
 			const agent = (flags.agent && flags.agent !== true) ? String(flags.agent) : '';
-			const data = await apiRequest('GET', '/mind/orca/models', {
+			const data = await apiRequest('GET', '/mind/herdr/models', {
 				port,
 				query: { env, agent, refresh: flags.refresh ? '1' : '' },
 			});
 			outputResult(data, asJson, (d) => {
-				console.log(`Orca Models [${d.env}] (${d.cached ? 'cached' : 'live'}, fetched ${d.fetchedAt || 'now'}):`);
+				console.log(`Herdr Models [${d.env}] (${d.cached ? 'cached' : 'live'}, fetched ${d.fetchedAt || 'now'}):`);
 				for (const a of (d.agents || [])) {
 					if (a.error) {
 						console.log(`  ${a.agent}: (error: ${a.error})`);
@@ -2943,9 +2943,9 @@ async function main() {
 		if (action === 'bind') {
 			const scope = rest[0];
 			const ref = rest[1] || '';
-			if (!scope) throw new Error('Usage: zmind orca bind <collection|plan|doc|preset|defaults> [ref] [--env 1002] [--repo name] [--agent a] [--model m] [--effort lvl]');
+			if (!scope) throw new Error('Usage: zmind herdr bind <collection|plan|doc|preset|defaults> [ref] [--env 1002] [--repo name] [--agent a] [--model m] [--effort lvl]');
 			const target = buildTargetFromFlags();
-			const data = await apiRequest('POST', '/mind/orca/bind', { port, body: { scope, ref, target } });
+			const data = await apiRequest('POST', '/mind/herdr/bind', { port, body: { scope, ref, target } });
 			outputResult(data, asJson, (d) => {
 				console.log(`Bound [${d.scope}] ${d.ref || 'defaults'} -> ${JSON.stringify(d.target || d.defaults)}`);
 			});
@@ -2955,8 +2955,8 @@ async function main() {
 		if (action === 'unbind') {
 			const scope = rest[0];
 			const ref = rest[1] || '';
-			if (!scope || !ref) throw new Error('Usage: zmind orca unbind <collection|plan|doc> <ref>');
-			const data = await apiRequest('POST', '/mind/orca/unbind', { port, body: { scope, ref } });
+			if (!scope || !ref) throw new Error('Usage: zmind herdr unbind <collection|plan|doc> <ref>');
+			const data = await apiRequest('POST', '/mind/herdr/unbind', { port, body: { scope, ref } });
 			outputResult(data, asJson, (d) => console.log(`Unbound [${d.scope}] ${d.ref}`));
 			return;
 		}
@@ -2969,10 +2969,10 @@ async function main() {
 				planId: isPlan ? (flags.plan && flags.plan !== true ? String(flags.plan) : ref) : '',
 				preset: flags.preset && flags.preset !== true ? String(flags.preset) : '',
 			};
-			const data = await apiRequest('GET', '/mind/orca/resolve', { port, query });
+			const data = await apiRequest('GET', '/mind/herdr/resolve', { port, query });
 			outputResult(data, asJson, (d) => {
 				console.log(`Resolved [${d.tier}] ${d.reason}`);
-				console.log(`  Target : ${d.target.env} / ${d.target.repoName || d.target.worktreePath} (repoId=${d.target.repoId || '-'})`);
+				console.log(`  Target : ${d.target.env} / ${d.target.repoName || d.target.worktreePath} (ws=${d.target.repoId || '-'})`);
 				console.log(`  Runtime: agent=${d.target.agent} surface=${d.target.surface} model=${d.target.model || 'default'} effort=${d.target.effort || 'default'}`);
 				if (d.linkedPlan) console.log(`  Plan   : [${d.linkedPlan.id}] ${d.linkedPlan.title}`);
 			});
@@ -2997,7 +2997,7 @@ async function main() {
 				forceNew: Boolean(flags.force),
 				autoCloseGate: Boolean(flags['auto-close-gate']),
 			};
-			const data = await apiRequest('POST', '/mind/orca/trigger', { port, body });
+			const data = await apiRequest('POST', '/mind/herdr/trigger', { port, body });
 			outputResult(data, asJson, (d) => {
 				const r = d.run;
 				console.log(`Triggered [${r.runId}] -> ${r.env} / ${r.repoName || r.worktreePath}`);
@@ -3011,13 +3011,13 @@ async function main() {
 			const ref = rest[0] || (flags.ref && flags.ref !== true ? String(flags.ref) : '');
 			const activeOnly = !ref && !flags.all && action === 'status';
 			const limit = flags.limit && flags.limit !== true ? String(flags.limit) : '30';
-			const data = await apiRequest('GET', '/mind/orca/runs', {
+			const data = await apiRequest('GET', '/mind/herdr/runs', {
 				port,
 				query: { activeOnly: activeOnly ? '1' : '', ref, limit },
 			});
 			outputResult(data, asJson, (d) => {
 				if (!d.runs?.length) {
-					console.log(activeOnly ? 'No active Orca runs.' : 'No Orca runs recorded.');
+					console.log(activeOnly ? 'No active Herdr runs.' : 'No Herdr runs recorded.');
 					return;
 				}
 				for (const r of d.runs) {
@@ -3032,18 +3032,22 @@ async function main() {
 		if (action === 'send') {
 			const runId = rest[0];
 			const text = rest.slice(1).join(' ').trim() || (flags.text && flags.text !== true ? String(flags.text) : '');
-			if (!runId || !text) throw new Error('Usage: zmind orca send <runId> "<message>" [--now]');
-			const data = await apiRequest('POST', '/mind/orca/send', { port, body: { runId, text, now: Boolean(flags.now) } });
+			if (!runId || !text) throw new Error('Usage: zmind herdr send <runId> "<message>" [--now]');
+			const data = await apiRequest('POST', '/mind/herdr/send', { port, body: { runId, text, now: Boolean(flags.now) } });
 			outputResult(data, asJson, (d) => console.log(`Sent message to [${d.run.runId}] (${d.run.state})`));
 			return;
 		}
 
 		if (action === 'read') {
 			const runId = rest[0];
-			if (!runId) throw new Error('Usage: zmind orca read <runId> [--limit 10]');
+			if (!runId) throw new Error('Usage: zmind herdr read <runId> [--limit 10]');
 			const limit = flags.limit && flags.limit !== true ? String(flags.limit) : '10';
-			const data = await apiRequest('GET', '/mind/orca/read', { port, query: { runId, limit } });
-			outputResult(data, asJson, (d) => console.log(JSON.stringify(d.data, null, 2)));
+			const data = await apiRequest('GET', '/mind/herdr/read', { port, query: { runId, limit } });
+			outputResult(data, asJson, (d) => {
+				if (d.text) console.log(d.text);
+				else if (d.rawText) console.log(d.rawText);
+				else console.log(JSON.stringify(d.data, null, 2));
+			});
 			return;
 		}
 
@@ -3052,7 +3056,7 @@ async function main() {
 				env: flags.env && flags.env !== true ? String(flags.env) : null,
 				runId: rest[0] || (flags.runId && flags.runId !== true ? String(flags.runId) : null),
 			};
-			const data = await apiRequest('POST', '/mind/orca/sync', { port, body });
+			const data = await apiRequest('POST', '/mind/herdr/sync', { port, body });
 			outputResult(data, asJson, (d) => console.log(`Synced ${d.checked} run(s), ${d.changedCount} changed.`));
 			return;
 		}
@@ -3060,7 +3064,7 @@ async function main() {
 		if (action === 'prompt' || action === 'prompts') {
 			const pAct = (rest[0] || 'list').toLowerCase();
 			if (pAct === 'list') {
-				const data = await apiRequest('GET', '/mind/orca/prompts', { port });
+				const data = await apiRequest('GET', '/mind/herdr/prompts', { port });
 				outputResult(data, asJson, (d) => {
 					for (const p of (d.prompts || [])) {
 						console.log(`  - ${p.id} (${p.label})${p.modified ? ' [customized]' : ''}  ${p.path}`);
@@ -3070,13 +3074,13 @@ async function main() {
 			}
 			if (pAct === 'get') {
 				const id = rest[1] || 'pdf-revise';
-				const data = await apiRequest('GET', '/mind/orca/prompts', { port, query: { id } });
+				const data = await apiRequest('GET', '/mind/herdr/prompts', { port, query: { id } });
 				outputResult(data, asJson, (d) => console.log(d.content));
 				return;
 			}
 			if (pAct === 'set') {
 				const id = rest[1];
-				if (!id) throw new Error('Usage: zmind orca prompt set <presetId> (--file <path> | --content "...")');
+				if (!id) throw new Error('Usage: zmind herdr prompt set <presetId> (--file <path> | --content "...")');
 				let content = '';
 				if (flags.file && flags.file !== true) {
 					content = fs.readFileSync(path.resolve(String(flags.file)), 'utf8');
@@ -3087,7 +3091,7 @@ async function main() {
 				else {
 					throw new Error('Provide --file <path> or --content "..."');
 				}
-				const data = await apiRequest('POST', '/mind/orca/prompts', { port, body: { id, content } });
+				const data = await apiRequest('POST', '/mind/herdr/prompts', { port, body: { id, content } });
 				outputResult(data, asJson, (d) => console.log(`Updated prompt [${d.id}] -> ${d.path} (${d.length} chars)`));
 				return;
 			}
@@ -3098,9 +3102,9 @@ async function main() {
 			const planId = rest[0] || (flags.plan && flags.plan !== true ? String(flags.plan) : '');
 			const docKey = flags.doc && flags.doc !== true ? String(flags.doc) : '';
 			if (!planId && !docKey) {
-				throw new Error('Usage: zmind orca motion-reject <planId> [--doc <key>] [--note "..."] [--dry-run] [--no-dispatch]');
+				throw new Error('Usage: zmind herdr motion-reject <planId> [--doc <key>] [--note "..."] [--dry-run] [--no-dispatch]');
 			}
-			const data = await apiRequest('POST', '/mind/orca/motion-reject', {
+			const data = await apiRequest('POST', '/mind/herdr/motion-reject', {
 				port,
 				body: {
 					planId,
@@ -3119,7 +3123,7 @@ async function main() {
 				console.log(`  Edit Node : [${d.editNode?.id}] ${d.editNode?.title}`);
 				console.log(`  Gate Node : [${d.nextGateNode?.id}] ${d.nextGateNode?.title} (${d.nextGateNode?.schedule?.date || ''} ${d.nextGateNode?.schedule?.startTime || ''}-${d.nextGateNode?.schedule?.endTime || ''})`);
 				if (d.rewiredIds?.length) console.log(`  Rewired   : ${d.rewiredIds.join(', ')}`);
-				if (d.run) console.log(`  Orca Run  : [${d.run.runId}] -> ${d.run.env}/${d.run.repoName || ''}`);
+				if (d.run) console.log(`  Herdr Run : [${d.run.runId}] -> ${d.run.env}/${d.run.repoName || ''}`);
 			});
 			return;
 		}
@@ -3133,10 +3137,10 @@ async function main() {
 				includeTabs: !flags['worktrees-only'],
 				includeUntrackedWorktrees: Boolean(flags['include-untracked']),
 			};
-			const data = await apiRequest('POST', '/mind/orca/gc', { port, body });
+			const data = await apiRequest('POST', '/mind/herdr/gc', { port, body });
 			outputResult(data, asJson, (d) => {
 				const mode = d.dryRun ? '预览（--dry-run，未执行改动；加 --run 立即执行）' : '已执行';
-				console.log(`🧹 Orca 生命周期回收 · ${mode}`);
+				console.log(`🧹 Herdr 生命周期回收 · ${mode}`);
 				console.log(`   策略：PDF 绝对保护 ${d.policy?.pdfProtectHours}h · 孤立 PDF 兜底 ${d.policy?.orphanPdfReclaimHours}h · 执行卡冷却 ${d.policy?.planExecCooldownHours}h · Worktree 自动回收=${d.policy?.worktreeAutoPrune ? '开' : '关'}`);
 				const wt = d.worktrees || {};
 				console.log(`\nWorktree：可回收 ${wt.eligible?.length || 0} · 已移除 ${wt.removed?.length || 0} · 脏文件拦截 ${wt.dirtyBlocked?.length || 0} · 活跃跳过 ${wt.activeSkipped?.length || 0} · 无活跃 Plan 候选 ${wt.untrackedCandidates?.length || 0}`);
@@ -3145,9 +3149,10 @@ async function main() {
 				for (const x of (wt.dirtyBlocked || [])) console.log(`  [⚠ 未提交拦截] ${x.env}/${x.worktreeSlug} — ${x.reason}`);
 				for (const x of (wt.untrackedCandidates || [])) console.log(`  [? 历史/手工] ${x.env}/${x.worktreeSlug} (${x.branch}) — ${x.reason}`);
 				const tb = d.tabs || {};
-				console.log(`\nChat Tab：24h 保护中 ${tb.protected24h?.length || 0} · 可回收 ${tb.eligible?.length || 0} · 已关 ${tb.closed?.length || 0} · 已软回收 ${tb.softReclaimed?.length || 0} · 运行顺延 ${tb.deferredWorking?.length || 0}`);
+				console.log(`\nAgent Tab：24h 保护中 ${tb.protected24h?.length || 0} · 可回收 ${tb.eligible?.length || 0} · 已关 ${tb.closed?.length || 0} · 已软回收 ${tb.softReclaimed?.length || 0} · 运行顺延 ${tb.deferredWorking?.length || 0}`);
 				for (const x of (tb.protected24h || []).slice(0, 8)) console.log(`  [🛡 24h保护] ${x.env} | ${x.title} (剩余 ~${x.remainingProtectHours}h)`);
 				for (const x of (d.dryRun ? (tb.eligible || []) : [])) console.log(`  [→ 可回收] ${x.env} | ${x.title} — ${x.reason}`);
+				for (const x of (tb.closed || [])) console.log(`  [✓ 已关闭] ${x.env} | ${x.title} — ${x.reason}`);
 				for (const x of (tb.softReclaimed || [])) console.log(`  [✓ 已软回收] ${x.title} — ${x.reason}`);
 			});
 			return;
@@ -3155,7 +3160,7 @@ async function main() {
 
 		if (action === 'memory' || action === 'carryover') {
 			const key = rest[0] || '';
-			const data = await apiRequest('GET', '/mind/orca/memory', { port, query: key ? { key } : null });
+			const data = await apiRequest('GET', '/mind/herdr/memory', { port, query: key ? { key } : null });
 			outputResult(data, asJson, (d) => {
 				if (key) {
 					if (!d.found && !d.carryoverPreview) {
@@ -3179,9 +3184,9 @@ async function main() {
 			if (wAct === 'add' || wAct === 'push') {
 				const targetRef = rest[1] || (flags.doc && flags.doc !== true ? String(flags.doc) : '') || (flags.plan && flags.plan !== true ? String(flags.plan) : '');
 				if (!targetRef) {
-					throw new Error('Usage: zmind orca waiting add <docKey|planId> [--bucket review|annotate|reading] [--note "..."]');
+					throw new Error('Usage: zmind herdr waiting add <docKey|planId> [--bucket review|annotate|reading] [--note "..."]');
 				}
-				const data = await apiRequest('POST', '/mind/orca/waiting/add', {
+				const data = await apiRequest('POST', '/mind/herdr/waiting/add', {
 					port,
 					body: {
 						ref: targetRef,
@@ -3196,7 +3201,7 @@ async function main() {
 				});
 				return;
 			}
-			const data = await apiRequest('GET', '/mind/orca/waiting', { port });
+			const data = await apiRequest('GET', '/mind/herdr/waiting', { port });
 			outputResult(data, asJson, (d) => {
 				console.log(`等待处理队列（仅今日与过期）：共 ${d.counts.total} 项（批注 ${d.counts.annotate} · 阅读 ${d.counts.reading} · 确认 ${d.counts.review} · 复习 ${d.counts.spaced || 0} · Agent ${d.counts.agent}）`);
 				for (const item of (d.items || [])) {
@@ -3207,7 +3212,7 @@ async function main() {
 			return;
 		}
 
-		throw new Error(`Unknown orca subcommand: ${action}. Run "zmind --help" for usage.`);
+		throw new Error(`Unknown herdr subcommand: ${action}. Run "zmind --help" for usage.`);
 	}
 
 	if (cmd === 'srs' || cmd === 'review' || cmd === 'ebbinghaus') {

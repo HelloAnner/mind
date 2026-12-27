@@ -1901,8 +1901,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			}
 			let doneDocKeys = (node.docs || []).map(d => d?.key).filter(Boolean);
 			try {
-				if (typeof window !== 'undefined' && window.ZoteroMindOrca?.removeStickySessionForPlan) {
-					void window.ZoteroMindOrca.removeStickySessionForPlan(node.id, {
+				let mh = typeof window !== 'undefined' ? (window.ZoteroMindHerdr || window.ZoteroMindOrca) : null;
+				if (mh?.removeStickySessionForPlan) {
+					void mh.removeStickySessionForPlan(node.id, {
 						docKeys: doneDocKeys,
 						reason: 'plan-done',
 					});
