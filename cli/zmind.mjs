@@ -3056,29 +3056,6 @@ async function main() {
 			return;
 		}
 
-		if (action === 'radar-sync') {
-			const cardId = rest[0] || flags.id || '';
-			if (!cardId) throw new Error('Usage: zmind card radar-sync <cardId>');
-			const data = await apiRequest('POST', '/mind/cards/radar-sync', { port, body: { cardId } });
-			outputResult(data, asJson, (d) => {
-				console.log(`已同步雷达状态：${d.card?.title || cardId} -> ${d.card?.radar?.syncNote || d.card?.radar?.stage || ''}`);
-			});
-			return;
-		}
-		if (action === 'boss-send') {
-			const cardId = rest[0] || flags.id || '';
-			const message = (flags.text && flags.text !== true) ? String(flags.text) : ((flags.message && flags.message !== true) ? String(flags.message) : '');
-			if (!cardId || !message) throw new Error('Usage: zmind card boss-send <cardId> --text "<你的话术>" [--dry-run]');
-			const data = await apiRequest('POST', '/mind/cards/boss-send', {
-				port,
-				body: { cardId, message, dryRun: Boolean(flags['dry-run']) },
-			});
-			outputResult(data, asJson, (d) => {
-				console.log(d.dryRun ? `Boss 干跑检查通过：opp=${d.oppId} action=${d.bossAction}` : `Boss 发送结果 ok=${d.ok}: ${d.error || d.card?.radar?.syncNote || ''}`);
-			});
-			return;
-		}
-
 		if (action === 'sync') {
 			const body = {
 				env: flags.env && flags.env !== true ? String(flags.env) : null,
@@ -3381,6 +3358,29 @@ async function main() {
 			const data = await apiRequest('POST', '/mind/cards/launch', { port, body });
 			outputResult(data, asJson, (d) => {
 				console.log(`已从卡片发射至 Herdr：${d.card?.title || cardId} (${d.card?.id || cardId}) -> run=${d.run?.runId || ''} env=${d.run?.env || ''}`);
+			});
+			return;
+		}
+
+		if (action === 'radar-sync') {
+			const cardId = rest[0] || flags.id || '';
+			if (!cardId) throw new Error('Usage: zmind card radar-sync <cardId>');
+			const data = await apiRequest('POST', '/mind/cards/radar-sync', { port, body: { cardId } });
+			outputResult(data, asJson, (d) => {
+				console.log(`已同步雷达状态：${d.card?.title || cardId} -> ${d.card?.radar?.syncNote || d.card?.radar?.stage || ''}`);
+			});
+			return;
+		}
+		if (action === 'boss-send') {
+			const cardId = rest[0] || flags.id || '';
+			const message = (flags.text && flags.text !== true) ? String(flags.text) : ((flags.message && flags.message !== true) ? String(flags.message) : '');
+			if (!cardId || !message) throw new Error('Usage: zmind card boss-send <cardId> --text "<你的话术>" [--dry-run]');
+			const data = await apiRequest('POST', '/mind/cards/boss-send', {
+				port,
+				body: { cardId, message, dryRun: Boolean(flags['dry-run']) },
+			});
+			outputResult(data, asJson, (d) => {
+				console.log(d.dryRun ? `Boss 干跑检查通过：opp=${d.oppId} action=${d.bossAction}` : `Boss 发送结果 ok=${d.ok}: ${d.error || d.card?.radar?.syncNote || ''}`);
 			});
 			return;
 		}
