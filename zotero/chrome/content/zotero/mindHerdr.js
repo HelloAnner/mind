@@ -4422,13 +4422,16 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 			let remoteCurl = upperMethod === 'GET'
 				? `curl -sS --max-time ${Math.max(5, Math.floor(timeoutMs / 1000) - 2)} ${shellQuote(url)}`
 				: `curl -sS --max-time ${Math.max(5, Math.floor(timeoutMs / 1000) - 2)} -X ${upperMethod} -H 'Content-Type: application/json' --data-binary @- ${shellQuote(url)}`;
-			res = await execSubprocessWithPipes('/usr/bin/ssh', [
+			let sshArgs = [
 				'-o', 'BatchMode=yes',
 				'-o', 'ConnectTimeout=8',
-				effHost,
-				remoteCurl,
-			], {
-				stdinText: body !== null && upperMethod !== 'GET' ? JSON.stringify(body) : null,
+			];
+			if (upperMethod === 'GET' || body === null) {
+				sshArgs.push('-n');
+			}
+			sshArgs.push(effHost, remoteCurl);
+			res = await execSubprocessWithPipes('/usr/bin/ssh', sshArgs, {
+				stdinText: (body !== null && upperMethod !== 'GET') ? JSON.stringify(body) : '',
 				timeoutMs,
 			});
 		}
