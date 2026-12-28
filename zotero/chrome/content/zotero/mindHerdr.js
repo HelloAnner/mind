@@ -4407,30 +4407,34 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 		let upperMethod = String(method || 'GET').toUpperCase();
 		let isLocal = effHost === 'local' || effHost === '1001' || effHost === 'localhost';
 		let res;
+		let maxSec = String(Math.max(5, Math.floor(timeoutMs / 1000) - 2));
 		if (isLocal) {
-			let args = ['-sS', '--max-time', String(Math.max(5, Math.floor(timeoutMs / 1000) - 2))];
+			let args = ['-c', '/usr/bin/curl "$@"; rc=$?; exit $rc', '_', '-sS', '--max-time', maxSec];
 			if (upperMethod !== 'GET') {
 				args.push('-X', upperMethod, '-H', 'Content-Type: application/json', '--data-binary', '@-');
 			}
 			args.push(url);
-			res = await execSubprocessWithPipes('/usr/bin/curl', args, {
-				stdinText: body !== null && upperMethod !== 'GET' ? JSON.stringify(body) : null,
+			res = await execSubprocessWithPipes('/bin/sh', args, {
+				stdinText: (body !== null && upperMethod !== 'GET') ? JSON.stringify(body) : '',
 				timeoutMs,
 			});
 		}
 		else {
 			let remoteCurl = upperMethod === 'GET'
-				? `curl -sS --max-time ${Math.max(5, Math.floor(timeoutMs / 1000) - 2)} ${shellQuote(url)}`
-				: `curl -sS --max-time ${Math.max(5, Math.floor(timeoutMs / 1000) - 2)} -X ${upperMethod} -H 'Content-Type: application/json' --data-binary @- ${shellQuote(url)}`;
-			let sshArgs = [
+				? `curl -sS --max-time ${maxSec} ${shellQuote(url)}`
+				: `curl -sS --max-time ${maxSec} -X ${upperMethod} -H 'Content-Type: application/json' --data-binary @- ${shellQuote(url)}`;
+			let shArgs = [
+				'-c',
+				'/usr/bin/ssh "$@"; rc=$?; exit $rc',
+				'_',
+				'-T',
 				'-o', 'BatchMode=yes',
+				'-o', 'ForwardX11=no',
 				'-o', 'ConnectTimeout=8',
+				effHost,
+				remoteCurl,
 			];
-			if (upperMethod === 'GET' || body === null) {
-				sshArgs.push('-n');
-			}
-			sshArgs.push(effHost, remoteCurl);
-			res = await execSubprocessWithPipes('/usr/bin/ssh', sshArgs, {
+			res = await execSubprocessWithPipes('/bin/sh', shArgs, {
 				stdinText: (body !== null && upperMethod !== 'GET') ? JSON.stringify(body) : '',
 				timeoutMs,
 			});
