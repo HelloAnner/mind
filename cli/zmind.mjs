@@ -3361,7 +3361,8 @@ async function main() {
 			});
 			return;
 		}
-		case 'sync': {
+
+		if (action === 'sync') {
 			const cardId = rest[0] || flags.id || '';
 			if (!cardId) throw new Error('Usage: zmind card sync <cardId>');
 			const body = { cardId };
