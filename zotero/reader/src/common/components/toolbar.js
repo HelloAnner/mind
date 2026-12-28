@@ -199,24 +199,13 @@ function Toolbar(props) {
 								<button
 									type="button"
 									className={cx('orca-btn', {
-										'is-complete': orcaState?.linkedPlanHumanGate === 'review' || (orcaState?.canCompletePlan && !orcaState?.linkedPlanHumanGate),
+										'is-read-focus': orcaState?.linkedPlanHumanGate === 'reading' || orcaState?.canCompletePlan,
 									})}
-									title={`已确认通过${orcaState?.linkedPlanTitle ? `「${orcaState.linkedPlanTitle}」` : ''}：Plan 标完成、移出列表、关闭当前并自动打开下一篇`}
-									tabIndex={-1}
-									onClick={(e) => handleOrcaClick('decision-confirmed', e)}
-								>
-									<IconCheck20/>
-									<span>已确认</span>
-								</button>
-								<button
-									type="button"
-									className={cx('orca-btn', {
-										'is-read-focus': orcaState?.linkedPlanHumanGate === 'reading',
-									})}
-									title={`已阅读完毕${orcaState?.linkedPlanTitle ? `「${orcaState.linkedPlanTitle}」` : ''}：Plan 标完成、移出列表、关闭当前并自动打开下一篇`}
+									title={`已阅读${orcaState?.linkedPlanTitle ? `「${orcaState.linkedPlanTitle}」` : ''}：标记今天已看完并勾选关联阅读/复习计划（留在当前文档，不自动触发下游）`}
 									tabIndex={-1}
 									onClick={(e) => handleOrcaClick('decision-read', e)}
 								>
+									<IconCheck20/>
 									<span>已阅读</span>
 								</button>
 								<button
@@ -224,7 +213,7 @@ function Toolbar(props) {
 									className={cx('orca-btn', {
 										'is-annotate-focus': orcaState?.linkedPlanHumanGate === 'annotate' || (orcaState?.revisionCount || 0) > 0,
 									})}
-									title={`已批注（打回更新）→ ${orcaState?.targetLabel || '1002'}：保持 Plan 进行中、派发 Herdr 按批注修订并原地追踪状态（Option+点击调模型/配置）`}
+									title={`已批注（触发 Herdr 修订）→ ${orcaState?.targetLabel || '1002'}：按批注修订当前文档并覆盖回书库（留在当前文档；Option+点击调模型）`}
 									tabIndex={-1}
 									onClick={(e) => handleOrcaClick('decision-annotated', e)}
 								>
