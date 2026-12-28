@@ -599,6 +599,12 @@ class ReaderInstance {
 			else if (detail.action === 'next-panel') {
 				ws.stepSidebarPanel?.(1);
 			}
+			else if (detail.action === 'prev-tab') {
+				ws.stepHorizontalTab?.(-1);
+			}
+			else if (detail.action === 'next-tab') {
+				ws.stepHorizontalTab?.(1);
+			}
 			else if (detail.action === 'prev-doc') {
 				ws.stepActiveListDocument?.(-1);
 			}

@@ -69,9 +69,11 @@ const Tab = memo((props) => {
 			tabIndex="-1"
 			style={ width ? { maxWidth: `${width}px` } : {}}
 		>
-			{ isItemType
-				? <CSSItemTypeIcon itemType={icon} className="tab-icon" />
-				: <CSSIcon name={icon} className="tab-icon" />
+			{ icon
+				? (isItemType
+					? <CSSItemTypeIcon itemType={icon} className="tab-icon" />
+					: <CSSIcon name={icon} className="tab-icon" />)
+				: null
 			}
 			{audioStatus?.active && (
 				<div
@@ -649,9 +651,9 @@ const TabBar = forwardRef(function (props, ref) {
 	}, [props.onTabDropFromWindow, props.canOpenDrop, props.onOpenDrop, props.windowID]);
 
 	const handleTabClose = useCallback((event, id) => {
-		// When a tab is being closed, lock the widths of tabs and scroll position,
-		// so that the next tab's "X" button also ends up under the mouse
-		if (!lockedTabsState.size) {
+		// Only lock tab widths during rapid mouse-closing when the tab bar is overflowing/scrollable;
+		// otherwise let remaining Safari-style full-width tabs immediately expand to fill 100%.
+		if (!lockedTabsState.size && tabsInnerContainerRef.current?.classList.contains('scrollable')) {
 			let tabElements = [...tabsInnerContainerRef.current.querySelectorAll(".tab")].filter(tab => tab.offsetWidth);
 			let pinnedTab = tabElements.find(tab => tab.classList.contains("pinned"));
 			let tab = tabElements.find(tab => !tab.classList.contains("pinned"));

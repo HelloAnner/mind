@@ -1226,9 +1226,21 @@ var ZoteroPane = new function () {
 			? (event.metaKey && !event.shiftKey && !event.ctrlKey && !event.altKey)
 			: (event.ctrlKey && !event.shiftKey && !event.altKey);
 		
-		// Close current tab
+		// Close current tab (never remove from left sidebar lists)
 		if (event.key == 'w') {
 			if (cmdOrCtrlOnly) {
+				if (window.ZoteroMindPlanView?.isOpen) {
+					window.ZoteroMindPlanView.close();
+					event.preventDefault();
+					event.stopPropagation();
+					return;
+				}
+				if (window.ZoteroMindGraphView?.isOpen) {
+					window.ZoteroMindGraphView.close();
+					event.preventDefault();
+					event.stopPropagation();
+					return;
+				}
 				if (Zotero_Tabs.canClose()) {
 					Zotero_Tabs.close();
 					event.preventDefault();

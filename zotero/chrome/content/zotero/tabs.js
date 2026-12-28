@@ -1161,6 +1161,7 @@ var Zotero_Tabs = new function () {
 			if (tab.id == this._prevSelectedID) {
 				this._prevSelectedID = null;
 			}
+			try { window.ZoteroWorkspaceSidebar?.flushTabReadingProgress?.(tab); } catch (_) {}
 			tabIndex = this._tabs.findIndex(x => x.id === id);
 			this._tabs.splice(tabIndex, 1);
 			if (tab.onClose) {
@@ -1789,6 +1790,7 @@ var Zotero_Tabs = new function () {
 	 * Select the previous tab (closer to the library tab)
 	 */
 	this.selectPrev = function (options) {
+		if (this._tabs.length <= 1) return;
 		var { tabIndex } = this._getTab(this._selectedID);
 		this.select((this._tabs[tabIndex - 1] || this._tabs[this._tabs.length - 1]).id, false, options || {});
 	};
@@ -1797,6 +1799,7 @@ var Zotero_Tabs = new function () {
 	 * Select the next tab (farther to the library tab)
 	 */
 	this.selectNext = function (options) {
+		if (this._tabs.length <= 1) return;
 		var { tabIndex } = this._getTab(this._selectedID);
 		this.select((this._tabs[tabIndex + 1] || this._tabs[0]).id, false, options || {});
 	};

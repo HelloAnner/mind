@@ -78,6 +78,20 @@ var ZoteroMindShortcuts = window.ZoteroMindShortcuts = (function () {
 			defaultCombo: 'Meta+ArrowDown',
 		},
 		{
+			id: 'prevTab',
+			group: '阅读与导航',
+			label: '上一个横向标签页',
+			desc: '向左切换顶部横向标签页',
+			defaultCombo: 'Alt+ArrowLeft',
+		},
+		{
+			id: 'nextTab',
+			group: '阅读与导航',
+			label: '下一个横向标签页',
+			desc: '向右切换顶部横向标签页',
+			defaultCombo: 'Alt+ArrowRight',
+		},
+		{
 			id: 'prevDoc',
 			group: '阅读与导航',
 			label: '上一篇文档',
@@ -94,8 +108,8 @@ var ZoteroMindShortcuts = window.ZoteroMindShortcuts = (function () {
 		{
 			id: 'closeActive',
 			group: '阅读与导航',
-			label: '关闭当前阅读并移出列表',
-			desc: '关闭当前标签页并从左侧当前列表移除（仅移出列表，不删除书库文档）',
+			label: '关闭当前标签页',
+			desc: '关闭顶部当前选中的横向标签页（不移出左侧列表）',
 			defaultCombo: 'Meta+KeyW',
 		},
 		// 标注工具

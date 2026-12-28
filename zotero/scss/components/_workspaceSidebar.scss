@@ -1,20 +1,172 @@
 // ============================================================================
-// Arc-Style Vertical Workspace Sidebar & Removal of Top Browser Tab Bar
+// Browser-Style Top Horizontal Tab Bar + Left Vertical Workspace Sidebar
 // ============================================================================
 
-// Remove the cluttered horizontal browser-style tab bar completely (kept inert in DOM for Zotero JS)
-#zotero-title-bar {
-	height: 0 !important;
-	min-height: 0 !important;
-	max-height: 0 !important;
-	overflow: hidden !important;
-	border: none !important;
-	padding: 0 !important;
-	margin: 0 !important;
-	pointer-events: none !important;
+:root:not([legacytoolbar="true"]) {
+	--tab-min-height: 38px;
 }
 
-// Keep macOS traffic lights cleanly positioned at top-left without pushing content down
+// Clean browser-style top horizontal tab bar harmonized with Mind editorial palette
+#zotero-title-bar {
+	--zmt-bar-bg: #f2f0e9;
+	--zmt-bar-border: rgba(20, 20, 19, 0.085);
+	--zmt-tab-text: #52504a;
+	--zmt-tab-text-active: #141413;
+	--zmt-tab-hover: rgba(20, 20, 19, 0.055);
+	--zmt-tab-sep: rgba(20, 20, 19, 0.13);
+	--zmt-tab-active-bg: #fffdf9;
+	--zmt-tab-active-border: rgba(20, 20, 19, 0.09);
+	--zmt-tab-active-shadow: 0 1px 2px rgba(20, 20, 19, 0.06);
+
+	height: 38px;
+	min-height: 38px;
+	background: var(--zmt-bar-bg) !important;
+	border-bottom: 1px solid var(--zmt-bar-border) !important;
+	box-sizing: border-box;
+	font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
+
+	@media (prefers-color-scheme: dark) {
+		--zmt-bar-bg: #000000;
+		--zmt-bar-border: rgba(255, 255, 255, 0.11);
+		--zmt-tab-text: #9a9a9a;
+		--zmt-tab-text-active: #ffffff;
+		--zmt-tab-hover: rgba(255, 255, 255, 0.075);
+		--zmt-tab-sep: rgba(255, 255, 255, 0.15);
+		--zmt-tab-active-bg: #181818;
+		--zmt-tab-active-border: rgba(255, 255, 255, 0.14);
+		--zmt-tab-active-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+	}
+}
+
+#tab-bar-container {
+	--safe-area-start: 80px;
+	--safe-area-end: 0px;
+	--tab-border: none;
+	background: transparent !important;
+	min-height: 37px;
+
+	&::before,
+	&::after {
+		border-bottom: none !important;
+	}
+
+	.tab-bar-inner-container {
+		min-height: 37px;
+	}
+
+	.tabs {
+		padding: 4px 4px 5px;
+		column-gap: 4px;
+	}
+
+	.spacer {
+		flex: 0 0 auto;
+		width: 0;
+	}
+
+	.pinned-tabs {
+		padding-right: 6px;
+
+		.tabs {
+			padding: 4px 0 5px;
+		}
+	}
+
+	// Safari-style full-width equal distribution across the entire tab bar
+	.tab {
+		height: 28px;
+		min-width: 112px;
+		max-width: none;
+		flex: 1 1 0%;
+		justify-content: center;
+		border-radius: 7px;
+		padding-inline-start: 10px;
+		padding-inline-end: 24px;
+		border: 1px solid transparent !important;
+		color: var(--zmt-tab-text);
+		font-size: 12px;
+		font-weight: 450;
+		transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+
+		&:not(.selected) {
+			background: transparent;
+			border-bottom-color: transparent !important;
+
+			&:hover {
+				background: var(--zmt-tab-hover);
+				color: var(--zmt-tab-text-active);
+			}
+
+			.tab-close {
+				opacity: 0;
+			}
+
+			&:hover .tab-close {
+				opacity: 0.72;
+			}
+		}
+
+		// Safari-style hairline divider between adjacent inactive tabs
+		&:not(.selected):not(:hover):has(+ .tab:not(.selected):not(:hover))::after {
+			content: "";
+			position: absolute;
+			inset-inline-end: -3px;
+			top: 6px;
+			bottom: 6px;
+			width: 1px;
+			background: var(--zmt-tab-sep);
+			pointer-events: none;
+		}
+
+		&.selected {
+			background: var(--zmt-tab-active-bg);
+			color: var(--zmt-tab-text-active);
+			font-weight: 550;
+			border-color: var(--zmt-tab-active-border) !important;
+			box-shadow: var(--zmt-tab-active-shadow);
+
+			.tab-close {
+				opacity: 0.65;
+			}
+		}
+
+		&.pinned {
+			flex: 0 0 auto;
+			min-width: 82px;
+			max-width: 144px;
+			padding-inline: 10px;
+		}
+
+		.tab-name {
+			flex: 0 1 auto;
+			min-width: 0;
+			margin-inline-start: 5px;
+			font-size: 12px;
+		}
+
+		.tab-close {
+			inset-inline-end: 5px;
+			border-radius: 4px;
+			transition: opacity 110ms ease, background-color 110ms ease;
+
+			&:hover {
+				opacity: 1 !important;
+				background-color: var(--zmt-tab-hover);
+			}
+		}
+	}
+}
+
+#zotero-tabs-toolbar {
+	background: transparent !important;
+	padding-inline: 2px 8px;
+}
+
+:root[sizemode="fullscreen"] #tab-bar-container {
+	--safe-area-start: 8px;
+}
+
+// Keep macOS traffic lights cleanly centered inside the 38px top tab bar
 :root[tabsintitlebar] > #titlebar {
 	min-height: 38px !important;
 	height: 38px !important;
@@ -28,20 +180,20 @@
 	}
 }
 
-// Floating expand button when Workspace Sidebar is collapsed
+// Floating expand button inside top tab bar when Workspace Sidebar is collapsed
 #zotero-workspace-expand-btn {
 	-moz-appearance: none;
 	appearance: none;
 	position: fixed;
 	top: 6px;
-	left: 80px;
+	left: 78px;
 	z-index: 80;
 	width: 26px;
 	height: 26px;
 	padding: 0;
 	border: 1px solid rgba(20, 20, 19, 0.1);
 	border-radius: 7px;
-	background: rgba(250, 249, 245, 0.9);
+	background: rgba(255, 253, 249, 0.92);
 	backdrop-filter: blur(12px);
 	color: #52504a;
 	display: inline-flex;
@@ -70,12 +222,12 @@
 	}
 
 	@media (prefers-color-scheme: dark) {
-		background: rgba(14, 14, 14, 0.92);
+		background: rgba(20, 20, 20, 0.92);
 		border-color: rgba(255, 255, 255, 0.14);
 		color: #a6a6a6;
 
 		&:hover {
-			background: #1a1a1a;
+			background: #242424;
 			border-color: rgba(255, 255, 255, 0.28);
 			color: #ffffff;
 		}
@@ -83,26 +235,16 @@
 }
 
 :root[sizemode="fullscreen"] #zotero-workspace-expand-btn {
-	left: 10px;
+	left: 8px;
 }
 
-// When sidebar is collapsed, keep top-left toolbar clear of traffic lights + expand button
-:root[zws-collapsed]:not([sizemode="fullscreen"]) {
-	#zotero-collections-toolbar {
-		padding-left: 110px !important;
-	}
-	.zml-header {
-		padding-left: 112px !important;
-	}
+// Reserve space for the floating expand button in the top tab bar when sidebar is collapsed
+:root[zws-collapsed]:not([sizemode="fullscreen"]) #tab-bar-container {
+	--safe-area-start: 112px;
 }
 
-:root[zws-collapsed][sizemode="fullscreen"] {
-	#zotero-collections-toolbar {
-		padding-left: 42px !important;
-	}
-	.zml-header {
-		padding-left: 44px !important;
-	}
+:root[zws-collapsed][sizemode="fullscreen"] #tab-bar-container {
+	--safe-area-start: 42px;
 }
 
 // Keep #appcontent flex-shrink clean during sidebar resizing
@@ -214,19 +356,14 @@
 	}
 }
 
-// Top drag strip with safe zone for macOS traffic lights
+// Compact sidebar header (sits below the top horizontal tab bar)
 .zws-topbar {
-	height: 38px;
-	padding: 0 8px 0 80px;
+	height: 34px;
+	padding: 0 8px 0 12px;
 	display: flex;
 	align-items: center;
 	gap: 4px;
 	flex-shrink: 0;
-	-moz-window-dragging: drag;
-
-	:root[sizemode="fullscreen"] & {
-		padding-left: 10px;
-	}
 }
 
 .zws-topbar-spacer {

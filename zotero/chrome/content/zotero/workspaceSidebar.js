@@ -28,6 +28,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	const DEFAULT_ACTIVE_TAB_IDLE_MS = 6 * 60 * 60 * 1000; // 6 hours
 	const TAB_SWEEP_INTERVAL_MS = 60 * 1000; // check every 60s
 	const BACKGROUND_PRUNE_DELAY_MS = 1500; // short debounce when switching docs
+	const TAB_AUTOCLOSE_CONFIG_VERSION = 2; // v2: browser-style multi-tab bar (keep tabs open)
 
 	const DEFAULT_WIDTH = 296;
 	const MIN_WIDTH = 196;
@@ -238,9 +239,10 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 	let _tabActivityMap = new Map(); // tabID -> wall-clock ms of last user interaction
 	let _autoCloseCallbacks = new Set(); // Set<fn(info)>
 	let _tabAutoCloseConfig = {
-		enabled: true,
+		version: TAB_AUTOCLOSE_CONFIG_VERSION,
+		enabled: false,
 		activeIdleMs: DEFAULT_ACTIVE_TAB_IDLE_MS,
-		closeOtherTabsOnSwitch: true,
+		closeOtherTabsOnSwitch: false,
 	};
 	let _tabSweepTimer = null;
 	let _bgPruneTimer = null;
@@ -462,7 +464,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			let rawAutoClose = window.localStorage?.getItem(LS_TAB_AUTOCLOSE_CONFIG);
 			if (rawAutoClose) {
 				let cfg = JSON.parse(rawAutoClose);
-				if (cfg && typeof cfg === 'object') {
+				if (cfg && typeof cfg === 'object' && Number(cfg.version) >= TAB_AUTOCLOSE_CONFIG_VERSION) {
 					if (cfg.enabled !== undefined) _tabAutoCloseConfig.enabled = Boolean(cfg.enabled);
 					if (Number.isFinite(Number(cfg.activeIdleMs)) && Number(cfg.activeIdleMs) >= 60000) {
 						_tabAutoCloseConfig.activeIdleMs = Math.round(Number(cfg.activeIdleMs));
@@ -470,6 +472,13 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 					if (cfg.closeOtherTabsOnSwitch !== undefined) {
 						_tabAutoCloseConfig.closeOtherTabsOnSwitch = Boolean(cfg.closeOtherTabsOnSwitch);
 					}
+				}
+				else {
+					// Migrate legacy single-tab auto-close config to browser-style persistent tabs
+					try {
+						window.localStorage?.setItem(LS_TAB_AUTOCLOSE_CONFIG, JSON.stringify(_tabAutoCloseConfig));
+					}
+					catch (_) {}
 				}
 			}
 		}
@@ -787,7 +796,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 
 		for (let i = 0; i < tabs.length; i++) {
 			let tab = tabs[i];
-			if (!tab || tab.type === 'library' || tab.type === 'library-unloaded' || tab.id === 'zotero-pane') {
+			if (!tab || tab.type === 'library' || tab.type === 'library-unloaded' || tab.type === 'mindcard' || tab.id === 'zotero-pane') {
 				continue;
 			}
 			let reader = Zotero.Reader?.getByTabID?.(tab.id) || null;
@@ -837,7 +846,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			let mruKey = getReadingMruKey(itemID, tab.id);
 			let lastAccessed = _readingLastAccessed.get(mruKey) || existingRec?.lastAccessed || 0;
 			let addedAt = existingRec?.addedAt || 0;
-			let pinned = !!tab.pinned || !!existingRec?.pinned;
+			let pinned = !!existingRec?.pinned;
 
 			if (itemID) {
 				seenItemIDs.add(itemID);
@@ -1390,11 +1399,16 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		let planKey = fmt('openPlan', '⌘P');
 		let prevPanelKey = fmt('prevPanel', '⌘↑');
 		let nextPanelKey = fmt('nextPanel', '⌘↓');
+		let prevTabKey = fmt('prevTab', '⌥←');
+		let nextTabKey = fmt('nextTab', '⌥→');
 		let closeActiveKey = fmt('closeActive', '⌘W');
 		let panelSwitchHint = prevPanelKey && nextPanelKey
 			? `${prevPanelKey}/${nextPanelKey} 切换入口`
 			: (prevPanelKey || nextPanelKey ? `${prevPanelKey || nextPanelKey} 切换入口` : '');
-		let readingHints = [panelSwitchHint, closeActiveKey ? `${closeActiveKey} 关闭当前文档` : ''].filter(Boolean).join('，');
+		let tabSwitchHint = prevTabKey && nextTabKey
+			? `${prevTabKey}/${nextTabKey} 切换横向标签页`
+			: '';
+		let readingHints = [panelSwitchHint, tabSwitchHint, closeActiveKey ? `${closeActiveKey} 关闭当前标签页` : ''].filter(Boolean).join('，');
 		let planSummary = null;
 		try { planSummary = window.ZoteroMindPlan?.getSummary?.() || null; } catch (_) {}
 		let planDot = planSummary?.waitingHuman > 0
@@ -1751,7 +1765,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				h('button', {
 					type: 'button',
 					className: 'zws-micro-btn is-close',
-					title: '从正在阅读清除 (⌘W)',
+					title: '从正在阅读移除',
 					dataset: { action: 'close', tabId: entry.tabID || '', itemId: entry.itemID || '' },
 				}, createSvgIcon('close'))
 			);
@@ -2357,33 +2371,74 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		return true;
 	}
 
+	function flushTabReadingProgress(tab, { createIfMissing = false } = {}) {
+		if (!tab || tab.type === 'library' || tab.type === 'library-unloaded' || tab.type === 'mindcard' || tab.id === 'zotero-pane') {
+			return;
+		}
+		try {
+			let reader = Zotero.Reader?.getByTabID?.(tab.id) || null;
+			let itemID = reader?.itemID || tab.data?.itemID || null;
+			if (!itemID) return;
+			let existingRec = _readingQueue.get(itemID);
+			if (!existingRec && !createIfMissing) return;
+			let att = Zotero.Items.get(itemID);
+			if (!att || att.deleted) return;
+			let parent = att.parentItem && !att.parentItem.deleted ? att.parentItem : null;
+			let title = parent?.getField?.('title') || att.getField?.('title') || reader?._title || tab.title || existingRec?.title || '(未命名文档)';
+			let format = existingRec?.format || 'PDF';
+			let rType = reader?.type || att.attachmentReaderType || '';
+			if (rType === 'epub' || att.attachmentContentType === 'application/epub+zip') format = 'EPUB';
+			else if (rType === 'snapshot') format = 'WEB';
+
+			let currentPage = null;
+			try { currentPage = reader?.getCurrentPage?.() || null; } catch (_) {}
+			let state = reader?._internalReader?._state || null;
+			let stats = state ? (state.primary ? state.primaryViewStats : state.secondaryViewStats) : null;
+			let pagesCount = typeof stats?.pagesCount === 'number' ? stats.pagesCount : (existingRec?.pagesCount ?? null);
+			let lastPage = currentPage || existingRec?.lastPage || null;
+			let seq = existingRec?.lastAccessed || nextReadingMruSeq();
+
+			_readingQueue.set(itemID, {
+				itemID,
+				itemKey: att.key || existingRec?.itemKey || '',
+				parentKey: parent?.key || existingRec?.parentKey || '',
+				title,
+				format,
+				lastPage,
+				pagesCount,
+				pinned: !!existingRec?.pinned,
+				addedAt: existingRec?.addedAt || seq,
+				lastAccessed: seq,
+				lastClosedAt: new Date().toISOString(),
+			});
+			saveReadingQueue();
+		}
+		catch (err) {
+			Zotero.logError(err);
+		}
+	}
+
+	function stepHorizontalTab(delta) {
+		if (!window.Zotero_Tabs || !delta) return false;
+		if (!Array.isArray(Zotero_Tabs._tabs) || Zotero_Tabs._tabs.length <= 1) return false;
+		if (delta < 0) {
+			Zotero_Tabs.selectPrev();
+		}
+		else {
+			Zotero_Tabs.selectNext();
+		}
+		scheduleRender(30);
+		return true;
+	}
+
 	function closeActiveDocument() {
 		if (!window.Zotero_Tabs) return false;
 		let selTab = Zotero_Tabs._tabs?.find(t => t.id === Zotero_Tabs.selectedID);
-		if (selTab?.type === 'mindcard') {
-			Zotero_Tabs.close(selTab.id);
-			scheduleRender(40);
-			return true;
-		}
-		let entries = getReaderTabEntries();
-		let active = entries.find(e => e.active);
-		if (!active) return false;
-		if (active.itemID) {
-			// Always remove from "正在阅读" list; if viewing "最近添加", also dismiss from that list.
-			// Never deletes the underlying item from Zotero library.
-			removeFromReadingQueue(active.itemID);
-			if (_activePanel === 'added') {
-				_dismissedAddedIDs.add(active.itemID);
-				saveDismissedAdded();
-			}
-		}
-		// User explicitly pressed close shortcut: unpin if needed and close the reader tab
-		if (active.pinned && active.tabID && Zotero_Tabs.setPinned) {
-			try { Zotero_Tabs.setPinned(active.tabID, false); } catch (_) {}
-		}
-		if (active.tabID) {
-			Zotero_Tabs.close(active.tabID);
-		}
+		if (!selTab) return false;
+		if (!Zotero_Tabs.canClose(selTab.id)) return false;
+		// Preserve reading progress in the left sidebar list; Cmd+W only closes the horizontal tab
+		flushTabReadingProgress(selTab, { createIfMissing: true });
+		Zotero_Tabs.close(selTab.id);
 		scheduleRender(40);
 		return true;
 	}
@@ -2993,7 +3048,6 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 			}
 			if (action === 'pin') {
 				e.stopPropagation();
-				let tabId = actionEl.dataset.tabId;
 				let itemId = parseInt(actionEl.dataset.itemId, 10);
 				let nextPinned = actionEl.dataset.pinned !== '1';
 				if (!Number.isNaN(itemId)) {
@@ -3002,9 +3056,6 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 						rec.pinned = nextPinned;
 						saveReadingQueue();
 					}
-				}
-				if (tabId && window.Zotero_Tabs?.setPinned) {
-					Zotero_Tabs.setPinned(tabId, nextPinned);
 				}
 				scheduleRender(0);
 				return;
@@ -3116,6 +3167,7 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 
 	function setTabAutoCloseConfig(patch = {}) {
 		if (!patch || typeof patch !== 'object') return getTabAutoCloseConfig();
+		_tabAutoCloseConfig.version = TAB_AUTOCLOSE_CONFIG_VERSION;
 		if (patch.enabled !== undefined) _tabAutoCloseConfig.enabled = Boolean(patch.enabled);
 		if (patch.activeIdleMs !== undefined && Number.isFinite(Number(patch.activeIdleMs)) && Number(patch.activeIdleMs) >= 60000) {
 			_tabAutoCloseConfig.activeIdleMs = Math.round(Number(patch.activeIdleMs));
@@ -3435,6 +3487,8 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 					selectLibrary: 'Meta+Digit0',
 					prevPanel: 'Meta+ArrowUp',
 					nextPanel: 'Meta+ArrowDown',
+					prevTab: 'Alt+ArrowLeft',
+					nextTab: 'Alt+ArrowRight',
 					prevDoc: 'Alt+ArrowUp',
 					nextDoc: 'Alt+ArrowDown',
 					closeActive: 'Meta+KeyW',
@@ -3503,6 +3557,18 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 					e.preventDefault();
 					e.stopPropagation();
 					stepSidebarPanel(1);
+					return;
+				}
+				if (!inEditable && matches(bindings.prevTab)) {
+					e.preventDefault();
+					e.stopPropagation();
+					stepHorizontalTab(-1);
+					return;
+				}
+				if (!inEditable && matches(bindings.nextTab)) {
+					e.preventDefault();
+					e.stopPropagation();
+					stepHorizontalTab(1);
 					return;
 				}
 				if (!inEditable && matches(bindings.prevDoc)) {
@@ -3619,7 +3685,9 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 		selectLibrary,
 		selectReadingIndex,
 		stepSidebarPanel,
+		stepHorizontalTab,
 		stepActiveListDocument,
+		flushTabReadingProgress,
 		closeActiveDocument,
 		closeAndRemoveFromReading,
 		getWaitingFilter: () => _waitingFilter,
