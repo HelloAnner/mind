@@ -421,6 +421,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 				{ id: 'approve', label: '仅确认不启动', style: 'secondary', status: 'approved', completesPlan: false },
 				{ id: 'defer', label: '暂缓', style: 'secondary', status: 'deferred', completesPlan: false },
 				{ id: 'skip', label: '跳过', style: 'danger', status: 'skipped', completesPlan: true },
+				{ id: 'done', label: '✓ 已完成', style: 'done', status: 'done', completesPlan: true },
 			];
 		}
 		if (norm === 'content-soul') {
@@ -595,7 +596,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		let out = [];
 		for (let a of raw) {
 			if (!a || typeof a !== 'object' || !a.id) continue;
-			let style = ['primary', 'secondary', 'danger'].includes(a.style) ? a.style : 'secondary';
+			let style = ['primary', 'secondary', 'danger', 'done'].includes(a.style) ? a.style : 'secondary';
 			out.push({
 				id: String(a.id).trim(),
 				label: String(a.label || a.id).trim(),
@@ -4163,6 +4164,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			let action = actionId
 				? card.actions.find(a => a.id === actionId)
 				: (card.actions.find(a => a.style === 'primary') || card.actions[0] || null);
+			if (!action && actionId === 'done') {
+				action = { id: 'done', label: '已完成', style: 'done', status: 'done', completesPlan: true };
+			}
 			if (actionId && !action) {
 				throw new Error(`Unknown action "${actionId}" for card "${card.id}". Valid actions: ${card.actions.map(a => a.id).join(', ')}`);
 			}
@@ -4199,6 +4203,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 				respondedAt: nowIso,
 				actor: effActor,
 			};
+			if (action?.id === 'done' && Array.isArray(card.dod) && card.dod.length) {
+				card.dod = card.dod.map(it => ({ ...it, checked: true }));
+			}
 			card.status = action?.status
 				|| (responsePayload?.status ? normalizeCardStatus(responsePayload.status) : card.status);
 			card.updatedAt = nowIso;

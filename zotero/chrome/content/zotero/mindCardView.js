@@ -624,9 +624,11 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 			syncDraftFromCard(entry, res.card, { preserveUiState: true });
 			entry.draft.nextPendingCard = await findNextPendingCard(card.id);
 			renderCardIntoEntry(entry);
-			let msg = res.planCompleted
-				? `已提交「${act.label}」并同步完成关联 Plan`
-				: `已保存「${act.label}」`;
+			let msg = act.id === 'done'
+				? (res.planCompleted ? '已标记完成并直接勾选关联 Plan' : '已标记本卡片为已完成')
+				: (res.planCompleted
+					? `已提交「${act.label}」并同步完成关联 Plan`
+					: `已保存「${act.label}」`);
 			showToast(entry, msg, 3200);
 		}
 		catch (err) {
@@ -1518,6 +1520,12 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 		let actions = card.actions || [];
 		let primaryAct = actions.find(a => a.style === 'primary') || actions[0] || null;
 		let secondaryActs = actions.filter(a => a !== primaryAct);
+		if (!secondaryActs.some(a => a.id === 'done') && primaryAct?.id !== 'done') {
+			secondaryActs = [
+				...secondaryActs,
+				{ id: 'done', label: '✓ 已完成', style: 'done', status: 'done', completesPlan: true },
+			];
+		}
 
 		// Determine primary action label + handler
 		let primaryLabel = primaryAct?.label || '确认';
@@ -1619,11 +1627,18 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 			box.appendChild(
 				h('div', { className: 'zmc-sec-row' },
 					secondaryActs.map(act => {
+						let isDoneAct = act.id === 'done' || act.style === 'done';
+						let extraCls = act.style === 'danger'
+							? ' is-danger'
+							: (isDoneAct ? ' is-done-btn' : '');
 						let sBtn = h('button', {
 							type: 'button',
-							className: `zmc-sec-btn${act.style === 'danger' ? ' is-danger' : ''}`,
-							disabled: !!entry.draft.submitting,
-						}, act.label);
+							className: `zmc-sec-btn${extraCls}`,
+							title: isDoneAct
+								? '任务已完成：标记本卡片完成并直接勾选关联 Plan（不关闭本页）'
+								: undefined,
+							disabled: !!entry.draft.submitting || (isDoneAct && card.status === 'done'),
+						}, isDoneAct && card.status === 'done' ? '✓ 已完成' : act.label);
 						sBtn.addEventListener('click', () => void handleRespondAction(entry, act, { textareaEl }));
 						return sBtn;
 					})
