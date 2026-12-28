@@ -295,7 +295,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 				includeExistingWorktreesInGc: true,
 			},
 			autoRelay: {
-				enabled: true,
+				enabled: false,
 				maxConcurrentDispatch: 6,
 				notifyOnHumanGate: true,
 			},
@@ -411,7 +411,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 				includeExistingWorktreesInGc: parsed.ui?.includeExistingWorktreesInGc !== false,
 			},
 			autoRelay: {
-				enabled: parsed.autoRelay?.enabled !== false,
+				enabled: parsed.autoRelay?.enabled === true,
 				maxConcurrentDispatch: Number.isFinite(Number(parsed.autoRelay?.maxConcurrentDispatch))
 					? Math.max(1, Math.min(20, Math.round(Number(parsed.autoRelay.maxConcurrentDispatch))))
 					: base.autoRelay.maxConcurrentDispatch,
@@ -5605,7 +5605,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 			}
 		}
 
-		let relayEnabled = _config?.autoRelay?.enabled !== false;
+		let relayEnabled = _config?.autoRelay?.enabled === true;
 		if (!relayEnabled || noAutoRelay) {
 			let entry = {
 				ts: nowIso,
@@ -5749,7 +5749,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 	async function sweepDeferredWorktreeRelays({ worktrees = [], reason = 'run-completed', actor = 'mind-orca-sweep' } = {}) {
 		return enqueueRelayTask(async () => {
 			await ensureLoaded();
-			if (_config?.autoRelay?.enabled === false) {
+			if (_config?.autoRelay?.enabled !== true) {
 				return { ok: true, skipped: true, reason: 'disabled', dispatched: [] };
 			}
 			if (!_deferredWorktreeRelay.size || !window.ZoteroMindPlan) {
@@ -7080,9 +7080,8 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 			}
 		}
 
-		// Decision 2 & 3: 「已确认」 / 「已阅读」 -> 标记 Plan 完成 + 自动触发下一轮（携带本文档批注/高亮），留在当前文档
+		// Decision 2 & 3: 「已确认」 / 「已阅读」 -> 仅标记 Plan 完成并留在当前文档（严禁隐式自动触发下游 Herdr，由用户自主掌控下一步）
 		let decisionLabel = decision === 'read' ? '已阅读' : '已确认';
-		let annotationBrief = formatAnnotationsBriefForDownstream(docInfo, decisionLabel);
 		let unlockedRuns = [];
 		let unlockedCount = 0;
 
@@ -7090,57 +7089,28 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 			let wasAlreadyDone = targetPlan.status === 'done';
 			let beforeReady = new Set((ZoteroMindPlan.getExecutionPlan()?.ready || []).map(x => x.id));
 			if (!wasAlreadyDone) {
-				let noteLine = `[${new Date().toISOString().slice(0, 16).replace('T', ' ')}] 用户点击「${decisionLabel}」放行`
+				let noteLine = `[${new Date().toISOString().slice(0, 16).replace('T', ' ')}] 用户点击「${decisionLabel}」`
 					+ (docInfo?.annotations?.length ? `（附 ${docInfo.annotations.length} 条批注/高亮）` : '');
 				await ZoteroMindPlan.updateNode(targetPlan.id, {
 					status: 'done',
 					appendNote: noteLine,
 				}, { origin: 'ui', actor: 'mind-orca', immediatePersist: true });
 			}
-			// Immediately release persisted sticky session mapping once this Plan node passes!
 			await removeStickySessionForPlan(targetPlan.id, {
 				docKeys: [docInfo?.attachmentKey, docInfo?.itemKey, docKey].filter(Boolean),
 				seriesId: docInfo?.seriesId || '',
 				reason: 'plan-done',
 			});
-			// Close any active Orca runs for targetPlan & reconcile previously done Plan nodes before checking worktrees
 			await reconcileRunsWithPlanStore(planStore);
 
-			// Find newly unlocked non-humanGate downstream tasks -> auto-launch next round in parallel!
-			// Also if retrying「已确认」on an already-done gate whose downstream tasks rolled back to `todo`, pick them up cleanly.
+			// Compute newly ready downstream count for informational toast only — NEVER auto-launch downstream agents!
 			let afterExec = ZoteroMindPlan.getExecutionPlan();
 			let directlyDependsOnTarget = (n) => Array.isArray(n.dependsOn) && n.dependsOn.includes(targetPlan.id);
 			let newlyUnlocked = (afterExec?.ready || []).filter(n =>
 				n.status === 'todo'
 				&& (!beforeReady.has(n.id) || (wasAlreadyDone && directlyDependsOnTarget(n)))
-				&& !n.humanGate
-				&& !n.execution?.isWaitingHuman
 			);
 			unlockedCount = newlyUnlocked.length;
-			let seenWt = collectBusyWorktrees(planStore, { excludePlanIds: [targetPlan.id] });
-			for (let nextNode of newlyUnlocked) {
-				if (nextNode.worktree) {
-					let wk = normalizeWorktreeKey(nextNode.worktree);
-					if (seenWt.has(wk)) {
-						queueDeferredWorktreeNode(wk, nextNode, [targetPlan.id], 'worktree_busy');
-						continue;
-					}
-					seenWt.add(wk);
-				}
-				try {
-					let res = await trigger({
-						kind: 'plan',
-						planId: nextNode.id,
-						docKey: docInfo?.attachmentKey || docKey,
-						preset: 'plan-execute',
-						note: annotationBrief,
-					});
-					unlockedRuns.push(res.run);
-				}
-				catch (err) {
-					Zotero.debug(`[MindOrca] auto-launch next round ${nextNode.id} skipped: ${err?.message || err}`);
-				}
-			}
 			emitStateChange({ reason: 'decision', decision, planId: targetPlan.id, unlockedCount, unlockedRuns });
 		}
 		else if (docInfo) {
@@ -7161,7 +7131,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 			toastParts.push(`已自动触发下一轮 ${unlockedRuns.length} 项 Herdr 任务`);
 		}
 		else if (unlockedCount > 0) {
-			toastParts.push(`已解锁 ${unlockedCount} 项下游`);
+			toastParts.push(`下游 ${unlockedCount} 项已就绪（按需手动启动）`);
 		}
 		showToast(toastParts.join(' · '), 'ok', 3600);
 		return { ok: true, decision, unlockedCount, unlockedRuns, nextDocKey: '' };
