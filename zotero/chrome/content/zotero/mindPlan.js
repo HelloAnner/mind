@@ -1010,6 +1010,245 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		return card;
 	}
 
+	function splitPlanBulletItems(rawText) {
+		let text = String(rawText || '').trim();
+		if (!text) return [];
+		// First try splitting by circled numbers ①②③... or explicit newlines
+		if (/[①②③④⑤⑥⑦⑧⑨⑩]/.test(text)) {
+			return text
+				.split(/(?=[①②③④⑤⑥⑦⑧⑨⑩])/)
+				.map(s => s.replace(/^[①②③④⑤⑥⑦⑧⑨⑩\s.、:：-]+/, '').replace(/[；;。\s]+$/, '').trim())
+				.filter(Boolean);
+		}
+		let lines = text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+		if (lines.length > 1) {
+			return lines
+				.map(s => s.replace(/^[-*•✗×✓\d.)、\s]+/, '').replace(/[；;\s]+$/, '').trim())
+				.filter(Boolean);
+		}
+		return text
+			.split(/[；;]/)
+			.map(s => s.replace(/^[-*•✗×✓\d.)、\s]+/, '').replace(/[。\s]+$/, '').trim())
+			.filter(Boolean);
+	}
+
+	function parsePlanNoteForCard(note) {
+		let raw = String(note || '').trim();
+		if (!raw) return { why: '', doItems: [], dontItems: [], hasSections: false };
+
+		let sections = [];
+		let re = /【([^】]{1,20})】/g;
+		let match;
+		let matches = [];
+		while ((match = re.exec(raw)) !== null) {
+			matches.push({ tag: match[1].trim(), idx: match.index, end: re.lastIndex });
+		}
+		if (!matches.length) {
+			return { why: raw, doItems: [], dontItems: [], hasSections: false };
+		}
+		let preamble = raw.slice(0, matches[0].idx).trim();
+		for (let i = 0; i < matches.length; i++) {
+			let cur = matches[i];
+			let nextIdx = (i + 1 < matches.length) ? matches[i + 1].idx : raw.length;
+			let body = raw.slice(cur.end, nextIdx).trim();
+			sections.push({ tag: cur.tag, body });
+		}
+
+		let whyParts = preamble ? [preamble] : [];
+		let doItems = [];
+		let dontItems = [];
+		for (let sec of sections) {
+			let t = sec.tag;
+			if (/为什么|背景|全局定位|目标|说明|简介/.test(t)) {
+				if (sec.body) whyParts.push(sec.body);
+			}
+			else if (/不做|边界|红线|禁止|限制/.test(t)) {
+				dontItems.push(...splitPlanBulletItems(sec.body));
+			}
+			else if (/做什么|改动|范围|内容|步骤|实现/.test(t)) {
+				doItems.push(...splitPlanBulletItems(sec.body));
+			}
+		}
+		return {
+			why: whyParts.join(' ').trim(),
+			doItems,
+			dontItems,
+			hasSections: true,
+		};
+	}
+
+	function buildAncestorTitles(store, node) {
+		let out = [];
+		let seen = new Set();
+		let curParentId = node?.parentId || null;
+		while (curParentId && !seen.has(curParentId)) {
+			seen.add(curParentId);
+			let p = store?.nodes?.find(n => n.id === curParentId);
+			if (!p) break;
+			out.unshift(p.title || p.id);
+			curParentId = p.parentId || null;
+		}
+		return out;
+	}
+
+	function projectCardWithPlan(card, store) {
+		if (!card || !card.planId || !store?.nodes?.length) return card;
+		let node = store.nodes.find(n => n.id === card.planId);
+		if (!node) return card;
+
+		let projected = {
+			...card,
+			herdr: card.herdr ? { ...card.herdr } : card.herdr,
+			scope: card.scope
+				? {
+					inScope: Array.isArray(card.scope.inScope) ? card.scope.inScope.map(x => ({ ...x })) : [],
+					outOfScope: Array.isArray(card.scope.outOfScope) ? [...card.scope.outOfScope] : [],
+				}
+				: null,
+			dod: Array.isArray(card.dod) ? card.dod.map(x => ({ ...x })) : [],
+			linkedDocs: Array.isArray(card.linkedDocs) ? card.linkedDocs.map(x => ({ ...x })) : [],
+		};
+
+		// 1. Always live SSOT fields from Plan: title, status, worktree, docs, DAG relations
+		if (node.title && String(node.title).trim()) {
+			projected.title = String(node.title).trim();
+		}
+		if (node.status === 'done' && projected.status !== 'skipped') {
+			projected.status = 'done';
+		}
+		else if (node.status === 'todo' && projected.status === 'done') {
+			projected.status = 'pending';
+		}
+		if (node.worktree && projected.herdr) {
+			let oldWt = projected.herdr.worktree;
+			projected.herdr.worktree = node.worktree;
+			if (projected.herdr.worktreePath && oldWt && oldWt !== node.worktree && projected.herdr.worktreePath.endsWith(`/${oldWt}`)) {
+				projected.herdr.worktreePath = `${projected.herdr.worktreePath.slice(0, -oldWt.length)}${node.worktree}`;
+			}
+			else if (!projected.herdr.worktreePath && projected.herdr.repoPath) {
+				projected.herdr.worktreePath = `${projected.herdr.repoPath}/.worktrees/${node.worktree}`;
+			}
+		}
+
+		// Merge docs (Plan docs first, deduplicated by key)
+		let mergedDocs = [];
+		let seenDocKeys = new Set();
+		for (let d of (node.docs || [])) {
+			let k = String(d?.key || '').trim();
+			if (!k || seenDocKeys.has(k)) continue;
+			seenDocKeys.add(k);
+			mergedDocs.push({ key: k, title: String(d.title || k).trim() });
+		}
+		for (let d of projected.linkedDocs) {
+			let k = String(d?.key || '').trim();
+			if (!k || seenDocKeys.has(k)) continue;
+			seenDocKeys.add(k);
+			mergedDocs.push(d);
+		}
+		projected.linkedDocs = mergedDocs;
+
+		// Live DAG prereqs & unblocks
+		let prereqs = [];
+		for (let depId of (node.dependsOn || [])) {
+			let dn = store.nodes.find(n => n.id === depId);
+			if (!dn) continue;
+			prereqs.push({
+				id: dn.id,
+				title: dn.title || dn.id,
+				status: dn.status || 'todo',
+				deliverable: String(dn.deliverable || '').trim(),
+				cardId: dn.card?.id || '',
+				isDone: dn.status === 'done',
+			});
+		}
+		let unblocks = [];
+		for (let un of store.nodes) {
+			if (Array.isArray(un.dependsOn) && un.dependsOn.includes(node.id)) {
+				unblocks.push({
+					id: un.id,
+					title: un.title || un.id,
+					status: un.status || 'todo',
+					cardId: un.card?.id || '',
+					isDone: un.status === 'done',
+				});
+			}
+		}
+
+		// 2. Live content projection when Plan was modified more recently than the card, or when card fields are empty
+		let planMs = Date.parse(node.updatedAt || '') || 0;
+		let cardMs = Date.parse(card.updatedAt || '') || 0;
+		let planIsNewer = Boolean(planMs > 0 && (cardMs === 0 || planMs > cardMs + 2000));
+		let overriddenFromPlan = false;
+		let parsed = parsePlanNoteForCard(node.note);
+
+		if ((planIsNewer || !projected.summary) && parsed.why) {
+			projected.summary = parsed.why;
+			if (planIsNewer) overriddenFromPlan = true;
+		}
+		if ((planIsNewer || !(projected.scope?.inScope?.length)) && parsed.doItems.length) {
+			let prevIn = projected.scope?.inScope || [];
+			let nextIn = parsed.doItems.map((txt, idx) => {
+				let prevMatch = prevIn[idx] || null;
+				// Split "Title：detail" or "Title: detail" cleanly if present
+				let m = txt.match(/^([^：:]{2,36})[：:]\s*(.+)$/);
+				let title = m ? m[1].trim() : txt;
+				let detail = m ? m[2].trim() : '';
+				return {
+					title,
+					detail,
+					paths: prevMatch?.paths ? [...prevMatch.paths] : [],
+					docKey: prevMatch?.docKey || '',
+					docSection: prevMatch?.docSection || '',
+				};
+			});
+			projected.scope = {
+				inScope: nextIn,
+				outOfScope: projected.scope?.outOfScope || [],
+			};
+			if (planIsNewer) overriddenFromPlan = true;
+		}
+		if ((planIsNewer || !(projected.scope?.outOfScope?.length)) && parsed.dontItems.length) {
+			projected.scope = {
+				inScope: projected.scope?.inScope || [],
+				outOfScope: parsed.dontItems,
+			};
+			if (planIsNewer) overriddenFromPlan = true;
+		}
+		if ((planIsNewer || !projected.dod.length) && node.criteria && String(node.criteria).trim()) {
+			let critItems = splitPlanBulletItems(node.criteria);
+			if (critItems.length) {
+				let prevDod = projected.dod || [];
+				projected.dod = critItems.map((txt, idx) => {
+					let prev = prevDod[idx] || null;
+					return {
+						id: prev?.id || `plan_dod_${idx + 1}`,
+						text: txt,
+						command: prev?.command || '',
+						checked: projected.status === 'done' ? true : Boolean(prev?.checked),
+					};
+				});
+				if (planIsNewer) overriddenFromPlan = true;
+			}
+		}
+
+		projected.planProjection = {
+			planId: node.id,
+			planUpdatedAt: node.updatedAt || '',
+			planStatus: node.status || 'todo',
+			deliverable: String(node.deliverable || '').trim(),
+			criteria: String(node.criteria || '').trim(),
+			worktree: String(node.worktree || '').trim(),
+			scheduleDate: node.schedule?.date || '',
+			parentPath: buildAncestorTitles(store, node),
+			prereqs,
+			unblocks,
+			planIsNewer,
+			overriddenFromPlan,
+		};
+
+		return projected;
+	}
+
 	function emitCardChanged(reason = 'change', card = null, cardId = '') {
 		try {
 			window.dispatchEvent(new CustomEvent('zotero-mind-card-changed', {
@@ -2696,6 +2935,12 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			else schedulePersist();
 		}
 		if (!silent) emitUpdated('update');
+		if (node.card && typeof node.card === 'object' && node.card.id) {
+			if (node.title) node.card.title = node.title;
+			if (node.status === 'done' && node.card.status !== 'skipped') node.card.status = 'done';
+			else if (node.status === 'todo' && node.card.status === 'done') node.card.status = 'pending';
+			node.card.updatedAt = node.updatedAt || new Date().toISOString();
+		}
 		return node;
 	}
 
@@ -4062,6 +4307,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			try {
 				card = normalizeCard(raw, raw);
 				card.updatedAt = raw.updatedAt || card.updatedAt;
+				card = projectCardWithPlan(card, _store);
 			}
 			catch (_) {
 				continue;
@@ -4088,7 +4334,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		if (!raw || typeof raw !== 'object' || !raw.id) return null;
 		let card = normalizeCard(raw, raw);
 		card.updatedAt = raw.updatedAt || card.updatedAt;
-		return card;
+		return projectCardWithPlan(card, _store);
 	}
 
 	async function createCard(payload = {}, { actor = 'cli', origin = 'api' } = {}) {
@@ -4108,7 +4354,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 
 			if (linkedNode) {
 				let patch = { card: makeCardPointer(card) };
-				if (!linkedNode.humanGate && payload.humanGate !== '') {
+				if (card.kind !== 'pr-launch' && !linkedNode.humanGate && payload.humanGate !== '') {
 					patch.humanGate = payload.humanGate ? normalizeHumanGate(payload.humanGate) : 'review';
 				}
 				else if (payload.humanGate !== undefined && payload.humanGate !== '') {

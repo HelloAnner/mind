@@ -219,6 +219,26 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 		if (_eventsBound) return;
 		_eventsBound = true;
 
+		window.addEventListener('zotero-mind-plan-updated', () => {
+			for (let [cid, entry] of _openTabs.entries()) {
+				if (!entry?.card?.planId) continue;
+				let activeEl = document.activeElement;
+				let isEditingHere = activeEl && entry.rootEl?.contains(activeEl)
+					&& (activeEl.tagName === 'TEXTAREA' || (activeEl.tagName === 'INPUT' && activeEl.type === 'text'));
+				void ZoteroMindPlan.getCard(cid).then((fresh) => {
+					if (!fresh || !_openTabs.has(cid)) return;
+					entry.card = fresh;
+					if (!isEditingHere) {
+						syncDraftFromCard(entry, fresh, { preserveUiState: true });
+						void findNextPendingCard(cid).then((nxt) => {
+							entry.draft.nextPendingCard = nxt;
+							renderCardIntoEntry(entry);
+						});
+					}
+				});
+			}
+		});
+
 		window.addEventListener('zotero-mind-card-changed', (ev) => {
 			let detail = ev.detail || {};
 			let cid = detail.cardId;
@@ -839,6 +859,12 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 				className: `zmc-status-pill ${statusInfo.cls}${statusInfo.pulse ? ' is-pulsing' : ''}`,
 			}, `${statusInfo.dot} ${statusInfo.label}`),
 			renderFreshnessBadge(card),
+			card.planProjection?.overriddenFromPlan
+				? h('span', {
+					className: 'zmc-fresh-badge is-fresh',
+					title: `已自动投影 Plan 最新改动 (${card.planProjection.planUpdatedAt})`,
+				}, `↻ 已同步 Plan · ${formatTimeShort(card.planProjection.planUpdatedAt)}`)
+				: null,
 			card.updatedAt ? h('span', { className: 'zmc-eyebrow-time' }, formatTimeShort(card.updatedAt)) : null
 		);
 
@@ -918,20 +944,90 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 	// ---- Editorial Vertical Content Sections (Flat, Zero Nested Boxes) ----
 
 	function renderBaselineBlock(card) {
-		if (!card.completedBaseline?.length) return null;
-		let statusIcon = (st) => (st === 'merged' ? '✓' : (st === 'in_flight' ? '●' : '○'));
-		return h('section', { className: 'zmc-section zmc-baseline-section' },
-			h('h2', { className: 'zmc-sec-heading' }, '之前做完了什么'),
-			h('ul', { className: 'zmc-baseline-list' },
-				card.completedBaseline.map(b =>
-					h('li', { className: `zmc-baseline-item is-${b.status || 'merged'}` },
-						h('span', { className: `zmc-base-mark is-${b.status || 'merged'}` }, statusIcon(b.status)),
-						h('span', { className: 'zmc-base-id' }, b.id),
-						h('span', { className: 'zmc-base-text' }, b.summary)
+		let prereqs = card.planProjection?.prereqs || [];
+		let staticItems = card.completedBaseline || [];
+		if (!prereqs.length && !staticItems.length) return null;
+		let statusIcon = (st) => (st === 'merged' || st === 'done' ? '✓' : (st === 'in_flight' || st === 'in_progress' ? '●' : '○'));
+		let statusCls = (st) => (st === 'merged' || st === 'done' ? 'merged' : (st === 'in_flight' || st === 'in_progress' ? 'in_flight' : 'ready'));
+
+		let rows = [];
+		for (let p of prereqs) {
+			let cls = statusCls(p.status);
+			let jumpBtn = h('button', {
+				type: 'button',
+				className: 'zmc-rel-link',
+				title: p.cardId ? '打开该前置任务卡片' : '在 Plan 中查看该前置节点',
+			}, p.title);
+			jumpBtn.addEventListener('click', () => {
+				if (p.cardId) void openCard(p.cardId);
+				else void window.ZoteroMindPlanView?.open?.({ focusNodeId: p.id });
+			});
+			rows.push(
+				h('li', { className: `zmc-baseline-item is-${cls}` },
+					h('span', { className: `zmc-base-mark is-${cls}` }, statusIcon(p.status)),
+					h('span', { className: 'zmc-base-id' }, p.isDone ? '前置已完成' : (p.status === 'in_progress' ? '前置进行中' : '前置待开始')),
+					h('span', { className: 'zmc-base-text' },
+						jumpBtn,
+						p.deliverable ? ` — ${p.deliverable}` : ''
 					)
 				)
-			)
+			);
+		}
+		for (let b of staticItems) {
+			let cls = statusCls(b.status || 'merged');
+			rows.push(
+				h('li', { className: `zmc-baseline-item is-${cls}` },
+					h('span', { className: `zmc-base-mark is-${cls}` }, statusIcon(b.status || 'merged')),
+					h('span', { className: 'zmc-base-id' }, b.id),
+					h('span', { className: 'zmc-base-text' }, b.summary)
+				)
+			);
+		}
+
+		return h('section', { className: 'zmc-section zmc-baseline-section' },
+			h('h2', { className: 'zmc-sec-heading' }, prereqs.length ? '之前做完了什么 & 前置依赖（实时同步 Plan）' : '之前做完了什么'),
+			h('ul', { className: 'zmc-baseline-list' }, rows)
 		);
+	}
+
+	function renderPlanRelationsFooter(card) {
+		let proj = card.planProjection;
+		if (!proj) return null;
+		let hasUnblocks = Array.isArray(proj.unblocks) && proj.unblocks.length > 0;
+		let hasDeliv = Boolean(proj.deliverable);
+		if (!hasUnblocks && !hasDeliv) return null;
+
+		let children = [];
+		if (hasDeliv) {
+			children.push(
+				h('div', { className: 'zmc-rel-row' },
+					h('span', { className: 'zmc-rel-k' }, '预期产物'),
+					h('span', { className: 'zmc-rel-v' }, proj.deliverable)
+				)
+			);
+		}
+		if (hasUnblocks) {
+			children.push(
+				h('div', { className: 'zmc-rel-row' },
+					h('span', { className: 'zmc-rel-k' }, '完成后解锁'),
+					h('div', { className: 'zmc-rel-chips' },
+						proj.unblocks.map(u => {
+							let chip = h('button', {
+								type: 'button',
+								className: `zmc-rel-chip${u.isDone ? ' is-done' : ''}`,
+								title: u.cardId ? '打开下游卡片' : '在 Plan 中定位下游节点',
+							}, `${u.isDone ? '✓ ' : ''}${u.title} ↗`);
+							chip.addEventListener('click', () => {
+								if (u.cardId) void openCard(u.cardId);
+								else void window.ZoteroMindPlanView?.open?.({ focusNodeId: u.id });
+							});
+							return chip;
+						})
+					)
+				)
+			);
+		}
+		return h('section', { className: 'zmc-section zmc-relations-section' }, children);
 	}
 
 	function renderInScopeBlock(card) {
@@ -1370,6 +1466,9 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 
 		let dodBlock = renderDodBlock(entry, { title: '怎么算做完' });
 		if (dodBlock) body.appendChild(dodBlock);
+
+		let relBlock = renderPlanRelationsFooter(card);
+		if (relBlock) body.appendChild(relBlock);
 
 		for (let sec of (card.sections || [])) {
 			let rendered = renderSection(entry, sec);

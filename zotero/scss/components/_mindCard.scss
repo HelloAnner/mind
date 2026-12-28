@@ -1181,3 +1181,80 @@
 .is-pulsing {
 	animation: zmcPulse 1.6s ease-in-out infinite;
 }
+
+// ---- Live Plan Relations & Deliverable Strip ----
+.zmc-rel-link {
+	-moz-appearance: none !important;
+	appearance: none !important;
+	border: none !important;
+	background: transparent !important;
+	padding: 0;
+	margin: 0;
+	font: inherit;
+	font-weight: 600;
+	color: var(--zmc-ink);
+	cursor: pointer;
+	text-align: left;
+
+	&:hover {
+		color: var(--zmc-cobalt);
+		text-decoration: underline;
+	}
+}
+
+.zmc-relations-section {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.zmc-rel-row {
+	display: flex;
+	align-items: baseline;
+	gap: 14px;
+	font-size: 13.5px;
+}
+
+.zmc-rel-k {
+	flex: none;
+	width: 78px;
+	font-size: 12.5px;
+	font-weight: 600;
+	color: var(--zmc-ink-muted);
+}
+
+.zmc-rel-v {
+	color: var(--zmc-ink-sec);
+	font-family: var(--zmc-mono);
+	font-size: 12.5px;
+}
+
+.zmc-rel-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.zmc-rel-chip {
+	-moz-appearance: none !important;
+	appearance: none !important;
+	border: 1px solid var(--zmc-hairline) !important;
+	background: var(--zmc-surface) !important;
+	color: var(--zmc-ink-sec) !important;
+	border-radius: 6px !important;
+	padding: 3px 9px;
+	font-size: 12.5px;
+	font-weight: 500;
+	cursor: pointer;
+
+	&:hover {
+		border-color: var(--zmc-cobalt) !important;
+		color: var(--zmc-cobalt) !important;
+	}
+
+	&.is-done {
+		color: var(--zmc-sage) !important;
+		border-color: var(--zmc-sage-border) !important;
+		background: var(--zmc-sage-soft) !important;
+	}
+}
