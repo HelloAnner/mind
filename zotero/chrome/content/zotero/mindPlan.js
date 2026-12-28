@@ -731,6 +731,40 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		};
 	}
 
+	function normalizeCardRadar(raw) {
+		if (!raw || typeof raw !== 'object') return null;
+		let oppId = String(raw.oppId || raw.id || '').trim();
+		if (!oppId) return null;
+		let provider = String(raw.provider || '').trim();
+		let canBossSend = raw.canBossSend !== undefined
+			? !!raw.canBossSend
+			: (provider.startsWith('boss') || !!raw.bossName);
+		let syncStatus = String(raw.syncStatus || 'idle').trim().toLowerCase();
+		if (!['idle', 'syncing', 'synced', 'sent', 'error'].includes(syncStatus)) syncStatus = 'idle';
+		return {
+			oppId,
+			env: String(raw.env || '1002').trim() || '1002',
+			port: Number.isFinite(Number(raw.port)) && Number(raw.port) > 0 ? Number(raw.port) : 4318,
+			provider,
+			stage: String(raw.stage || '').trim(),
+			status: String(raw.status || '').trim(),
+			score: Number.isFinite(Number(raw.score)) ? Number(raw.score) : null,
+			company: String(raw.company || '').trim(),
+			sourceKind: String(raw.sourceKind || '').trim(),
+			bossName: String(raw.bossName || '').trim(),
+			bossTitle: String(raw.bossTitle || '').trim(),
+			greeted: !!raw.greeted,
+			awaitingReply: !!raw.awaitingReply,
+			lastMsg: String(raw.lastMsg || '').trim(),
+			canBossSend,
+			canSendResume: !!raw.canSendResume,
+			canExchangeWechat: !!raw.canExchangeWechat,
+			lastSyncAt: String(raw.lastSyncAt || '').trim(),
+			syncStatus,
+			syncNote: String(raw.syncNote || '').trim(),
+		};
+	}
+
 	function normalizeCardSyncState(raw) {
 		if (!raw || typeof raw !== 'object') return null;
 		let st = String(raw.status || '').trim().toLowerCase();
@@ -916,6 +950,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		let syncState = raw?.syncState !== undefined
 			? normalizeCardSyncState(raw.syncState)
 			: (existing?.syncState ? normalizeCardSyncState(existing.syncState) : null);
+		let radar = raw?.radar !== undefined
+			? normalizeCardRadar(raw.radar)
+			: (existing?.radar ? normalizeCardRadar(existing.radar) : null);
 		let comparisonMatrix = raw?.comparisonMatrix !== undefined
 			? normalizeComparisonMatrix(raw.comparisonMatrix)
 			: (existing?.comparisonMatrix ? normalizeComparisonMatrix(existing.comparisonMatrix) : null);
@@ -962,6 +999,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		if (herdr) card.herdr = herdr;
 		if (herdrRun) card.herdrRun = herdrRun;
 		if (syncState) card.syncState = syncState;
+		if (radar) card.radar = radar;
 		if (comparisonMatrix) card.comparisonMatrix = comparisonMatrix;
 		if (soulFields.length) card.soulFields = soulFields;
 		if (phase) card.phase = phase;

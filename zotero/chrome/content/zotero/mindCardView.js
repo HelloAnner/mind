@@ -487,6 +487,76 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 		}
 	}
 
+	async function handleSyncRadar(entry) {
+		if (entry.draft.syncing) return;
+		let mh = window.ZoteroMindHerdr || window.ZoteroMindOrca;
+		if (!mh?.syncCardWithRadar) {
+			showToast(entry, '当前版本未启用机会雷达同步接口', 3000);
+			return;
+		}
+		entry.draft.syncing = true;
+		renderCardIntoEntry(entry);
+		try {
+			let res = await mh.syncCardWithRadar(entry.card.id);
+			entry.draft.syncing = false;
+			if (res?.card) {
+				entry.card = res.card;
+				syncDraftFromCard(entry, res.card, { preserveUiState: true });
+			}
+			renderCardIntoEntry(entry);
+			showToast(entry, res?.card?.radar?.syncNote || '已同步最新机会雷达状态', 3200);
+		}
+		catch (err) {
+			Zotero.logError(err);
+			entry.draft.syncing = false;
+			renderCardIntoEntry(entry);
+			showToast(entry, `同步雷达失败：${err.message || err}`, 4200);
+		}
+	}
+
+	async function handleBossSend(entry, { textareaEl = null } = {}) {
+		if (entry.draft.submitting) return;
+		let mh = window.ZoteroMindHerdr || window.ZoteroMindOrca;
+		if (!mh?.sendBossMessageFromCard) {
+			showToast(entry, '当前版本未启用 Boss 直发接口', 3000);
+			return;
+		}
+		let msg = String(entry.draft.text || '').trim();
+		if (!msg) {
+			showToast(entry, '请先写好你自己的破冰话术再发送', 3000);
+			textareaEl?.focus?.();
+			return;
+		}
+		entry.draft.submitting = true;
+		renderCardIntoEntry(entry);
+		showToast(entry, '正在通过 1002 Ego Lite 用你的原话发送 Boss…', 4500);
+		try {
+			let res = await mh.sendBossMessageFromCard(entry.card.id, {
+				action: 'auto',
+				message: msg,
+			});
+			entry.draft.submitting = false;
+			if (res?.card) {
+				entry.card = res.card;
+				syncDraftFromCard(entry, res.card, { preserveUiState: true });
+			}
+			entry.draft.nextPendingCard = await findNextPendingCard(entry.card.id);
+			renderCardIntoEntry(entry);
+			if (res?.ok) {
+				showToast(entry, '已通过 Boss 发出你的原话，并同步移入雷达跟进池与勾选 Plan', 4200);
+			}
+			else {
+				showToast(entry, `Boss 发送未完成：${res?.error || '请检查 Ego Lite'}`, 5200);
+			}
+		}
+		catch (err) {
+			Zotero.logError(err);
+			entry.draft.submitting = false;
+			renderCardIntoEntry(entry);
+			showToast(entry, `Boss 发送失败：${err.message || err}`, 4800);
+		}
+	}
+
 	async function handleSyncCardStatus(entry) {
 		if (entry.draft.syncing) return;
 		let mh = window.ZoteroMindHerdr || window.ZoteroMindOrca;
@@ -525,6 +595,26 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 	}
 
 	function renderFreshnessBadge(card) {
+		if (card.kind === 'lead-outreach' && card.radar?.oppId) {
+			let r = card.radar;
+			let stLabel = r.stage || 'radar';
+			if (r.syncStatus === 'sent') {
+				return h('span', { className: 'zmc-fresh-badge is-fresh', title: r.syncNote || '已通过 Boss 发送并同步雷达' },
+					`✓ Boss 已发 · ${stLabel}${r.lastSyncAt ? ` · ${formatTimeShort(r.lastSyncAt)}` : ''}`
+				);
+			}
+			if (r.syncStatus === 'synced') {
+				return h('span', { className: 'zmc-fresh-badge is-fresh', title: r.syncNote || '已与机会雷达同步' },
+					`✓ 雷达已同步 · ${stLabel}${r.lastSyncAt ? ` · ${formatTimeShort(r.lastSyncAt)}` : ''}`
+				);
+			}
+			if (r.syncStatus === 'error') {
+				return h('span', { className: 'zmc-fresh-badge is-error', title: r.syncNote || '雷达同步失败' }, '! 雷达同步异常');
+			}
+			return h('span', { className: 'zmc-fresh-badge is-unchecked', title: `机会雷达 ${r.oppId} (${r.provider || 'radar'})` },
+				`📡 雷达 ${r.oppId} · ${stLabel}`
+			);
+		}
 		if (card.kind !== 'pr-launch' && !card.syncState) return null;
 		let ss = card.syncState;
 		if (!ss || ss.status === 'idle') {
@@ -687,12 +777,33 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 			syncDraftFromCard(entry, res.card, { preserveUiState: true });
 			entry.draft.nextPendingCard = await findNextPendingCard(card.id);
 			renderCardIntoEntry(entry);
+
+			let radarNote = '';
+			let mh = window.ZoteroMindHerdr || window.ZoteroMindOrca;
+			if (res.card?.radar?.oppId && mh?.pushCardDecisionToRadar) {
+				let pushRes = await mh.pushCardDecisionToRadar(res.card.id, {
+					actionId: act.id,
+					text: combinedText,
+				});
+				if (pushRes?.card) {
+					entry.card = pushRes.card;
+					syncDraftFromCard(entry, pushRes.card, { preserveUiState: true });
+					renderCardIntoEntry(entry);
+				}
+				if (pushRes?.ok && !pushRes.skipped) {
+					radarNote = ' · 已同步机会雷达';
+				}
+				else if (pushRes && !pushRes.ok) {
+					radarNote = ` · 雷达同步失败(${pushRes.error || '请稍后重试'})`;
+				}
+			}
+
 			let msg = act.id === 'done'
 				? (res.planCompleted ? '已标记完成并直接勾选关联 Plan' : '已标记本卡片为已完成')
 				: (res.planCompleted
 					? `已提交「${act.label}」并同步完成关联 Plan`
 					: `已保存「${act.label}」`);
-			showToast(entry, msg, 3200);
+			showToast(entry, msg + radarNote, 3600);
 		}
 		catch (err) {
 			Zotero.logError(err);
@@ -1425,6 +1536,29 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 		let targetStrip = renderCompactTargetStrip(entry);
 		if (targetStrip) dock.appendChild(targetStrip);
 
+		// Opportunity Radar live channel strip on lead-outreach cards
+		if (card.kind === 'lead-outreach' && card.radar?.oppId) {
+			let r = card.radar;
+			let infoBits = [
+				`雷达 ${r.oppId}`,
+				r.company || '',
+				r.bossName ? `${r.bossName}${r.bossTitle ? ` (${r.bossTitle})` : ''}` : (r.provider || ''),
+				r.stage || '',
+				r.greeted ? '已打招呼' : (r.canBossSend ? '未打招呼' : ''),
+			].filter(Boolean);
+			let rBarCls = r.syncStatus === 'error' ? 'is-error' : (r.syncStatus === 'sent' || r.syncStatus === 'synced' ? 'is-up_to_date' : '');
+			let rMsg = r.syncNote || (r.awaitingReply && r.lastMsg ? `对方最新消息：「${r.lastMsg}」` : infoBits.join(' · '));
+			dock.appendChild(
+				h('div', { className: `zmc-sync-bar ${rBarCls}` },
+					h('span', { className: `zmc-sync-dot ${rBarCls}` }),
+					h('span', { className: 'zmc-sync-msg', title: infoBits.join(' · ') }, rMsg),
+					h('div', { className: 'zmc-sync-bar-right' },
+						h('span', { className: 'zmc-eyebrow-time' }, r.canBossSend ? 'Boss 通道就绪' : '手动原帖通道')
+					)
+				)
+			);
+		}
+
 		// Live / Latest Sync Status strip (when Herdr is checking or has a sync summary)
 		let ss = card.syncState;
 		if (ss && (ss.status === 'checking' || ss.status === 'updated' || ss.status === 'up_to_date' || ss.status === 'error')) {
@@ -1568,8 +1702,16 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 				}
 			}
 			else if (card.kind === 'lead-outreach') {
-				primaryLabel = `✓ ${primaryAct?.label || '标记已建联'}`;
-				primaryFn = () => handleRespondAction(entry, primaryAct || { id: 'contacted', label: '标记已建联', style: 'primary', status: 'approved', completesPlan: true }, { textareaEl });
+				if (card.radar?.canBossSend) {
+					primaryLabel = card.radar.greeted || card.radar.sourceKind === 'chat_inbox'
+						? '⚡ 用我的原话在 Boss 回复'
+						: '⚡ 用我的原话在 Boss 打招呼';
+					primaryFn = () => handleBossSend(entry, { textareaEl });
+				}
+				else {
+					primaryLabel = card.radar?.oppId ? '✓ 已建联并同步雷达' : `✓ ${primaryAct?.label || '标记已建联'}`;
+					primaryFn = () => handleRespondAction(entry, primaryAct || { id: 'contacted', label: '标记已建联', style: 'primary', status: 'approved', completesPlan: true }, { textareaEl });
+				}
 			}
 			else if (isSoulPhase) {
 				primaryLabel = card.herdr ? '⚡ 锁定观点并派发排版' : '✓ 锁定观点';
@@ -1610,7 +1752,18 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 			doneBtn.addEventListener('click', () => void handleRespondAction(entry, doneAct, { textareaEl }));
 			leftBtns.push(doneBtn);
 
-			if (card.kind === 'pr-launch' || card.herdr) {
+			if (card.kind === 'lead-outreach' && card.radar?.oppId) {
+				let isSyncingR = !!entry.draft.syncing;
+				let syncRadarBtn = h('button', {
+					type: 'button',
+					className: `zmc-btn-sync${isSyncingR ? ' is-checking' : ''}`,
+					title: '从 1002 机会雷达拉取最新阶段、对方消息与可发简历状态',
+					disabled: !!entry.draft.submitting || isSyncingR,
+				}, isSyncingR ? '↻ 同步中…' : '↻ 同步雷达状态');
+				syncRadarBtn.addEventListener('click', () => void handleSyncRadar(entry));
+				leftBtns.push(syncRadarBtn);
+			}
+			else if (card.kind === 'pr-launch' || card.herdr) {
 				let isCheckingSync = entry.draft.syncing || card.syncState?.status === 'checking';
 				let syncBtn = h('button', {
 					type: 'button',

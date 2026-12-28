@@ -4393,6 +4393,337 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 		return { ok: true, card: updatedCard, run };
 	}
 
+	async function callRadarApiOnHost({
+		env = '1002',
+		port = 4318,
+		method = 'GET',
+		path = '/api/opportunities',
+		body = null,
+		timeoutMs = 35000,
+	} = {}) {
+		let effHost = String(env || '1002').trim() || '1002';
+		let effPort = Number.isFinite(Number(port)) && Number(port) > 0 ? Number(port) : 4318;
+		let url = `http://127.0.0.1:${effPort}${path.startsWith('/') ? path : `/${path}`}`;
+		let upperMethod = String(method || 'GET').toUpperCase();
+		let isLocal = effHost === 'local' || effHost === '1001' || effHost === 'localhost';
+		let res;
+		if (isLocal) {
+			let args = ['-sS', '--max-time', String(Math.max(5, Math.floor(timeoutMs / 1000) - 2))];
+			if (upperMethod !== 'GET') {
+				args.push('-X', upperMethod, '-H', 'Content-Type: application/json', '--data-binary', '@-');
+			}
+			args.push(url);
+			res = await execSubprocessWithPipes('/usr/bin/curl', args, {
+				stdinText: body !== null && upperMethod !== 'GET' ? JSON.stringify(body) : null,
+				timeoutMs,
+			});
+		}
+		else {
+			let remoteCurl = upperMethod === 'GET'
+				? `curl -sS --max-time ${Math.max(5, Math.floor(timeoutMs / 1000) - 2)} ${shellQuote(url)}`
+				: `curl -sS --max-time ${Math.max(5, Math.floor(timeoutMs / 1000) - 2)} -X ${upperMethod} -H 'Content-Type: application/json' --data-binary @- ${shellQuote(url)}`;
+			res = await execSubprocessWithPipes('/usr/bin/ssh', [
+				'-o', 'BatchMode=yes',
+				'-o', 'ConnectTimeout=8',
+				effHost,
+				remoteCurl,
+			], {
+				stdinText: body !== null && upperMethod !== 'GET' ? JSON.stringify(body) : null,
+				timeoutMs,
+			});
+		}
+		if (res.timedOut) {
+			throw new Error(`连接 ${effHost}:${effPort} 机会雷达超时 (${Math.round(timeoutMs / 1000)}s)`);
+		}
+		if (res.exitCode !== 0) {
+			throw new Error(`调用 ${effHost} 机会雷达失败 (exit ${res.exitCode}): ${(res.stderr || res.stdout || '').trim().slice(0, 200)}`);
+		}
+		let rawOut = String(res.stdout || '').trim();
+		if (!rawOut) {
+			throw new Error(`机会雷达返回空响应 (${upperMethod} ${path})`);
+		}
+		try {
+			return JSON.parse(rawOut);
+		}
+		catch (_) {
+			throw new Error(`机会雷达返回非 JSON: ${rawOut.slice(0, 180)}`);
+		}
+	}
+
+	function extractRadarPatchFromOpportunity(opp, prevRadar = {}) {
+		let bm = opp?.boss_meta && typeof opp.boss_meta === 'object' ? opp.boss_meta : {};
+		let provider = String(opp?.provider || prevRadar.provider || '').trim();
+		return {
+			...prevRadar,
+			oppId: String(opp?.id || prevRadar.oppId || '').trim(),
+			env: prevRadar.env || '1002',
+			port: prevRadar.port || 4318,
+			provider,
+			stage: String(opp?.stage || prevRadar.stage || '').trim(),
+			status: String(opp?.status || prevRadar.status || '').trim(),
+			score: Number.isFinite(Number(opp?.fit_score)) ? Number(opp.fit_score) : (prevRadar.score ?? null),
+			company: String(opp?.company || prevRadar.company || '').trim(),
+			sourceKind: String(bm.source_kind || prevRadar.sourceKind || '').trim(),
+			bossName: String(bm.boss_name || prevRadar.bossName || '').trim(),
+			bossTitle: String(bm.boss_title || prevRadar.bossTitle || '').trim(),
+			greeted: bm.greeted !== undefined ? !!bm.greeted : !!prevRadar.greeted,
+			awaitingReply: bm.awaiting_reply !== undefined ? !!bm.awaiting_reply : !!prevRadar.awaitingReply,
+			lastMsg: bm.last_msg !== undefined ? String(bm.last_msg || '').trim() : (prevRadar.lastMsg || ''),
+			canBossSend: provider.startsWith('boss') || Boolean(bm.boss_name || bm.job_id || bm.source_kind === 'chat_inbox') || !!prevRadar.canBossSend,
+			canSendResume: bm.can_send_resume !== undefined ? !!bm.can_send_resume : !!prevRadar.canSendResume,
+			canExchangeWechat: bm.can_exchange_wechat !== undefined ? !!bm.can_exchange_wechat : !!prevRadar.canExchangeWechat,
+		};
+	}
+
+	function radarStageLabel(stage) {
+		const map = {
+			'01_queue': '待评分队列',
+			'02_kanban': '待处理看板',
+			'03_pool': '已入跟进池',
+			'04_dossiers': '深研档案',
+			'99_archive': '已归档/淘汰',
+		};
+		return map[stage] || stage || '未知阶段';
+	}
+
+	async function syncCardWithRadar(cardId) {
+		await ensureLoaded();
+		let card = await ZoteroMindPlan?.getCard?.(cardId);
+		if (!card) throw new Error(`Card not found: "${cardId}"`);
+		if (!card.radar?.oppId) {
+			throw new Error('当前卡片未绑定机会雷达 oppId');
+		}
+		let oppId = card.radar.oppId;
+		let opp = await callRadarApiOnHost({
+			env: card.radar.env || '1002',
+			port: card.radar.port || 4318,
+			method: 'GET',
+			path: `/api/opportunities/${encodeURIComponent(oppId)}`,
+			timeoutMs: 20000,
+		});
+		if (opp?.error) {
+			throw new Error(opp.error);
+		}
+		let nowIso = new Date().toISOString();
+		let nextRadar = extractRadarPatchFromOpportunity(opp, card.radar);
+		nextRadar.lastSyncAt = nowIso;
+		nextRadar.syncStatus = 'synced';
+		let summaryParts = [`雷达状态：${radarStageLabel(nextRadar.stage)}`];
+		if (nextRadar.greeted) summaryParts.push('已打招呼');
+		if (nextRadar.awaitingReply && nextRadar.lastMsg) {
+			summaryParts.push(`对方最新消息「${nextRadar.lastMsg.slice(0, 32)}」`);
+		}
+		nextRadar.syncNote = summaryParts.join(' · ');
+
+		let syncState = {
+			status: 'up_to_date',
+			upToDate: true,
+			checkedAt: nowIso,
+			baseCommit: nextRadar.stage,
+			summary: nextRadar.syncNote,
+		};
+		let patch = { radar: nextRadar, syncState };
+		if (nextRadar.stage === '99_archive' && card.status === 'pending') {
+			patch.radar.syncNote = `${nextRadar.syncNote}（雷达中已归档，可按需淘汰或忽略）`;
+		}
+		let updatedCard = await ZoteroMindPlan.updateCard(card.id, patch, {
+			actor: 'mind-radar',
+			origin: 'ui',
+			reason: 'radar-sync',
+		});
+		return { ok: true, card: updatedCard, opportunity: opp };
+	}
+
+	async function pushCardDecisionToRadar(cardId, { actionId = 'contacted', text = '' } = {}) {
+		await ensureLoaded();
+		let card = await ZoteroMindPlan?.getCard?.(cardId);
+		if (!card?.radar?.oppId) {
+			return { ok: true, skipped: true, reason: 'no_radar_binding' };
+		}
+		let oppId = card.radar.oppId;
+		let act = String(actionId || '').trim().toLowerCase();
+		let radarAction = '';
+		let body = {};
+		if (['contacted', 'done', 'approved', 'approve', 'pool'].includes(act)) {
+			radarAction = 'pool';
+			body = { action: 'pool' };
+		}
+		else if (['followup', 'defer', 'watch'].includes(act)) {
+			radarAction = 'watch';
+			body = { action: 'watch' };
+		}
+		else if (['skip', 'drop', 'reject'].includes(act)) {
+			radarAction = 'drop';
+			body = { action: 'drop', reason: String(text || '').trim() || 'mind_card_skipped' };
+		}
+		else {
+			return { ok: true, skipped: true, reason: `unmapped_action:${act}` };
+		}
+
+		let nowIso = new Date().toISOString();
+		try {
+			let res = await callRadarApiOnHost({
+				env: card.radar.env || '1002',
+				port: card.radar.port || 4318,
+				method: 'POST',
+				path: `/api/opportunities/${encodeURIComponent(oppId)}/action`,
+				body,
+				timeoutMs: 25000,
+			});
+			if (res?.error) throw new Error(res.error);
+			let opp = res?.opportunity || null;
+			let nextRadar = opp ? extractRadarPatchFromOpportunity(opp, card.radar) : { ...card.radar };
+			nextRadar.lastSyncAt = nowIso;
+			nextRadar.syncStatus = 'synced';
+			let descMap = {
+				pool: '已同步机会雷达：移入 03_pool 跟进池',
+				watch: '已同步机会雷达：标记持续跟进 (watch)',
+				drop: '已同步机会雷达：已归档淘汰（90 天不再推送）',
+			};
+			nextRadar.syncNote = descMap[radarAction] || `已同步雷达 (${radarAction})`;
+			let updatedCard = await ZoteroMindPlan.updateCard(card.id, {
+				radar: nextRadar,
+				syncState: {
+					status: 'updated',
+					upToDate: true,
+					checkedAt: nowIso,
+					baseCommit: nextRadar.stage || radarAction,
+					summary: nextRadar.syncNote,
+				},
+			}, {
+				actor: 'mind-radar',
+				origin: 'ui',
+				reason: 'radar-sync',
+			});
+			return { ok: true, radarAction, card: updatedCard, result: res };
+		}
+		catch (err) {
+			let errMsg = err?.message || String(err);
+			await ZoteroMindPlan.updateCard(card.id, {
+				radar: {
+					...card.radar,
+					lastSyncAt: nowIso,
+					syncStatus: 'error',
+					syncNote: `雷达同步失败：${errMsg.slice(0, 120)}`,
+				},
+			}, { actor: 'mind-radar', origin: 'ui', reason: 'radar-sync' });
+			return { ok: false, error: errMsg };
+		}
+	}
+
+	async function sendBossMessageFromCard(cardId, { action = 'auto', message = '', dryRun = false } = {}) {
+		await ensureLoaded();
+		let card = await ZoteroMindPlan?.getCard?.(cardId);
+		if (!card) throw new Error(`Card not found: "${cardId}"`);
+		if (!card.radar?.oppId) {
+			throw new Error('当前卡片未绑定机会雷达 Boss 线索');
+		}
+		if (!card.radar.canBossSend) {
+			throw new Error('该线索不是 Boss 直聘渠道，请使用「复制并打开原帖」手动发送');
+		}
+		let cleanMsg = String(message || '').trim();
+		if (!cleanMsg) {
+			throw new Error('请先在输入框写好你的个人破冰话术再发送（严禁空发或 AI 群发）');
+		}
+		let oppId = card.radar.oppId;
+		let effAction = String(action || 'auto').trim();
+		if (effAction === 'auto') {
+			effAction = (card.radar.greeted || card.radar.sourceKind === 'chat_inbox') ? 'send_message' : 'greet';
+		}
+		if (dryRun) {
+			let opp = await callRadarApiOnHost({
+				env: card.radar.env || '1002',
+				port: card.radar.port || 4318,
+				method: 'GET',
+				path: `/api/opportunities/${encodeURIComponent(oppId)}`,
+				timeoutMs: 20000,
+			});
+			return {
+				ok: true,
+				dryRun: true,
+				oppId,
+				bossAction: effAction,
+				messageLength: cleanMsg.length,
+				currentStage: opp?.stage || '',
+			};
+		}
+
+		let nowIso = new Date().toISOString();
+		let res = await callRadarApiOnHost({
+			env: card.radar.env || '1002',
+			port: card.radar.port || 4318,
+			method: 'POST',
+			path: `/api/opportunities/${encodeURIComponent(oppId)}/boss-action`,
+			body: {
+				action: effAction,
+				message: cleanMsg,
+				async: false,
+			},
+			timeoutMs: 70000,
+		});
+
+		let failed = !res || res.ok === false || res.error || res.circuit_open || res.verified === false;
+		if (failed) {
+			let errMsg = res?.message || res?.error || (res?.circuit_open ? 'Boss 触发安全风控/验证码熔断，请在 Ego Lite 手动验证后再发' : 'Boss 发送未通过页面校验');
+			let updatedCard = await ZoteroMindPlan.updateCard(card.id, {
+				radar: {
+					...card.radar,
+					lastSyncAt: nowIso,
+					syncStatus: 'error',
+					syncNote: `Boss 发送受阻：${String(errMsg).slice(0, 140)}`,
+				},
+			}, { actor: 'mind-radar', origin: 'ui', reason: 'radar-boss-error' });
+			return { ok: false, error: errMsg, circuitOpen: !!res?.circuit_open, card: updatedCard, result: res };
+		}
+
+		// Move opportunity into 03_pool follow-up pool after verified Boss send
+		let poolOpp = res?.opportunity || null;
+		try {
+			let poolRes = await callRadarApiOnHost({
+				env: card.radar.env || '1002',
+				port: card.radar.port || 4318,
+				method: 'POST',
+				path: `/api/opportunities/${encodeURIComponent(oppId)}/action`,
+				body: { action: 'pool' },
+				timeoutMs: 20000,
+			});
+			if (poolRes?.opportunity) poolOpp = poolRes.opportunity;
+		}
+		catch (_) {}
+
+		let nextRadar = poolOpp ? extractRadarPatchFromOpportunity(poolOpp, card.radar) : { ...card.radar };
+		nextRadar.greeted = true;
+		nextRadar.stage = nextRadar.stage || '03_pool';
+		nextRadar.lastSyncAt = nowIso;
+		nextRadar.syncStatus = 'sent';
+		nextRadar.syncNote = `已通过 Boss 发出你的原话（${effAction === 'greet' ? '打招呼' : '直聊回复'}）并移入跟进池`;
+
+		await ZoteroMindPlan.updateCard(card.id, {
+			radar: nextRadar,
+			syncState: {
+				status: 'updated',
+				upToDate: true,
+				checkedAt: nowIso,
+				baseCommit: nextRadar.stage,
+				summary: nextRadar.syncNote,
+			},
+		}, { actor: 'mind-radar', origin: 'ui', reason: 'radar-boss-sent' });
+
+		// Complete card & linked Plan node (NEVER auto-closes card tab!)
+		let respondRes = await ZoteroMindPlan.respondCard(card.id, {
+			actionId: card.actions?.some(a => a.id === 'contacted') ? 'contacted' : 'done',
+			text: cleanMsg,
+		}, { actor: 'ui', origin: 'ui' });
+
+		return {
+			ok: true,
+			bossAction: effAction,
+			card: respondRes.card,
+			planCompleted: respondRes.planCompleted,
+			result: res,
+		};
+	}
+
 	async function openCardSyncInHerdr(cardId) {
 		await ensureLoaded();
 		let card = await ZoteroMindPlan?.getCard?.(cardId);
@@ -7798,6 +8129,9 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 		launchFromCard,
 		syncCardStatus,
 		openCardSyncInHerdr,
+		syncCardWithRadar,
+		pushCardDecisionToRadar,
+		sendBossMessageFromCard,
 		getCardRunState,
 		openCardRunInHerdr,
 		sendFollowupToCardRun,

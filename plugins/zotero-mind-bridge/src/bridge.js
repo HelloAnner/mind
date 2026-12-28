@@ -3364,6 +3364,40 @@
 			return { ok: true, card };
 		},
 
+		'POST /mind/cards/radar-sync': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo?.syncCardWithRadar) throw new Error('ZoteroMindHerdr.syncCardWithRadar is not available.');
+			let body = req.data || {};
+			let id = String(body.cardId || body.id || '').trim();
+			if (!id) throw new Error('Missing cardId.');
+			return await mo.syncCardWithRadar(id);
+		},
+
+		'POST /mind/cards/radar-action': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo?.pushCardDecisionToRadar) throw new Error('ZoteroMindHerdr.pushCardDecisionToRadar is not available.');
+			let body = req.data || {};
+			let id = String(body.cardId || body.id || '').trim();
+			if (!id) throw new Error('Missing cardId.');
+			return await mo.pushCardDecisionToRadar(id, {
+				actionId: String(body.actionId || body.action || 'contacted'),
+				text: String(body.text || ''),
+			});
+		},
+
+		'POST /mind/cards/boss-send': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo?.sendBossMessageFromCard) throw new Error('ZoteroMindHerdr.sendBossMessageFromCard is not available.');
+			let body = req.data || {};
+			let id = String(body.cardId || body.id || '').trim();
+			if (!id) throw new Error('Missing cardId.');
+			return await mo.sendBossMessageFromCard(id, {
+				action: String(body.action || 'auto'),
+				message: String(body.message || body.text || ''),
+				dryRun: Boolean(body.dryRun),
+			});
+		},
+
 		'POST /mind/cards/sync': async (req) => {
 			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
 			if (!mo?.syncCardStatus) throw new Error('ZoteroMindHerdr.syncCardStatus is not available.');
