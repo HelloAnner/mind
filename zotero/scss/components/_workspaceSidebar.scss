@@ -714,6 +714,7 @@
 		background: #edf3ee;
 		color: #2f6846;
 	}
+	&.is-kind-pr-launch,
 	&.is-kind-daily-brief {
 		background: #fbf4e6;
 		color: #9e6218;
@@ -735,6 +736,7 @@
 			background: rgba(0, 192, 111, 0.16);
 			color: #6ae4b9;
 		}
+		&.is-kind-pr-launch,
 		&.is-kind-daily-brief {
 			background: rgba(254, 196, 63, 0.16);
 			color: #fec43f;

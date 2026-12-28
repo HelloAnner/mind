@@ -53,6 +53,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 	}
 
 	const PRESET_META = {
+		'card-launch': { id: 'card-launch', label: '卡片启动任务', shortLabel: '卡片启动', desc: '从 Mind 交互卡片直接派发 Herdr Agent 并实时回传进度' },
 		'pdf-revise': { id: 'pdf-revise', label: '修订 PDF', shortLabel: '修订', desc: '按批注增量修订原生源码并覆盖入库' },
 		'pdf-to-code': { id: 'pdf-to-code', label: '转代码 / 推 Plan', shortLabel: '转代码', desc: '结合关联 Plan 节点在代码仓实现并同步状态' },
 		'plan-execute': { id: 'plan-execute', label: '执行 Plan 卡片', shortLabel: '执行', desc: '按验收标准推进当前 Plan 卡片并回写产物' },
@@ -62,6 +63,10 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 	};
 
 	const DEFAULT_PROMPTS = {
+		'card-launch': `# 任务：执行 Mind 交互卡片指令
+{{#if user.note}}{{user.note}}
+{{else}}请结合当前工作目录（\`{{target.worktreePath}}\`）与关联 Plan 节点 \`{{plan.id}}\` 推进实现并按 DoD 验收回写。
+{{/if}}`,
 		'pdf-revise': `# 任务：用户已批注并打回更新文档，请按批注增量修订 PDF 并无缝覆盖入库 1001 Zotero
 {{#if user.note}}## 用户最高优先级附言
 {{user.note}}
@@ -304,6 +309,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 				},
 			},
 			presets: {
+				'card-launch': { agent: 'agy', model: 'gemini-4-neon', effort: 'high' },
 				'pdf-revise': { model: 'gemini-4-neon', effort: 'high' },
 				'plan-execute': { model: 'gemini-4-neon', effort: 'high' },
 				'action-brief-pdf': { model: 'gemini-4-neon', effort: 'high' },
@@ -1308,12 +1314,13 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 		let model = String(target?.model || '').trim();
 		let effort = String(target?.effort || '').trim();
 		if (kind === 'agy') {
-			// Invoking `agy` inside Herdr's interactive login zsh pane preserves user aliases
-			// (e.g. HTTPS_PROXY on 1001 and `--dangerously-skip-permissions` on 1001/1002).
+			// Clear inherited local proxy vars (preventing 127.0.0.1:7897 EOF failures on 1001/1002)
+			// while keeping `agy` in command position so interactive zsh preserves PATH and aliases
+			// (such as `--dangerously-skip-permissions`).
 			let parts = ['agy'];
 			if (model) parts.push('--model', shellQuote(model));
 			if (effort) parts.push('--effort', shellQuote(effort));
-			return parts.join(' ');
+			return `unset HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_proxy; ${parts.join(' ')}`;
 		}
 		if (kind === 'claude') {
 			let parts = ['claude', '--dangerously-skip-permissions'];
@@ -2661,12 +2668,16 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 		return _runs.filter(r => ACTIVE_STATES.has(r.state));
 	}
 
-	function findActiveRunFor({ docKey = '', seriesId = '', planId = '', kind = '', preset = '' } = {}) {
+	function findActiveRunFor({ docKey = '', seriesId = '', planId = '', cardId = '', kind = '', preset = '' } = {}) {
 		if (!_runs) return null;
+		let isCardMode = Boolean(cardId) && (kind === 'card' || preset === 'card-launch');
 		let isPlanMode = Boolean(planId) && (kind === 'plan' || preset === 'plan-execute' || preset === 'action-brief-pdf');
 		let isDocMode = kind === 'doc' || preset === 'pdf-revise';
 		return _runs.find(r => {
 			if (!ACTIVE_STATES.has(r.state)) return false;
+			if (isCardMode) {
+				return Boolean((r.cardId && r.cardId === cardId) || (planId && r.planId && r.planId === planId));
+			}
 			if (isPlanMode) {
 				// Plan cards deduplicate strictly by planId so multiple cards sharing a prerequisite/reference PDF run in parallel
 				return Boolean(r.planId && r.planId === planId);
@@ -2675,6 +2686,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 				// A read-only plan-execute run referencing this PDF must not block doc-level actions (e.g. pdf-revise)
 				return false;
 			}
+			if (cardId && r.cardId && r.cardId === cardId) return true;
 			if (planId && r.planId && r.planId === planId) return true;
 			if (seriesId && r.seriesId && r.seriesId === seriesId) return true;
 			if (docKey && (r.docKey === docKey || r.attachmentKey === docKey)) return true;
@@ -2682,14 +2694,48 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 		}) || null;
 	}
 
-	function getLatestRunFor({ docKey = '', seriesId = '', planId = '' } = {}) {
+	function getLatestRunFor({ docKey = '', seriesId = '', planId = '', cardId = '' } = {}) {
 		if (!_runs) return null;
 		return _runs.find(r => {
+			if (cardId && r.cardId === cardId) return true;
 			if (planId && r.planId === planId) return true;
 			if (seriesId && r.seriesId && r.seriesId === seriesId) return true;
 			if (docKey && (r.docKey === docKey || r.attachmentKey === docKey)) return true;
 			return false;
 		}) || null;
+	}
+
+	async function syncRunToCard(run) {
+		if (!run?.cardId || !window.ZoteroMindPlan?.updateCard) return;
+		try {
+			let card = await ZoteroMindPlan.getCard(run.cardId);
+			if (!card) return;
+			let herdrRun = {
+				runId: run.runId || '',
+				sessionId: run.sessionId || run.orcaSessionId || '',
+				env: run.env || '',
+				workspaceId: run.workspaceId || '',
+				tabId: run.tabId || '',
+				paneId: run.paneId || run.orcaSessionId || '',
+				worktreePath: run.worktreePath || '',
+				status: run.state || 'working',
+				lastSnippet: String(run.lastMessage || run.error || '').slice(0, 600),
+				launchedAt: card.herdrRun?.launchedAt || run.startedAt || new Date().toISOString(),
+				updatedAt: run.updatedAt || new Date().toISOString(),
+			};
+			let patch = { herdrRun };
+			if (ACTIVE_STATES.has(run.state) && (card.status === 'pending' || card.status === 'deferred')) {
+				patch.status = 'running';
+			}
+			await ZoteroMindPlan.updateCard(card.id, patch, {
+				actor: 'mind-herdr',
+				origin: 'herdr',
+				reason: 'herdr-sync',
+			});
+		}
+		catch (e) {
+			Zotero.debug(`[MindHerdr] syncRunToCard(${run?.cardId}) skipped: ${e?.message || e}`);
+		}
 	}
 
 	async function syncRunToPlanNode(run, { markInProgress = false, revertToStatus = '' } = {}) {
@@ -2750,8 +2796,9 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 
 	async function trigger(opts = {}) {
 		await ensureLoaded();
-		let kind = opts.kind || (opts.planId ? 'plan' : 'doc');
-		let preset = opts.preset || (kind === 'plan' ? 'plan-execute' : 'pdf-revise');
+		let cardId = String(opts.cardId || '').trim();
+		let kind = opts.kind || (cardId ? 'card' : (opts.planId ? 'plan' : 'doc'));
+		let preset = opts.preset || (cardId ? 'card-launch' : (kind === 'plan' ? 'plan-execute' : 'pdf-revise'));
 		let docKey = opts.docKey || (kind === 'doc' ? opts.ref : '') || '';
 		let planId = opts.planId || (kind === 'plan' ? opts.ref : '') || '';
 
@@ -2791,6 +2838,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 		let existing = findActiveRunFor({
 			kind,
 			preset,
+			cardId,
 			docKey: docInfo?.attachmentKey || docKey,
 			seriesId: docInfo?.seriesId || '',
 			planId: planNode?.id || planId,
@@ -2811,22 +2859,29 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 			customTitle: opts.title || '',
 		});
 
-		let tpl = await getPromptTemplate(preset);
-		let vars = await buildPromptVars({
-			target,
-			docInfo,
-			planNode,
-			userNote: opts.note || '',
-			autoCloseGate: !!opts.autoCloseGate,
-			selectedRevisionKeys: opts.selectedRevisionKeys || null,
-		});
-		let prompt = renderTemplateString(tpl, vars);
+		let prompt = '';
+		if (opts.promptOverride && String(opts.promptOverride).trim()) {
+			prompt = String(opts.promptOverride).trim();
+		}
+		else {
+			let tpl = await getPromptTemplate(preset);
+			let vars = await buildPromptVars({
+				target,
+				docInfo,
+				planNode,
+				userNote: opts.note || '',
+				autoCloseGate: !!opts.autoCloseGate,
+				selectedRevisionKeys: opts.selectedRevisionKeys || null,
+			});
+			prompt = renderTemplateString(tpl, vars);
+		}
 
 		let nowIso = new Date().toISOString();
 		let run = {
 			runId: makeRunId(),
 			kind,
 			preset,
+			cardId,
 			docKey: docInfo?.itemKey || docKey || '',
 			attachmentKey: docInfo?.attachmentKey || docKey || '',
 			seriesId: docInfo?.seriesId || '',
@@ -2837,7 +2892,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 			repoId: target.repoId || '',
 			repoName: target.repoName || '',
 			worktreePath: target.worktreePath || '',
-			worktreeSlug: planNode?.worktree || '',
+			worktreeSlug: String(opts.worktreeSlug || planNode?.worktree || '').trim(),
 			worktreeId: '',
 			agent: target.agent,
 			surface: target.surface,
@@ -2870,7 +2925,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 		let shouldMarkInProgress = Boolean(
 			(opts.markInProgress !== undefined
 				? opts.markInProgress
-				: (preset === 'plan-execute' || preset === 'pdf-to-code' || preset === 'action-brief-pdf' || preset === 'pdf-revise'))
+				: (preset === 'plan-execute' || preset === 'pdf-to-code' || preset === 'action-brief-pdf' || preset === 'pdf-revise' || preset === 'card-launch'))
 			&& run.planId
 		);
 		let prevPlanStatus = opts.prevPlanStatus || planNode?.status || '';
@@ -2972,6 +3027,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 							await recordLifecycleOnLaunch(run, { createdWorktree: false, target });
 							await persistRuns();
 							await syncRunToPlanNode(run, { markInProgress: !reuseSuperseded && markInProgress });
+							await syncRunToCard(run);
 							emitStateChange({ reason: reuseSuperseded ? 'plan-done' : 'working', run, reusedSession: true });
 							scheduleNextPollIfNeeded();
 							scheduleNextAutoCloseCheck();
@@ -3168,6 +3224,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 			await recordLifecycleOnLaunch(run, { createdWorktree, matchedWorktree: matchedWt, target: { ...target, worktreePath: effectiveWorktreePath } });
 			await persistRuns();
 			await syncRunToPlanNode(run, { markInProgress: !launchSuperseded && markInProgress });
+			await syncRunToCard(run);
 			emitStateChange({ reason: launchSuperseded ? 'plan-done' : 'working', run });
 			scheduleNextPollIfNeeded();
 			scheduleNextAutoCloseCheck();
@@ -3182,6 +3239,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 			await persistRuns();
 			let revertStatus = (!run.orcaSessionId && prevPlanStatus && prevPlanStatus !== 'in_progress') ? prevPlanStatus : '';
 			await syncRunToPlanNode(run, { revertToStatus: revertStatus });
+			await syncRunToCard(run);
 			emitStateChange({ reason: 'error', run });
 			scheduleNextPollIfNeeded();
 			showToast(`Herdr 会话启动失败（${run.env}）：${run.error.slice(0, 140)}`, 'err', 5500);
@@ -3206,6 +3264,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 		run.updatedAt = new Date().toISOString();
 		await persistRuns();
 		await syncRunToPlanNode(run);
+		await syncRunToCard(run);
 		emitStateChange({ reason: 'send', run });
 		scheduleNextPollIfNeeded();
 		return { ok: true, run, result: res?.result || res };
@@ -3904,6 +3963,368 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 		};
 	}
 
+	// ---- Native Card ↔ Herdr Execution Loop ----
+
+	function buildCardExecutionPrompt(card, { userConstraint = '', selectedOptions = [], text = '', soulValues = null } = {}) {
+		if (!card || typeof card !== 'object') return '';
+		let lines = [];
+		let codePrefix = card.pr?.code ? `[${card.pr.code}] ` : '';
+		lines.push(`# 任务：${codePrefix}${card.title}`);
+		let metaLine = [];
+		metaLine.push(`Card ID: \`${card.id}\``);
+		if (card.planId) metaLine.push(`Plan ID: \`${card.planId}\``);
+		if (card.pr?.baseBranch || card.pr?.baseCommit) {
+			metaLine.push(`Base: \`${card.pr.baseBranch || ''}${card.pr.baseCommit ? `@${card.pr.baseCommit}` : ''}\``);
+		}
+		if (card.pr?.targetBranch) metaLine.push(`Target Branch: \`${card.pr.targetBranch}\``);
+		if (card.herdr?.worktreePath || card.herdr?.repoPath) {
+			metaLine.push(`Worktree: \`${card.herdr.worktreePath || card.herdr.repoPath}\``);
+		}
+		lines.push(`- ${metaLine.join(' | ')}`);
+		if (card.summary) {
+			lines.push('', '## 背景摘要', card.summary);
+		}
+
+		if (Array.isArray(card.completedBaseline) && card.completedBaseline.length) {
+			lines.push('', '## ① 之前已完成（上游基线）');
+			for (let b of card.completedBaseline) {
+				let stTag = b.status === 'merged' ? '✓ merged' : (b.status === 'in_flight' ? '● in_flight' : '○ ready');
+				lines.push(`- [${stTag}] \`${b.id}\`：${b.summary}`);
+			}
+		}
+
+		if (card.scope?.inScope?.length) {
+			lines.push('', '## ② 本次范围（In-Scope，含精确文件路径与架构母本章节）');
+			for (let item of card.scope.inScope) {
+				let pathPart = Array.isArray(item.paths) && item.paths.length
+					? `（路径：${item.paths.map(p => `\`${p}\``).join(', ')}）`
+					: '';
+				let docPart = item.docSection || item.docKey
+					? ` [架构母本：${item.docSection || item.docKey}${item.docKey ? ` · key=${item.docKey}` : ''}]`
+					: '';
+				lines.push(`- **${item.title || '子项'}**${pathPart}${docPart}`);
+				if (item.detail) lines.push(`  - ${item.detail}`);
+			}
+		}
+
+		if (card.scope?.outOfScope?.length) {
+			lines.push('', '## ③ 严格边界红线（Out-of-Scope，严禁触碰）');
+			for (let red of card.scope.outOfScope) {
+				lines.push(`- ✗ ${red}`);
+			}
+		}
+
+		if (Array.isArray(card.dod) && card.dod.length) {
+			lines.push('', '## ④ 验收门槛（DoD）');
+			for (let d of card.dod) {
+				let cmdPart = d.command ? `（验证命令：\`${d.command}\`）` : '';
+				lines.push(`- [${d.checked ? 'x' : ' '}] ${d.text}${cmdPart}`);
+			}
+		}
+
+		if (card.comparisonMatrix?.columns?.length && card.comparisonMatrix?.rows?.length) {
+			lines.push('', '## 方案对比矩阵');
+			lines.push(`| ${card.comparisonMatrix.columns.join(' | ')} |`);
+			lines.push(`| ${card.comparisonMatrix.columns.map(() => '---').join(' | ')} |`);
+			for (let row of card.comparisonMatrix.rows) {
+				lines.push(`| ${row.join(' | ')} |`);
+			}
+		}
+
+		if (card.herdr?.promptHint) {
+			lines.push('', '## 卡片预设执行提示', card.herdr.promptHint);
+		}
+
+		// User constraint / selected options / soul inputs
+		let userLines = [];
+		let optIds = Array.isArray(selectedOptions) ? selectedOptions : [];
+		if (optIds.length) {
+			let optLabels = optIds.map(oid => {
+				let found = (card.options || []).find(o => o.id === oid);
+				return found ? `${found.label}${found.desc ? `（${found.desc}）` : ''}` : oid;
+			});
+			userLines.push(`- 已选方案：${optLabels.join(' / ')}`);
+		}
+		let effSoulFields = Array.isArray(soulValues) && soulValues.length
+			? soulValues
+			: (Array.isArray(card.soulFields) ? card.soulFields : []);
+		let nonEmptySoul = effSoulFields.filter(f => String(f?.value || '').trim());
+		if (nonEmptySoul.length) {
+			userLines.push('- 用户原生灵魂文案（严禁 AI 改写或润色）：');
+			for (let sf of nonEmptySoul) {
+				userLines.push(`  - **${sf.label}**：${String(sf.value).trim()}`);
+			}
+		}
+		let constraint = String(userConstraint || '').trim();
+		let extraText = String(text || '').trim();
+		if (constraint) userLines.push(`- 用户补充硬约束：${constraint}`);
+		if (extraText && extraText !== constraint) userLines.push(`- 用户附加说明：${extraText}`);
+
+		if (userLines.length) {
+			lines.push('', '## ⑤ 用户当场补充的硬约束 / 决策 / 灵魂文案', ...userLines);
+		}
+
+		lines.push('', '## 完成回写要求');
+		if (card.planId) {
+			lines.push(`1. 完工后第一时间将真实 Git Commit SHA / PR URL / 测试结果回写至 Plan 节点：`);
+			lines.push(`   \`ssh 1001 '~/bin/zmind plan update ${card.planId} --deliverable "<Commit SHA / PR URL / 测试结果>" --append-note "<验证结论>"'\``);
+			lines.push(`   \`ssh 1001 '~/bin/zmind plan done ${card.planId}'\``);
+		}
+		lines.push(`${card.planId ? '2' : '1'}. 同步将本交互卡片标为完成：`);
+		lines.push(`   \`ssh 1001 '~/bin/zmind card update ${card.id} --status done'\``);
+		return lines.join('\n');
+	}
+
+	function getCardRunState(cardId, cardHint = null) {
+		let cid = String(cardId || '').trim();
+		let hintRun = cardHint?.herdrRun || null;
+		let hintRunId = hintRun?.runId || '';
+		let hintPlanId = cardHint?.planId || '';
+
+		let matched = null;
+		if (_runs && _runs.length) {
+			if (hintRunId) {
+				matched = _runs.find(r => r.runId === hintRunId || r.orcaSessionId === hintRunId || r.paneId === hintRunId) || null;
+			}
+			if (!matched && cid) {
+				matched = _runs.find(r => r.cardId === cid) || null;
+			}
+			if (!matched && hintPlanId) {
+				matched = _runs.find(r => r.planId === hintPlanId) || null;
+			}
+		}
+
+		if (matched) {
+			return {
+				hasRun: true,
+				runId: matched.runId || '',
+				sessionId: matched.sessionId || matched.orcaSessionId || '',
+				status: matched.state || 'working',
+				env: matched.env || hintRun?.env || cardHint?.herdr?.env || '',
+				workspaceId: matched.workspaceId || hintRun?.workspaceId || '',
+				tabId: matched.tabId || hintRun?.tabId || '',
+				paneId: matched.paneId || matched.orcaSessionId || hintRun?.paneId || '',
+				worktreePath: matched.worktreePath || hintRun?.worktreePath || cardHint?.herdr?.worktreePath || '',
+				lastSnippet: matched.lastMessage || matched.error || hintRun?.lastSnippet || '',
+				error: matched.error || '',
+				startedAt: matched.startedAt || hintRun?.launchedAt || '',
+				updatedAt: matched.updatedAt || hintRun?.updatedAt || '',
+			};
+		}
+
+		if (hintRun && (hintRun.runId || hintRun.paneId || hintRun.sessionId || hintRun.status)) {
+			return {
+				hasRun: true,
+				runId: hintRun.runId || '',
+				sessionId: hintRun.sessionId || '',
+				status: hintRun.status || 'working',
+				env: hintRun.env || cardHint?.herdr?.env || '',
+				workspaceId: hintRun.workspaceId || '',
+				tabId: hintRun.tabId || '',
+				paneId: hintRun.paneId || '',
+				worktreePath: hintRun.worktreePath || cardHint?.herdr?.worktreePath || '',
+				lastSnippet: hintRun.lastSnippet || '',
+				error: '',
+				startedAt: hintRun.launchedAt || '',
+				updatedAt: hintRun.updatedAt || '',
+			};
+		}
+
+		return {
+			hasRun: false,
+			runId: '',
+			sessionId: '',
+			status: '',
+			env: cardHint?.herdr?.env || '',
+			workspaceId: '',
+			tabId: '',
+			paneId: '',
+			worktreePath: cardHint?.herdr?.worktreePath || cardHint?.herdr?.repoPath || '',
+			lastSnippet: '',
+			error: '',
+			startedAt: '',
+			updatedAt: '',
+		};
+	}
+
+	async function launchFromCard(cardId, {
+		actionId = 'launch',
+		userConstraint = '',
+		selectedOptions = [],
+		text = '',
+		soulValues = null,
+		targetOverride = null,
+		forceNew = false,
+	} = {}) {
+		await ensureLoaded();
+		if (!window.ZoteroMindPlan?.getCard) {
+			throw new Error('ZoteroMindPlan card store is unavailable.');
+		}
+		let card = await ZoteroMindPlan.getCard(cardId);
+		if (!card) {
+			throw new Error(`Card not found: "${cardId}"`);
+		}
+
+		let mergedHerdr = {
+			...(card.herdr || {}),
+			...(targetOverride && typeof targetOverride === 'object' ? targetOverride : {}),
+		};
+		let effectiveWorktreePath = String(mergedHerdr.worktreePath || mergedHerdr.repoPath || '').trim();
+		let effectiveWorktreeSlug = String(mergedHerdr.worktree || '').trim();
+		let targetOpts = {};
+		if (mergedHerdr.env) targetOpts.env = mergedHerdr.env;
+		if (mergedHerdr.repoName) targetOpts.repoName = mergedHerdr.repoName;
+		if (effectiveWorktreePath) targetOpts.worktreePath = effectiveWorktreePath;
+		if (mergedHerdr.agent) targetOpts.agent = mergedHerdr.agent;
+		if (mergedHerdr.model) targetOpts.model = mergedHerdr.model;
+		if (mergedHerdr.effort) targetOpts.effort = mergedHerdr.effort;
+
+		let prompt = buildCardExecutionPrompt(card, {
+			userConstraint,
+			selectedOptions,
+			text,
+			soulValues,
+		});
+
+		let sessionTitle = card.pr?.code ? `${card.pr.code} ${card.title}` : card.title;
+		let trigRes = await trigger({
+			kind: card.planId ? 'plan' : 'card',
+			preset: 'card-launch',
+			cardId: card.id,
+			planId: card.planId || '',
+			docKey: card.linkedDocs?.[0]?.key || '',
+			title: sessionTitle,
+			target: targetOpts,
+			worktreeSlug: effectiveWorktreeSlug,
+			promptOverride: prompt,
+			note: String(userConstraint || text || '').trim(),
+			markInProgress: Boolean(card.planId),
+			forceNew: !!forceNew,
+		});
+		let run = trigRes.run;
+		let nowIso = new Date().toISOString();
+
+		let herdrRun = {
+			runId: run.runId || '',
+			sessionId: run.sessionId || run.orcaSessionId || '',
+			env: run.env || mergedHerdr.env || '',
+			workspaceId: run.workspaceId || '',
+			tabId: run.tabId || '',
+			paneId: run.paneId || run.orcaSessionId || '',
+			worktreePath: run.worktreePath || effectiveWorktreePath || '',
+			status: run.state || 'working',
+			lastSnippet: '',
+			launchedAt: nowIso,
+			updatedAt: nowIso,
+		};
+
+		let cardPatch = {
+			status: 'running',
+			herdr: Object.keys(mergedHerdr).length ? mergedHerdr : card.herdr,
+			herdrRun,
+			response: {
+				...(card.response || {}),
+				actionId: String(actionId || 'launch'),
+				selectedOptions: Array.isArray(selectedOptions) ? selectedOptions : (card.response?.selectedOptions || []),
+				text: String(userConstraint || text || card.response?.text || ''),
+				respondedAt: nowIso,
+				actor: 'ui',
+			},
+		};
+		if (Array.isArray(soulValues) && soulValues.length) {
+			cardPatch.soulFields = soulValues;
+		}
+		let updatedCard = await ZoteroMindPlan.updateCard(card.id, cardPatch, {
+			actor: 'ui',
+			origin: 'ui',
+			reason: 'card-launch',
+		});
+
+		// If linked Plan node is currently `todo`, flip it to `in_progress` (never prematurely mark `done`!)
+		if (updatedCard.planId && window.ZoteroMindPlan) {
+			try {
+				let st = await ZoteroMindPlan.ensureLoaded();
+				let pn = st?.nodes?.find(n => n.id === updatedCard.planId);
+				if (pn && pn.status === 'todo') {
+					await ZoteroMindPlan.updateNode(pn.id, {
+						status: 'in_progress',
+						appendNote: `[${nowIso.slice(0, 16).replace('T', ' ')}] 从卡片 ${updatedCard.id} 发射至 Herdr (${run.env})`,
+					}, { origin: 'ui', actor: 'mind-herdr', immediatePersist: true });
+				}
+			}
+			catch (e) {
+				Zotero.logError(e);
+			}
+		}
+
+		scheduleNextPollIfNeeded();
+		return { ok: true, card: updatedCard, run };
+	}
+
+	async function openCardRunInHerdr(cardId) {
+		await ensureLoaded();
+		let card = window.ZoteroMindPlan?.getCard ? await ZoteroMindPlan.getCard(cardId) : null;
+		let st = getCardRunState(cardId, card);
+		if (st.runId) {
+			let known = _runs.find(r => r.runId === st.runId || r.orcaSessionId === st.runId || r.paneId === st.runId);
+			if (known) {
+				return openInHerdr(known.runId);
+			}
+		}
+		let paneId = st.paneId || st.sessionId;
+		let env = st.env || card?.herdr?.env || '1002';
+		if (paneId) {
+			try {
+				await runHerdr(['agent', 'focus', paneId], { env, timeoutMs: 8000 });
+			}
+			catch (_) {
+				if (st.tabId) {
+					void runHerdr(['tab', 'focus', st.tabId], { env, timeoutMs: 8000 }).catch(() => {});
+				}
+			}
+		}
+		else if (st.tabId) {
+			void runHerdr(['tab', 'focus', st.tabId], { env, timeoutMs: 8000 }).catch(() => {});
+		}
+		try {
+			await Zotero.Utilities.Internal.exec('/usr/bin/open', ['-a', 'Ghostty']);
+		}
+		catch (_) {}
+		return { ok: true };
+	}
+
+	async function sendFollowupToCardRun(cardId, message) {
+		await ensureLoaded();
+		let msg = String(message || '').trim();
+		if (!msg) throw new Error('Message text is required.');
+		let card = window.ZoteroMindPlan?.getCard ? await ZoteroMindPlan.getCard(cardId) : null;
+		let st = getCardRunState(cardId, card);
+		if (st.runId) {
+			let known = _runs.find(r => r.runId === st.runId || r.orcaSessionId === st.runId || r.paneId === st.runId);
+			if (known) {
+				if (!known.cardId && card?.id) known.cardId = card.id;
+				return sendToRun(known.runId, msg);
+			}
+		}
+		let paneId = st.paneId || st.sessionId;
+		if (!paneId) {
+			throw new Error('该卡片暂无活跃的 Herdr 会话');
+		}
+		let env = st.env || card?.herdr?.env || '1002';
+		let res = await runHerdr(['agent', 'prompt', paneId, msg], { env, timeoutMs: 20000 });
+		if (card?.id && window.ZoteroMindPlan?.updateCard) {
+			await ZoteroMindPlan.updateCard(card.id, {
+				status: 'running',
+				herdrRun: {
+					...(card.herdrRun || {}),
+					status: 'working',
+					updatedAt: new Date().toISOString(),
+				},
+			}, { actor: 'ui', origin: 'ui', reason: 'herdr-sync' });
+		}
+		return { ok: true, result: res?.result || res };
+	}
+
 	// ---- View-Scoped Focus Async Status Poller (Zero Full-Scan, Zero Idle CPU) ----
 
 	function getCurrentFocusScope() {
@@ -3913,6 +4334,10 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 			}
 			if (window.ZoteroMindGraphView?.isOpen) {
 				return { view: 'other', key: 'other' };
+			}
+			let activeCardId = window.ZoteroMindCardView?.getActiveCardId?.() || '';
+			if (activeCardId) {
+				return { view: 'card', cardId: activeCardId, key: `card:${activeCardId}` };
 			}
 			let selID = window.Zotero_Tabs?.selectedID;
 			if (selID && selID !== 'zotero-pane' && Zotero.Reader?.getByTabID) {
@@ -3930,6 +4355,14 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 	function getFocusScopedActiveRuns(scope = null) {
 		if (!_runs || !_runs.length) return [];
 		let s = scope || getCurrentFocusScope();
+		if (s.view === 'card' && s.cardId) {
+			return _runs.filter(r => {
+				if (!ACTIVE_STATES.has(r.state)) return false;
+				if (r.cardId && r.cardId === s.cardId) return true;
+				if (r.preset === 'card-launch' || r.preset === 'pdf-revise') return true;
+				return false;
+			});
+		}
 		if (s.view === 'reader' && s.docKey) {
 			let cached = _docMetaCache.get(s.docKey) || null;
 			let linkedPlanIds = new Set();
@@ -3957,10 +4390,10 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 			});
 		}
 		if (s.view === 'plan') {
-			return _runs.filter(r => ACTIVE_STATES.has(r.state) && (r.kind === 'plan' || r.preset === 'pdf-revise' || Boolean(r.planId)));
+			return _runs.filter(r => ACTIVE_STATES.has(r.state) && (r.kind === 'plan' || r.kind === 'card' || r.preset === 'pdf-revise' || r.preset === 'card-launch' || Boolean(r.planId) || Boolean(r.cardId)));
 		}
-		// Library root / Graph / other views: only track active background pdf-revise runs (so they auto-return when done); zero timers otherwise!
-		return _runs.filter(r => ACTIVE_STATES.has(r.state) && r.preset === 'pdf-revise');
+		// Library root / Graph / other views: track active background pdf-revise & card-launch runs; zero timers otherwise!
+		return _runs.filter(r => ACTIVE_STATES.has(r.state) && (r.preset === 'pdf-revise' || r.preset === 'card-launch' || Boolean(r.cardId)));
 	}
 
 	function computeNextPollDelayMs(activeRuns) {
@@ -4366,6 +4799,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 						if (t) showToast(`《${t.slice(0, 28)}》已修订完成，已放回「等待处理」`, 'ok', 4200);
 					}
 					await syncRunToPlanNode(r);
+					await syncRunToCard(r);
 				}
 				emitStateChange({ reason: 'poll', changed, scope: scope?.key || 'explicit' });
 			}
@@ -5451,11 +5885,13 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 						docs.push(latestK && latestK !== d.key ? { ...d, key: latestK } : d);
 					}
 					let primaryDoc = docs[0] || null;
-					let latestRun = getLatestRunFor({ planId: q.id, docKey: primaryDoc?.key || '' }) || q.orcaRun || null;
-					// Ball is in AI's court ONLY when THIS exact gate or a `pdf-revise` on this doc is actively running;
-					// a separate downstream `plan-execute` coding card referencing this PDF must NOT hide other gates!
+					let latestRun = getLatestRunFor({ planId: q.id, cardId: q.card?.id || '', docKey: primaryDoc?.key || '' }) || q.orcaRun || null;
+					let isRunningCard = Boolean(q.card?.id && q.card.status === 'running');
+					// Ball is in AI's court ONLY when THIS exact gate or a `pdf-revise` on this doc is actively running
+					// (NEVER hide an actively running native Card so the user can always click back to inspect/follow up!).
 					let isActivelyRevising = Boolean(
-						latestRun
+						!isRunningCard
+						&& latestRun
 						&& (latestRun.state === 'dispatching' || latestRun.state === 'working')
 						&& (latestRun.planId === q.id || latestRun.preset === 'pdf-revise')
 					);
@@ -5492,25 +5928,26 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 						cardStatus: q.card?.status || '',
 						ancestorTitle: q.parentTitle || '',
 						scheduleLabel: q.time?.rangeLabel || '',
-						badgeText: q.time?.badgeText || '今日可处理',
+						badgeText: isRunningCard ? '运行中' : (q.time?.badgeText || '今日可处理'),
 						docs,
 						orcaRun: latestRun,
 					});
 				}
 
-				// 1b. Active Plan nodes with an attached native Card (even when they have NO attached PDF!)
+				// 1b. Active Plan nodes with an attached native Card (including `running` cards!)
 				for (let n of (store?.nodes || [])) {
 					if (!n || n.status === 'done' || n.status === 'paused' || !n.card?.id) continue;
 					if (seenPlanIds.has(n.id) || seenCardIds.has(n.card.id)) continue;
 					let cStatus = n.card.status || 'pending';
-					if (cStatus === 'approved' || cStatus === 'submitted' || cStatus === 'skipped') continue;
+					if (cStatus === 'approved' || cStatus === 'submitted' || cStatus === 'skipped' || cStatus === 'done') continue;
 					let exec = ZoteroMindPlan.evaluateNodeExecution(n, store);
-					if (exec?.isBlocked) continue;
+					if (exec?.isBlocked && cStatus !== 'running') continue;
 					let ev = ZoteroMindPlan.evaluateNodeTime(n, Date.now());
 					let parent = n.parentId ? store.nodes.find(x => x.id === n.parentId) : null;
 					let cardMeta = ZoteroMindPlan.getCardKindMeta
 						? ZoteroMindPlan.getCardKindMeta(n.card.kind)
 						: { icon: '🧭', shortLabel: '卡片', label: '交互卡片' };
+					let cardRun = getLatestRunFor({ cardId: n.card.id, planId: n.id }) || n.orcaRun || null;
 					seenPlanIds.add(n.id);
 					seenCardIds.add(n.card.id);
 					let b = n.humanGate || 'review';
@@ -5535,21 +5972,27 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 						cardStatus: cStatus,
 						ancestorTitle: parent ? parent.title : '',
 						scheduleLabel: ev?.rangeLabel || '',
-						badgeText: ev?.badgeText || (cStatus === 'deferred' ? '已暂缓' : '待处理'),
+						badgeText: cStatus === 'running' ? '运行中' : (ev?.badgeText || (cStatus === 'deferred' ? '已暂缓' : '待处理')),
 						docs: Array.isArray(n.docs) ? n.docs : [],
-						orcaRun: null,
+						orcaRun: cardRun,
 					});
 				}
 
-				// 1c. Standalone pending Cards (not bound to a Plan node or not yet seen)
+				// 1c. Standalone pending & running Cards (not bound to a Plan node or not yet seen)
 				if (ZoteroMindPlan.listCards) {
 					let pendingCards = await ZoteroMindPlan.listCards({ status: 'pending' });
-					for (let c of (pendingCards || [])) {
+					let runningCards = await ZoteroMindPlan.listCards({ status: 'running' });
+					for (let c of [...(runningCards || []), ...(pendingCards || [])]) {
 						if (!c?.id || seenCardIds.has(c.id)) continue;
 						if (c.planId && seenPlanIds.has(c.planId)) continue;
 						let cardMeta = ZoteroMindPlan.getCardKindMeta
 							? ZoteroMindPlan.getCardKindMeta(c.kind)
 							: { icon: '🧭', shortLabel: '卡片', label: '交互卡片' };
+						let cardRun = getLatestRunFor({ cardId: c.id, planId: c.planId || '' }) || (c.herdrRun ? {
+							runId: c.herdrRun.runId || '',
+							env: c.herdrRun.env || c.herdr?.env || '1002',
+							state: c.herdrRun.status || 'working',
+						} : null);
 						seenCardIds.add(c.id);
 						items.push({
 							id: `card:${c.id}`,
@@ -5562,7 +6005,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 							justRevised: false,
 							revisedAt: '',
 							planId: c.planId || '',
-							title: c.title,
+							title: c.pr?.code ? `${c.pr.code} · ${c.title}` : c.title,
 							docKey: c.linkedDocs?.[0]?.key || '',
 							docTitle: c.linkedDocs?.[0]?.title || '',
 							cardId: c.id,
@@ -5572,9 +6015,9 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 							cardStatus: c.status || 'pending',
 							ancestorTitle: c.subtitle || '',
 							scheduleLabel: '',
-							badgeText: '待处理',
+							badgeText: c.status === 'running' ? '运行中' : '待处理',
 							docs: Array.isArray(c.linkedDocs) ? c.linkedDocs : [],
-							orcaRun: null,
+							orcaRun: cardRun,
 						});
 					}
 				}
@@ -6065,55 +6508,14 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 	}
 
 	async function advanceAfterReaderAction(closedDocKey, { preferredBucket = '' } = {}) {
-		let nextDocKey = '';
-		let nextTitle = '';
-		try {
-			let wq = await getWaitingQueue();
-			let items = (wq?.items || []).filter(item =>
-				item.source !== 'orca'
-				&& item.docs?.length > 0
-				&& item.docs[0]?.key
-				&& item.docs[0].key !== closedDocKey
-			);
-			let activeFilter = '';
-			try { activeFilter = window.ZoteroWorkspaceSidebar?.getWaitingFilter?.() || ''; } catch (_) {}
-			let pick = null;
-			if (preferredBucket) {
-				pick = items.find(x => x.bucket === preferredBucket) || null;
-			}
-			if (!pick && activeFilter && activeFilter !== 'all' && activeFilter !== 'agent') {
-				pick = items.find(x => x.bucket === activeFilter) || null;
-			}
-			if (!pick) {
-				pick = items[0] || null;
-			}
-			if (pick?.docs?.[0]?.key) {
-				let libID = Zotero.Libraries.userLibraryID;
-				let candKey = pick.docs[0].key;
-				try {
-					let latestK = await resolveLatestDocKey(candKey, { healPlanId: pick.planId || '' });
-					if (latestK && latestK !== closedDocKey) candKey = latestK;
-				}
-				catch (_) {}
-				let target = await Zotero.Items.getByLibraryAndKeyAsync(libID, candKey);
-				if (target && !target.deleted) {
-					let openID = target.isAttachment() ? target.id : (await target.getBestAttachment?.())?.id || target.id;
-					if (openID) {
-						// Open next document FIRST to avoid flashing back to empty library view
-						await Zotero.Reader.open(openID);
-						nextDocKey = candKey;
-						nextTitle = pick.docs[0].title || pick.docTitle || pick.title || '';
-					}
-				}
-			}
-		}
-		catch (e) {
-			Zotero.debug(`[MindOrca] advanceAfterReaderAction next-open skipped: ${e?.message || e}`);
-		}
-		// Always close the finished document tab & remove it from 「正在阅读」
-		try { window.ZoteroWorkspaceSidebar?.closeAndRemoveFromReading?.(closedDocKey); } catch (_) {}
+		// NEVER auto-close the current document tab or auto-jump away after user decisions.
+		// Keep the user on the current document so they can continue reading, annotating,
+		// or watching the Herdr status badge update in place. Refresh sidebar & emit state change only.
+		void closedDocKey;
+		void preferredBucket;
 		try { window.ZoteroWorkspaceSidebar?.refresh?.(); } catch (_) {}
-		return { openedNext: Boolean(nextDocKey), nextDocKey, nextTitle };
+		emitStateChange({ reason: 'reader-action-refresh', docKey: closedDocKey || '' });
+		return { openedNext: false, nextDocKey: '', nextTitle: '', stayedOnCurrent: true };
 	}
 
 	async function handleReaderDecision({ docKey = '', planId = '', decision = 'confirmed', anchorX = null, anchorY = null, openPopover = false } = {}) {
@@ -6180,7 +6582,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 					prevPlanStatus: prevStatus,
 					note: '用户已完成批注并点击「已批注」将文档打回更新；请逐条修订批注意见、原样式保留认可高亮、覆盖入库并同步更新关联 Plan 状态。',
 				});
-				// Close Reader tab, remove from 「正在阅读」, and smoothly open next waiting doc
+				// Stay on the current document tab (never auto-close); refresh sidebar & status in place
 				await advanceAfterReaderAction(effDocKey);
 				showToast(
 					`已交由 ${res.run.env} 后台修订，改完自动放回「等待处理」`,
@@ -6271,8 +6673,8 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 			emitStateChange({ reason: 'decision', decision, docKey: effDocKey });
 		}
 
-		// Close finished document tab, remove from 「正在阅读」, and automatically open the next waiting document
-		let adv = await advanceAfterReaderAction(effDocKey);
+		// Stay on the current document tab (never auto-close or auto-switch); refresh sidebar & badge in place
+		await advanceAfterReaderAction(effDocKey);
 
 		let toastParts = [`已标记「${decisionLabel}」`];
 		if (unlockedRuns.length > 0) {
@@ -6281,11 +6683,8 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 		else if (unlockedCount > 0) {
 			toastParts.push(`已解锁 ${unlockedCount} 项下游`);
 		}
-		if (adv?.openedNext && adv.nextTitle) {
-			toastParts.push(`已打开下一篇`);
-		}
 		showToast(toastParts.join(' · '), 'ok', 3600);
-		return { ok: true, decision, unlockedCount, unlockedRuns, nextDocKey: adv?.nextDocKey || '' };
+		return { ok: true, decision, unlockedCount, unlockedRuns, nextDocKey: '' };
 	}
 
 	async function completeLinkedPlan(planId) {
@@ -7253,6 +7652,11 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 		getPromptTemplate,
 		setPromptTemplate,
 		trigger,
+		buildCardExecutionPrompt,
+		launchFromCard,
+		getCardRunState,
+		openCardRunInHerdr,
+		sendFollowupToCardRun,
 		sendToRun,
 		readRun,
 		syncActiveRuns,

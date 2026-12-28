@@ -3338,6 +3338,66 @@
 			return { ok: true, card };
 		},
 
+		'POST /mind/cards/create': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let body = req.data || {};
+			let card = await mp.createCard(body, {
+				actor: String(body.actor || 'cli'),
+				origin: 'api',
+			});
+			return { ok: true, card };
+		},
+
+		'POST /mind/cards/update': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let body = req.data || {};
+			let id = String(body.cardId || body.id || '').trim();
+			if (!id) throw new Error('Missing cardId in request body.');
+			let patch = { ...body };
+			delete patch.cardId;
+			let card = await mp.updateCard(id, patch, {
+				actor: String(body.actor || 'cli'),
+				origin: 'api',
+			});
+			return { ok: true, card };
+		},
+
+		'POST /mind/cards/launch': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo?.launchFromCard) throw new Error('ZoteroMindHerdr.launchFromCard is not available.');
+			let body = req.data || {};
+			let id = String(body.cardId || body.id || '').trim();
+			if (!id) throw new Error('Missing cardId in request body.');
+			return await mo.launchFromCard(id, {
+				actionId: String(body.actionId || 'launch'),
+				userConstraint: String(body.userConstraint || body.note || ''),
+				selectedOptions: Array.isArray(body.selectedOptions) ? body.selectedOptions : [],
+				text: String(body.text || body.note || ''),
+				soulValues: Array.isArray(body.soulValues) ? body.soulValues : null,
+				targetOverride: body.targetOverride && typeof body.targetOverride === 'object' ? body.targetOverride : null,
+				forceNew: Boolean(body.forceNew),
+			});
+		},
+
+		'POST /mind/cards/:id/launch': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo?.launchFromCard) throw new Error('ZoteroMindHerdr.launchFromCard is not available.');
+			let id = String(req.pathParams?.id || '').trim();
+			if (!id) throw new Error('Missing card id.');
+			let body = req.data || {};
+			return await mo.launchFromCard(id, {
+				actionId: String(body.actionId || 'launch'),
+				userConstraint: String(body.userConstraint || body.note || ''),
+				selectedOptions: Array.isArray(body.selectedOptions) ? body.selectedOptions : [],
+				text: String(body.text || body.note || ''),
+				soulValues: Array.isArray(body.soulValues) ? body.soulValues : null,
+				targetOverride: body.targetOverride && typeof body.targetOverride === 'object' ? body.targetOverride : null,
+				forceNew: Boolean(body.forceNew),
+			});
+		},
+
 		'PATCH /mind/cards/:id': async (req) => {
 			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
 			if (!mp) throw new Error('ZoteroMindPlan is not available.');

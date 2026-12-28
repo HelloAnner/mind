@@ -250,11 +250,12 @@ Commands:
   plan archive config    Configure auto-archive [--auto on|off] [--days N]
   plan open | close      Open or close the 「我的计划」 board in Zotero UI
 
-  card list              List native interactive cards [--kind decision|content-soul|publish-preview|lead-outreach|daily-brief]
-                         [--status pending|submitted|approved|skipped|deferred] [--plan <planId>]
+  card list              List native interactive cards [--kind pr-launch|decision|lead-outreach|content-soul]
+                         [--status pending|running|submitted|approved|skipped|deferred|done] [--plan <planId>]
   card get <cardId>      Show full card JSON & details
   card create            Create a native card (--file <json> | --stdin | --title "..." --kind <k> [--plan <planId>] [--summary "..."])
-  card update <cardId>   Update card fields (--file <json> | --stdin | [--title "..."] [--summary "..."] [--status <s>])
+  card update <cardId>   Update card fields (--file <json> | --stdin | [--title "..."] [--summary "..."] [--status <s>] [--phase soul|preview] [--note "..."])
+  card launch <cardId>   Launch Herdr agent directly from a card [--note "..."] [--env <env>] [--worktree <wt>] [--branch <br>] [--force]
   card respond <cardId>  Submit card response --action <actionId> [--option o1,o2] [--text "..."] [--checked c1,c2]
   card open <cardId>     Open card in a dedicated native Zotero tab
   card delete <cardId>   Delete card and unlink from Plan node (alias: rm)
@@ -3223,10 +3224,11 @@ async function main() {
 	if (cmd === 'card' || cmd === 'cards') {
 		const action = String(sub || 'list').toLowerCase();
 		const kindIconMap = {
-			decision: '🧭 决策卡',
-			'content-soul': '✍️ 创作灵魂卡',
-			'publish-preview': '🚀 发布确认卡',
-			'lead-outreach': '🎯 机会与建联卡',
+			'pr-launch': '⚡ PR 发射卡',
+			decision: '🧭 方案拍板卡',
+			'lead-outreach': '🎯 机会建联卡',
+			'content-soul': '✍️ 灵魂创作卡',
+			'publish-preview': '🚀 多平台终审卡',
 			'daily-brief': '⚡ 每日作战卡',
 		};
 
@@ -3316,15 +3318,46 @@ async function main() {
 			if (flags.subtitle && flags.subtitle !== true) patch.subtitle = String(flags.subtitle);
 			if (flags.summary && flags.summary !== true) patch.summary = String(flags.summary);
 			if (flags.status && flags.status !== true) patch.status = String(flags.status);
+			if (flags.phase && flags.phase !== true) patch.phase = String(flags.phase);
+			if (flags.note && flags.note !== true) patch.note = String(flags.note);
 			if (flags.kind && flags.kind !== true) patch.kind = String(flags.kind);
 			if (flags.plan && flags.plan !== true) patch.planId = String(flags.plan);
 			if (flags.actor && flags.actor !== true) patch.actor = String(flags.actor);
 			if (!Object.keys(patch).length) {
-				throw new Error('Usage: zmind card update <cardId> (--file <json> | --stdin | [--title "..."] [--summary "..."] [--status <s>])');
+				throw new Error('Usage: zmind card update <cardId> (--file <json> | --stdin | [--title "..."] [--summary "..."] [--status <s>] [--phase soul|preview] [--note "..."])');
 			}
-			const data = await apiRequest('PATCH', `/mind/cards/${encodeURIComponent(cardId)}`, { port, body: patch });
+			const data = await apiRequest('POST', '/mind/cards/update', { port, body: { cardId, ...patch } });
 			outputResult(data, asJson, (d) => {
 				console.log(`已更新卡片：${d.card.title} (${d.card.id}) [${d.card.status}]`);
+			});
+			return;
+		}
+
+		if (action === 'launch' || action === 'run' || action === 'fire') {
+			const cardId = rest[0];
+			if (!cardId) {
+				throw new Error('Usage: zmind card launch <cardId> [--note "..."] [--env <env>] [--worktree <wt>] [--branch <br>] [--force]');
+			}
+			const body = { cardId };
+			if (flags.action && flags.action !== true) body.actionId = String(flags.action);
+			if (flags.note !== undefined && flags.note !== true) body.userConstraint = String(flags.note);
+			if (flags.text !== undefined && flags.text !== true) body.text = String(flags.text);
+			if (flags.option && flags.option !== true) {
+				body.selectedOptions = String(flags.option).split(',').map(s => s.trim()).filter(Boolean);
+			}
+			else if (flags.options && flags.options !== true) {
+				body.selectedOptions = String(flags.options).split(',').map(s => s.trim()).filter(Boolean);
+			}
+			const targetOverride = {};
+			if (flags.env && flags.env !== true) targetOverride.env = String(flags.env);
+			if (flags.worktree && flags.worktree !== true) targetOverride.worktree = String(flags.worktree);
+			if (flags.branch && flags.branch !== true) targetOverride.branch = String(flags.branch);
+			if (flags['worktree-path'] && flags['worktree-path'] !== true) targetOverride.worktreePath = String(flags['worktree-path']);
+			if (Object.keys(targetOverride).length) body.targetOverride = targetOverride;
+			if (flags.force) body.forceNew = true;
+			const data = await apiRequest('POST', '/mind/cards/launch', { port, body });
+			outputResult(data, asJson, (d) => {
+				console.log(`已从卡片发射至 Herdr：${d.card?.title || cardId} (${d.card?.id || cardId}) -> run=${d.run?.runId || ''} env=${d.run?.env || ''}`);
 			});
 			return;
 		}

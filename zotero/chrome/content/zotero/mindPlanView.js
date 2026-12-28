@@ -1341,8 +1341,10 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 				: { icon: '🧭', label: '交互卡片', kind: 'decision' };
 			let cStatusMap = {
 				pending: '待处理',
+				running: '运行中',
 				submitted: '已提交',
 				approved: '已确认',
+				done: '已完成',
 				skipped: '已跳过',
 				deferred: '已暂缓',
 			};

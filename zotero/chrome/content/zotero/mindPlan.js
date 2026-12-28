@@ -17,42 +17,65 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 	const VALID_STATUSES = new Set(['todo', 'in_progress', 'done', 'paused']);
 	const VALID_KINDS = new Set(['plan', 'deliverable', 'criterion']);
 	const VALID_HUMAN_GATES = new Set(['', 'reading', 'annotate', 'review']);
-	const VALID_CARD_STATUSES = new Set(['pending', 'submitted', 'approved', 'skipped', 'deferred']);
+	const VALID_CARD_STATUSES = new Set(['pending', 'running', 'submitted', 'approved', 'skipped', 'deferred', 'done']);
+	const CARD_KINDS = ['pr-launch', 'decision', 'lead-outreach', 'content-soul'];
 	const CARD_KIND_META = {
+		'pr-launch': {
+			kind: 'pr-launch',
+			icon: '⚡',
+			label: 'PR 发射卡',
+			shortLabel: 'PR发射',
+			tone: 'amber',
+			color: '#B47222',
+			defaultGate: 'review',
+		},
 		decision: {
 			kind: 'decision',
 			icon: '🧭',
-			label: '决策卡',
-			shortLabel: '决策',
+			label: '方案拍板卡',
+			shortLabel: '拍板',
+			tone: 'clay',
 			color: '#D97757',
-		},
-		'content-soul': {
-			kind: 'content-soul',
-			icon: '✍️',
-			label: '创作灵魂卡',
-			shortLabel: '灵魂',
-			color: '#C46686',
-		},
-		'publish-preview': {
-			kind: 'publish-preview',
-			icon: '🚀',
-			label: '发布确认卡',
-			shortLabel: '发布',
-			color: '#3987E5',
+			defaultGate: 'review',
 		},
 		'lead-outreach': {
 			kind: 'lead-outreach',
 			icon: '🎯',
-			label: '机会与建联卡',
+			label: '机会建联卡',
 			shortLabel: '建联',
+			tone: 'sage',
 			color: '#5E8A6A',
+			defaultGate: 'review',
+		},
+		'content-soul': {
+			kind: 'content-soul',
+			icon: '✍️',
+			label: '灵魂创作卡',
+			shortLabel: '灵魂',
+			tone: 'cobalt',
+			color: '#3987E5',
+			defaultGate: 'review',
+		},
+		// Backward-compatible legacy aliases
+		'publish-preview': {
+			kind: 'publish-preview',
+			icon: '🚀',
+			label: '多平台终审卡',
+			shortLabel: '终审',
+			tone: 'cobalt',
+			color: '#3987E5',
+			defaultGate: 'review',
+			legacy: true,
 		},
 		'daily-brief': {
 			kind: 'daily-brief',
 			icon: '⚡',
 			label: '每日作战卡',
 			shortLabel: '作战',
+			tone: 'amber',
 			color: '#B47222',
+			defaultGate: 'review',
+			legacy: true,
 		},
 	};
 
@@ -331,10 +354,11 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 
 	function normalizeCardKind(raw) {
 		let k = String(raw || '').trim().toLowerCase();
-		if (k === 'decision' || k === 'decide' || k === '决策' || k === '决策卡') return 'decision';
-		if (k === 'content-soul' || k === 'soul' || k === 'content' || k === '创作灵魂' || k === '创作灵魂卡' || k === '灵魂') return 'content-soul';
-		if (k === 'publish-preview' || k === 'publish' || k === 'preview' || k === '发布' || k === '发布确认' || k === '发布确认卡') return 'publish-preview';
-		if (k === 'lead-outreach' || k === 'outreach' || k === 'lead' || k === '建联' || k === '机会建联' || k === '机会与建联卡') return 'lead-outreach';
+		if (k === 'pr-launch' || k === 'pr' || k === 'launch' || k === 'pr发射' || k === 'pr发射卡') return 'pr-launch';
+		if (k === 'decision' || k === 'decide' || k === '决策' || k === '决策卡' || k === '拍板' || k === '方案拍板卡') return 'decision';
+		if (k === 'content-soul' || k === 'soul' || k === 'content' || k === '创作灵魂' || k === '创作灵魂卡' || k === '灵魂创作卡' || k === '灵魂') return 'content-soul';
+		if (k === 'publish-preview' || k === 'publish' || k === 'preview' || k === '发布' || k === '发布确认' || k === '发布确认卡' || k === '多平台终审卡') return 'publish-preview';
+		if (k === 'lead-outreach' || k === 'outreach' || k === 'lead' || k === '建联' || k === '机会建联' || k === '机会建联卡' || k === '机会与建联卡') return 'lead-outreach';
 		if (k === 'daily-brief' || k === 'daily' || k === 'brief' || k === '作战' || k === '每日作战' || k === '每日作战卡') return 'daily-brief';
 		return 'decision';
 	}
@@ -391,23 +415,31 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 
 	function defaultCardActions(kind) {
 		let norm = normalizeCardKind(kind);
+		if (norm === 'pr-launch') {
+			return [
+				{ id: 'launch', label: '确认边界并在 Herdr 启动', style: 'primary', status: 'running', completesPlan: false },
+				{ id: 'approve', label: '仅确认不启动', style: 'secondary', status: 'approved', completesPlan: false },
+				{ id: 'defer', label: '暂缓', style: 'secondary', status: 'deferred', completesPlan: false },
+				{ id: 'skip', label: '跳过', style: 'danger', status: 'skipped', completesPlan: true },
+			];
+		}
 		if (norm === 'content-soul') {
 			return [
-				{ id: 'submit', label: '注入灵魂 · 交给 Agent 排版', style: 'primary', status: 'submitted', completesPlan: true },
+				{ id: 'submit', label: '锁定灵魂并派发排版', style: 'primary', status: 'submitted', completesPlan: true },
 				{ id: 'defer', label: '延后', style: 'secondary', status: 'deferred', completesPlan: false },
 				{ id: 'skip', label: '换选题', style: 'danger', status: 'skipped', completesPlan: true },
 			];
 		}
 		if (norm === 'publish-preview') {
 			return [
-				{ id: 'approve', label: '确认放行发布', style: 'primary', status: 'approved', completesPlan: true },
+				{ id: 'approve', label: '确认零改写发布/预填', style: 'primary', status: 'approved', completesPlan: true },
 				{ id: 'revise', label: '打回微调', style: 'secondary', status: 'deferred', completesPlan: false },
 				{ id: 'skip', label: '取消发布', style: 'danger', status: 'skipped', completesPlan: true },
 			];
 		}
 		if (norm === 'lead-outreach') {
 			return [
-				{ id: 'contacted', label: '已亲自建联', style: 'primary', status: 'approved', completesPlan: true },
+				{ id: 'contacted', label: '标记已建联', style: 'primary', status: 'approved', completesPlan: true },
 				{ id: 'followup', label: '3天后跟进', style: 'secondary', status: 'deferred', completesPlan: false },
 				{ id: 'skip', label: '淘汰', style: 'danger', status: 'skipped', completesPlan: true },
 			];
@@ -426,6 +458,15 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 
 	function defaultCardEditor(kind) {
 		let norm = normalizeCardKind(kind);
+		if (norm === 'pr-launch') {
+			return {
+				label: '补充约束 / 边界微调（可选，自动拼入 Herdr Prompt）',
+				placeholder: '补充约束 / 边界微调（可选，自动拼入 Herdr Prompt）…',
+				initialText: '',
+				copyable: false,
+				required: false,
+			};
+		}
 		if (norm === 'content-soul') {
 			return {
 				label: '你的核心观点 / 原生大白话（AI 严禁润色改写）',
@@ -582,6 +623,209 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		};
 	}
 
+	function normalizeCardPr(raw) {
+		if (!raw || typeof raw !== 'object') return null;
+		let code = String(raw.code || '').trim();
+		let title = String(raw.title || '').trim();
+		let baseBranch = String(raw.baseBranch || '').trim();
+		let baseCommit = String(raw.baseCommit || '').trim();
+		let targetBranch = String(raw.targetBranch || '').trim();
+		let prUrl = String(raw.prUrl || '').trim();
+		if (!code && !title && !baseBranch && !baseCommit && !targetBranch && !prUrl) return null;
+		return { code, title, baseBranch, baseCommit, targetBranch, prUrl };
+	}
+
+	function normalizeCompletedBaseline(raw) {
+		if (!Array.isArray(raw)) return [];
+		return raw.map((item, idx) => {
+			if (typeof item === 'string') {
+				let s = item.trim();
+				return s ? { id: `B${idx + 1}`, summary: s, status: 'merged' } : null;
+			}
+			if (!item || typeof item !== 'object') return null;
+			let id = String(item.id || `B${idx + 1}`).trim();
+			let summary = String(item.summary || item.text || item.title || '').trim();
+			if (!id && !summary) return null;
+			let st = String(item.status || 'merged').trim().toLowerCase();
+			if (!['merged', 'in_flight', 'ready'].includes(st)) st = 'merged';
+			return { id, summary, status: st };
+		}).filter(Boolean);
+	}
+
+	function normalizeCardScope(raw) {
+		if (!raw || typeof raw !== 'object') return null;
+		let inScope = Array.isArray(raw.inScope)
+			? raw.inScope.map(item => {
+				if (typeof item === 'string') {
+					let t = item.trim();
+					return t ? { title: t, paths: [], detail: '', docKey: '', docSection: '' } : null;
+				}
+				if (!item || typeof item !== 'object') return null;
+				let title = String(item.title || item.name || '').trim();
+				let paths = Array.isArray(item.paths)
+					? item.paths.map(p => String(p || '').trim()).filter(Boolean)
+					: (typeof item.path === 'string' && item.path.trim() ? [item.path.trim()] : []);
+				let detail = String(item.detail || item.desc || item.description || '').trim();
+				let docKey = String(item.docKey || '').trim();
+				let docSection = String(item.docSection || '').trim();
+				if (!title && !paths.length && !detail) return null;
+				return { title, paths, detail, docKey, docSection };
+			}).filter(Boolean)
+			: [];
+		let outOfScope = Array.isArray(raw.outOfScope)
+			? raw.outOfScope.map(x => String(x ?? '').trim()).filter(Boolean)
+			: [];
+		if (!inScope.length && !outOfScope.length) return null;
+		return { inScope, outOfScope };
+	}
+
+	function normalizeCardDod(raw) {
+		if (!Array.isArray(raw)) return [];
+		return raw.map((item, idx) => {
+			if (typeof item === 'string') {
+				let t = item.trim();
+				return t ? { id: `dod_${idx + 1}`, text: t, command: '', checked: false } : null;
+			}
+			if (!item || typeof item !== 'object') return null;
+			let text = String(item.text || item.title || '').trim();
+			let command = String(item.command || item.cmd || '').trim();
+			if (!text && !command) return null;
+			return {
+				id: String(item.id || `dod_${idx + 1}`).trim(),
+				text,
+				command,
+				checked: !!item.checked,
+			};
+		}).filter(Boolean);
+	}
+
+	function normalizeCardHerdr(raw) {
+		if (!raw || typeof raw !== 'object') return null;
+		let env = String(raw.env || '').trim();
+		let repoName = String(raw.repoName || '').trim();
+		let repoPath = String(raw.repoPath || '').trim();
+		let worktree = String(raw.worktree || '').trim();
+		let worktreePath = String(raw.worktreePath || '').trim();
+		let branch = String(raw.branch || '').trim();
+		let agent = String(raw.agent || '').trim();
+		let model = String(raw.model || '').trim();
+		let effort = String(raw.effort || '').trim();
+		let promptHint = String(raw.promptHint || '').trim();
+		let autoLaunch = !!raw.autoLaunch;
+		if (!env && !repoName && !repoPath && !worktree && !worktreePath && !branch && !agent && !model && !effort && !promptHint && !autoLaunch) {
+			return null;
+		}
+		return {
+			env,
+			repoName,
+			repoPath,
+			worktree,
+			worktreePath,
+			branch,
+			agent,
+			model,
+			effort,
+			promptHint,
+			autoLaunch,
+		};
+	}
+
+	function normalizeCardHerdrRun(raw) {
+		if (!raw || typeof raw !== 'object') return null;
+		let runId = String(raw.runId || '').trim();
+		let sessionId = String(raw.sessionId || raw.orcaSessionId || '').trim();
+		let env = String(raw.env || '').trim();
+		let workspaceId = String(raw.workspaceId || '').trim();
+		let tabId = String(raw.tabId || '').trim();
+		let paneId = String(raw.paneId || '').trim();
+		let worktreePath = String(raw.worktreePath || '').trim();
+		let status = String(raw.status || raw.state || '').trim();
+		let lastSnippet = String(raw.lastSnippet || raw.lastMessage || '').slice(0, 600);
+		let launchedAt = String(raw.launchedAt || raw.startedAt || '').trim();
+		let updatedAt = String(raw.updatedAt || '').trim();
+		if (!runId && !sessionId && !paneId && !tabId && !status) return null;
+		return {
+			runId,
+			sessionId,
+			env,
+			workspaceId,
+			tabId,
+			paneId,
+			worktreePath,
+			status: status || 'working',
+			lastSnippet,
+			launchedAt,
+			updatedAt,
+		};
+	}
+
+	function normalizeComparisonMatrix(raw) {
+		if (!raw || typeof raw !== 'object') return null;
+		let columns = Array.isArray(raw.columns)
+			? raw.columns.map(c => String(c ?? ''))
+			: (Array.isArray(raw.headers) ? raw.headers.map(c => String(c ?? '')) : []);
+		let rows = Array.isArray(raw.rows)
+			? raw.rows.filter(Array.isArray).map(r => r.map(cell => String(cell ?? '')))
+			: [];
+		if (!columns.length && !rows.length) return null;
+		return { columns, rows };
+	}
+
+	function normalizeSoulFields(raw) {
+		if (!Array.isArray(raw)) return [];
+		return raw.map((f, idx) => {
+			if (!f || typeof f !== 'object') return null;
+			let label = String(f.label || f.title || '').trim();
+			if (!label && !f.id) return null;
+			return {
+				id: String(f.id || `soul_${idx + 1}`).trim(),
+				label: label || `要点 ${idx + 1}`,
+				placeholder: String(f.placeholder || '').trim(),
+				value: String(f.value ?? ''),
+				required: !!f.required,
+			};
+		}).filter(Boolean);
+	}
+
+	function normalizeCardPhase(raw, kind) {
+		let p = String(raw || '').trim().toLowerCase();
+		if (p === 'soul' || p === 'preview') return p;
+		if (kind === 'publish-preview') return 'preview';
+		if (kind === 'content-soul') return 'soul';
+		return '';
+	}
+
+	function normalizeCardPlatforms(raw) {
+		if (!Array.isArray(raw)) return [];
+		return raw.map((p, idx) => {
+			if (!p || typeof p !== 'object') return null;
+			let name = String(p.name || p.platform || '').trim();
+			let id = String(p.id || name || `plat_${idx + 1}`).trim();
+			if (!id && !name) return null;
+			return {
+				id,
+				name: name || id,
+				title: String(p.title || '').trim(),
+				body: String(p.body || p.content || ''),
+				tags: Array.isArray(p.tags) ? p.tags.map(t => String(t || '').trim()).filter(Boolean) : [],
+				note: String(p.note || '').trim(),
+			};
+		}).filter(Boolean);
+	}
+
+	function normalizeCardMetrics(raw) {
+		if (!Array.isArray(raw)) return [];
+		return raw.map(m => {
+			if (!m || typeof m !== 'object') return null;
+			let label = String(m.label || '').trim();
+			let value = String(m.value ?? '').trim();
+			if (!label && !value) return null;
+			let tone = String(m.tone || '').trim().toLowerCase();
+			if (!['', 'amber', 'clay', 'sage', 'cobalt', 'danger', 'muted'].includes(tone)) tone = '';
+			return { label, value, tone };
+		}).filter(Boolean);
+	}
+
 	function normalizeCard(raw, existing = null) {
 		let nowIso = new Date().toISOString();
 		let kind = normalizeCardKind(raw?.kind ?? existing?.kind ?? 'decision');
@@ -625,7 +869,46 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			}
 			response.checkedIds = [...new Set(checked)];
 		}
-		return {
+
+		// V2 structured fields (all optional, cleanly preserved)
+		let pr = raw?.pr !== undefined
+			? normalizeCardPr(raw.pr)
+			: (existing?.pr ? normalizeCardPr(existing.pr) : null);
+		let completedBaseline = raw?.completedBaseline !== undefined
+			? normalizeCompletedBaseline(raw.completedBaseline)
+			: (existing?.completedBaseline ? normalizeCompletedBaseline(existing.completedBaseline) : []);
+		let scope = raw?.scope !== undefined
+			? normalizeCardScope(raw.scope)
+			: (existing?.scope ? normalizeCardScope(existing.scope) : null);
+		let dod = raw?.dod !== undefined
+			? normalizeCardDod(raw.dod)
+			: (existing?.dod ? normalizeCardDod(existing.dod) : []);
+		let herdr = raw?.herdr !== undefined
+			? normalizeCardHerdr(raw.herdr)
+			: (existing?.herdr ? normalizeCardHerdr(existing.herdr) : null);
+		let herdrRun = raw?.herdrRun !== undefined
+			? normalizeCardHerdrRun(raw.herdrRun)
+			: (existing?.herdrRun ? normalizeCardHerdrRun(existing.herdrRun) : null);
+		let comparisonMatrix = raw?.comparisonMatrix !== undefined
+			? normalizeComparisonMatrix(raw.comparisonMatrix)
+			: (existing?.comparisonMatrix ? normalizeComparisonMatrix(existing.comparisonMatrix) : null);
+		let soulFields = raw?.soulFields !== undefined
+			? normalizeSoulFields(raw.soulFields)
+			: (existing?.soulFields ? normalizeSoulFields(existing.soulFields) : []);
+		let phase = raw?.phase !== undefined
+			? normalizeCardPhase(raw.phase, kind)
+			: normalizeCardPhase(existing?.phase, kind);
+		let platforms = raw?.platforms !== undefined
+			? normalizeCardPlatforms(raw.platforms)
+			: (existing?.platforms ? normalizeCardPlatforms(existing.platforms) : []);
+		let metrics = raw?.metrics !== undefined
+			? normalizeCardMetrics(raw.metrics)
+			: (existing?.metrics ? normalizeCardMetrics(existing.metrics) : []);
+		let externalUrl = String(raw?.externalUrl !== undefined ? (raw.externalUrl || '') : (existing?.externalUrl || '')).trim();
+		let externalLabel = String(raw?.externalLabel !== undefined ? (raw.externalLabel || '') : (existing?.externalLabel || '')).trim();
+		let note = String(raw?.note !== undefined ? (raw.note || '') : (existing?.note || '')).trim();
+
+		let card = {
 			id,
 			planId: String(raw?.planId !== undefined ? (raw.planId || '') : (existing?.planId || '')).trim(),
 			kind,
@@ -633,6 +916,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			subtitle: String(raw?.subtitle !== undefined ? (raw.subtitle || '') : (existing?.subtitle || '')).trim(),
 			status: normalizeCardStatus(raw?.status !== undefined ? raw.status : (existing?.status || 'pending')),
 			summary: String(raw?.summary !== undefined ? (raw.summary || '') : (existing?.summary || '')).trim(),
+			note,
 			meta,
 			linkedDocs,
 			sections,
@@ -644,6 +928,20 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			createdAt: existing?.createdAt || raw?.createdAt || nowIso,
 			updatedAt: nowIso,
 		};
+		if (pr) card.pr = pr;
+		if (completedBaseline.length) card.completedBaseline = completedBaseline;
+		if (scope) card.scope = scope;
+		if (dod.length) card.dod = dod;
+		if (herdr) card.herdr = herdr;
+		if (herdrRun) card.herdrRun = herdrRun;
+		if (comparisonMatrix) card.comparisonMatrix = comparisonMatrix;
+		if (soulFields.length) card.soulFields = soulFields;
+		if (phase) card.phase = phase;
+		if (platforms.length) card.platforms = platforms;
+		if (metrics.length) card.metrics = metrics;
+		if (externalUrl) card.externalUrl = externalUrl;
+		if (externalLabel) card.externalLabel = externalLabel;
+		return card;
 	}
 
 	function emitCardChanged(reason = 'change', card = null, cardId = '') {
@@ -3766,7 +4064,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		});
 	}
 
-	async function updateCard(id, patch = {}, { actor = 'cli', origin = 'api' } = {}) {
+	async function updateCard(id, patch = {}, { actor = 'cli', origin = 'api', reason = 'update' } = {}) {
 		return withWriteLock(async () => {
 			let store = await ensureLoaded();
 			let fp = getCardPath(id);
@@ -3779,6 +4077,26 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			let prevPlanId = existing.planId || '';
 
 			let mergedInput = { ...patch };
+			if (patch.herdr && typeof patch.herdr === 'object' && existing.herdr) {
+				mergedInput.herdr = { ...existing.herdr, ...patch.herdr };
+			}
+			if (patch.herdrRun && typeof patch.herdrRun === 'object' && existing.herdrRun) {
+				mergedInput.herdrRun = { ...existing.herdrRun, ...patch.herdrRun };
+			}
+			if (patch.pr && typeof patch.pr === 'object' && existing.pr) {
+				mergedInput.pr = { ...existing.pr, ...patch.pr };
+			}
+			if (patch.scope && typeof patch.scope === 'object' && existing.scope) {
+				mergedInput.scope = {
+					inScope: patch.scope.inScope !== undefined ? patch.scope.inScope : existing.scope.inScope,
+					outOfScope: patch.scope.outOfScope !== undefined ? patch.scope.outOfScope : existing.scope.outOfScope,
+				};
+			}
+			if (Array.isArray(patch.dodCheckedIds)) {
+				let dodSet = new Set(patch.dodCheckedIds.map(x => String(x || '').trim()).filter(Boolean));
+				let baseDod = patch.dod !== undefined ? normalizeCardDod(patch.dod) : (existing.dod || []);
+				mergedInput.dod = baseDod.map(item => ({ ...item, checked: dodSet.has(item.id) }));
+			}
 			if (Array.isArray(patch.checkedIds)) {
 				let checkedSet = new Set(patch.checkedIds.map(x => String(x || '').trim()).filter(Boolean));
 				let baseSections = patch.sections !== undefined ? normalizeCardSections(patch.sections) : existing.sections;
@@ -3827,7 +4145,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 				emitUpdated('card-update');
 			}
 			void appendOpLog({ actor, origin, op: 'card-update', cardId: updated.id, status: updated.status });
-			emitCardChanged('update', updated);
+			emitCardChanged(reason || 'update', updated);
 			return updated;
 		});
 	}
@@ -4044,12 +4362,15 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		getArchiveDir,
 		getArchiveIndexPath,
 		getArchiveDayPath,
+		CARD_KINDS,
+		CARD_KIND_META,
 		normalizeCardKind,
 		getCardKindMeta,
 		listCards,
 		getCard,
 		createCard,
 		updateCard,
+		patchCard: updateCard,
 		respondCard,
 		deleteCard,
 		ensureLoaded,

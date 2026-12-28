@@ -1142,13 +1142,15 @@
 		color: #2f6846;
 		border-color: rgba(94, 138, 106, 0.38);
 	}
+	&.is-kind-pr-launch,
 	&.is-kind-daily-brief {
 		background: #fbf4e6;
 		color: #9e6218;
 		border-color: rgba(180, 114, 34, 0.38);
 	}
 	&.is-status-approved,
-	&.is-status-submitted {
+	&.is-status-submitted,
+	&.is-status-done {
 		opacity: 0.78;
 	}
 
@@ -1180,6 +1182,7 @@
 			color: #00c06f;
 			border-color: rgba(0, 192, 111, 0.38);
 		}
+		&.is-kind-pr-launch,
 		&.is-kind-daily-brief {
 			background: #1e1606;
 			color: #fec43f;

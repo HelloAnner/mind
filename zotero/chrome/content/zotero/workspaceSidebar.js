@@ -1983,18 +1983,21 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 					h('span', { className: 'zws-pill-revised' }, '✨ 已修订')
 				);
 			}
-			if (item.orcaRun && ['dispatching', 'working', 'waiting_input'].includes(item.orcaRun.state)) {
+			let isRunningCard = isCardItem && item.cardStatus === 'running';
+			if (isRunningCard || (item.orcaRun && ['dispatching', 'working', 'waiting_input'].includes(item.orcaRun.state))) {
+				let runSt = item.orcaRun?.state || 'working';
+				let runEnv = item.orcaRun?.env ? `${item.orcaRun.env} ` : '';
 				metaNodes.push(
 					h('span', { className: 'zws-pill-orca' },
 						h('span', {
-							className: `zws-pill-orca-dot ${item.orcaRun.state === 'working' ? 'zmo-dot-working' : 'zmo-dot-waiting'}`,
+							className: `zws-pill-orca-dot ${runSt === 'waiting_input' ? 'zmo-dot-waiting' : 'zmo-dot-working'}`,
 						}),
-						item.orcaRun.state === 'working' ? `${item.orcaRun.env} 运行中` : '待回复'
+						runSt === 'waiting_input' ? '待回复' : `${runEnv}运行中`
 					)
 				);
 			}
 			let infoParts = isCardItem ? [] : [item.bucketLabel];
-			if (item.badgeText) infoParts.push(item.badgeText);
+			if (item.badgeText && !isRunningCard) infoParts.push(item.badgeText);
 			if (infoParts.length) metaNodes.push(h('span', null, infoParts.join(' · ')));
 
 			let iconEl = isCardItem
