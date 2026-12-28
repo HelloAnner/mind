@@ -3361,6 +3361,16 @@ async function main() {
 			});
 			return;
 		}
+		case 'sync': {
+			const cardId = rest[0] || flags.id || '';
+			if (!cardId) throw new Error('Usage: zmind card sync <cardId>');
+			const body = { cardId };
+			const data = await apiRequest('POST', '/mind/cards/sync', { port, body });
+			outputResult(data, asJson, (d) => {
+				console.log(`已触发 Herdr 核对卡片最新状态：${d.card?.title || cardId} (${d.card?.id || cardId}) -> run=${d.run?.runId || ''} env=${d.run?.env || ''}`);
+			});
+			return;
+		}
 
 		if (action === 'respond' || action === 'reply' || action === 'submit') {
 			const cardId = rest[0];

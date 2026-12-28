@@ -54,6 +54,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 
 	const PRESET_META = {
 		'card-launch': { id: 'card-launch', label: '卡片启动任务', shortLabel: '卡片启动', desc: '从 Mind 交互卡片直接派发 Herdr Agent 并实时回传进度' },
+		'card-sync': { id: 'card-sync', label: '核对最新 PR 与 Plan', shortLabel: '状态核对', desc: '检查最新代码仓/PR 进度，按需更新 Plan 与卡片并标记是否最新' },
 		'pdf-revise': { id: 'pdf-revise', label: '修订 PDF', shortLabel: '修订', desc: '按批注增量修订原生源码并覆盖入库' },
 		'pdf-to-code': { id: 'pdf-to-code', label: '转代码 / 推 Plan', shortLabel: '转代码', desc: '结合关联 Plan 节点在代码仓实现并同步状态' },
 		'plan-execute': { id: 'plan-execute', label: '执行 Plan 卡片', shortLabel: '执行', desc: '按验收标准推进当前 Plan 卡片并回写产物' },
@@ -63,6 +64,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 	};
 
 	const DEFAULT_PROMPTS = {
+		'card-sync': `# 任务：核对最新 PR 与 Plan 状态\n{{#if user.note}}{{user.note}}{{else}}请检查代码仓与 Plan 最新进展并回写卡片 syncState。{{/if}}`,
 		'card-launch': `# 任务：执行 Mind 交互卡片指令
 {{#if user.note}}{{user.note}}
 {{else}}请结合当前工作目录（\`{{target.worktreePath}}\`）与关联 Plan 节点 \`{{plan.id}}\` 推进实现并按 DoD 验收回写。
@@ -2710,6 +2712,45 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 		try {
 			let card = await ZoteroMindPlan.getCard(run.cardId);
 			if (!card) return;
+			if (run.preset === 'card-sync') {
+				let prev = card.syncState || {};
+				let isActive = ACTIVE_STATES.has(run.state);
+				let nowIso = new Date().toISOString();
+				let nextStatus = prev.status || 'checking';
+				if (isActive) {
+					nextStatus = 'checking';
+				}
+				else if (run.state === 'error') {
+					nextStatus = 'error';
+				}
+				else if (prev.status !== 'updated' && prev.status !== 'up_to_date') {
+					nextStatus = 'up_to_date';
+				}
+				let nextSync = {
+					...prev,
+					status: nextStatus,
+					runId: run.runId || prev.runId || '',
+					env: run.env || prev.env || '',
+					workspaceId: run.workspaceId || prev.workspaceId || '',
+					tabId: run.tabId || prev.tabId || '',
+					paneId: run.paneId || run.orcaSessionId || prev.paneId || '',
+					startedAt: prev.startedAt || run.startedAt || nowIso,
+					checkedAt: isActive ? (prev.checkedAt || '') : (prev.checkedAt || nowIso),
+					lastSnippet: String(run.lastMessage || run.error || prev.lastSnippet || '').slice(0, 400),
+					summary: (!isActive && !prev.summary)
+						? (run.state === 'error'
+							? `核对失败：${String(run.error || '请查看 Herdr 日志').slice(0, 120)}`
+							: 'Herdr 已完成最新 PR 与 Plan 核对')
+						: (prev.summary || ''),
+					upToDate: !isActive && nextStatus !== 'error',
+				};
+				await ZoteroMindPlan.updateCard(card.id, { syncState: nextSync }, {
+					actor: 'mind-herdr',
+					origin: 'herdr',
+					reason: 'herdr-sync',
+				});
+				return;
+			}
 			let herdrRun = {
 				runId: run.runId || '',
 				sessionId: run.sessionId || run.orcaSessionId || '',
@@ -4259,6 +4300,107 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 
 		scheduleNextPollIfNeeded();
 		return { ok: true, card: updatedCard, run };
+	}
+
+	function buildCardSyncPrompt(card) {
+		let lines = [];
+		let prCode = card.pr?.code || card.title;
+		lines.push(`# 任务：核对 [${prCode}] 最新 PR / 代码仓情况，检查并更新 Plan 与卡片`);
+		lines.push('');
+		lines.push('## 当前卡片锚点');
+		lines.push(`- Card ID: \`${card.id}\``);
+		if (card.planId) lines.push(`- 关联 Plan ID: \`${card.planId}\``);
+		lines.push(`- 标题: ${card.title}`);
+		if (card.pr?.baseBranch || card.pr?.baseCommit) {
+			lines.push(`- 卡片记录的上游基线: \`${card.pr.baseBranch || 'upstream/dev'}@${card.pr.baseCommit || 'unknown'}\``);
+		}
+		if (card.herdr?.repoPath) lines.push(`- 仓库目录: \`${card.herdr.repoPath}\``);
+		if (card.herdr?.worktree) lines.push(`- 目标 Worktree: \`${card.herdr.worktree}\`（分支 \`${card.pr?.targetBranch || card.herdr?.branch || ''}\`）`);
+		lines.push('');
+		lines.push('## 请按以下 4 步核查并同步（全程用直白人话，禁止 AI 黑话）');
+		lines.push('1. 在仓库目录执行 `git fetch upstream`（若存在 upstream）或 `git fetch origin`，检查最新 `upstream/dev`（或 `origin/dev`）提交、已合并 PR、当前 PR 对应的分支与 worktree 真实状态（是否已合并 / 是否已有本地提交 / 上游是否有新增变动影响本 PR）。');
+		if (card.planId) {
+			lines.push(`2. 通过 \`ssh 1001 '~/bin/zmind --json plan get ${card.planId}'\` 核对 Plan 节点状态、产物与描述是否落后于真实仓库进展；如有变化（如已合入、前置已完成或范围变化），立即用 \`ssh 1001 '~/bin/zmind plan update ${card.planId} ...'\` 同步更新。`);
+		}
+		else {
+			lines.push('2. 核对本卡片描述、上游基线与范围是否落后于真实代码仓进展。');
+		}
+		lines.push('3. 无论是否需要改文案，**最后必须**通过 `ssh 1001` 调用 `zmind card update ' + card.id + ' --file <patch.json>` 回写最新 `syncState`（以及如有变化的 `pr.baseCommit` / `completedBaseline` / `scope` / `summary` / `status`）：');
+		lines.push('   - 若本 PR 已合并到主干：把 Plan 与本卡片 `status` 标为 `done`，`syncState` 写 `{"status":"updated","upToDate":true,"checkedAt":"<ISO>","baseCommit":"<最新shortSHA>","summary":"已合入 dev（PR #xx），已同步勾选 Plan"}`；');
+		lines.push('   - 若上游或进度有更新但本 PR 尚未合并：更新卡片对应字段，`syncState` 写 `{"status":"updated","upToDate":true,"checkedAt":"<ISO>","baseCommit":"<最新shortSHA>","summary":"<1 句大白话说明更新了什么>"}`；');
+		lines.push('   - 若代码仓与 Plan 和本卡片完全一致、无需修改：`syncState` 写 `{"status":"up_to_date","upToDate":true,"checkedAt":"<ISO>","baseCommit":"<最新shortSHA>","summary":"已核对最新 dev 与 worktree，Plan 和卡片均已是最新"}`。');
+		lines.push('4. 这是只读核查与状态同步任务，**不要**擅自改动业务源码、不要提交代码或修改 git 分支。完成后输出 1 句简洁总结即可。');
+		return lines.join('\n');
+	}
+
+	async function syncCardStatus(cardId, { targetOverride = null } = {}) {
+		await ensureLoaded();
+		if (!window.ZoteroMindPlan?.getCard) {
+			throw new Error('ZoteroMindPlan card store is unavailable.');
+		}
+		let card = await ZoteroMindPlan.getCard(cardId);
+		if (!card) {
+			throw new Error(`Card not found: "${cardId}"`);
+		}
+		let mergedHerdr = {
+			...(card.herdr || {}),
+			...(targetOverride && typeof targetOverride === 'object' ? targetOverride : {}),
+		};
+		let repoWorkPath = String(mergedHerdr.repoPath || mergedHerdr.worktreePath || '').trim();
+		let targetOpts = {};
+		if (mergedHerdr.env) targetOpts.env = mergedHerdr.env;
+		if (mergedHerdr.repoName) targetOpts.repoName = mergedHerdr.repoName;
+		if (repoWorkPath) targetOpts.worktreePath = repoWorkPath;
+		if (mergedHerdr.agent) targetOpts.agent = mergedHerdr.agent;
+		if (mergedHerdr.model) targetOpts.model = mergedHerdr.model;
+
+		let prompt = buildCardSyncPrompt(card);
+		let labelCode = card.pr?.code ? `${card.pr.code} 状态核对` : `核对 ${card.title}`;
+		let trigRes = await trigger({
+			kind: 'card',
+			preset: 'card-sync',
+			cardId: card.id,
+			planId: card.planId || '',
+			docKey: card.linkedDocs?.[0]?.key || '',
+			title: labelCode,
+			target: targetOpts,
+			promptOverride: prompt,
+			note: '检查最新 PR 与代码仓进展，按需更新 Plan 与卡片并标记最新状态。',
+			markInProgress: false,
+			forceNew: true,
+		});
+		let run = trigRes.run;
+		let nowIso = new Date().toISOString();
+		let syncState = {
+			status: 'checking',
+			runId: run.runId || '',
+			env: run.env || mergedHerdr.env || '',
+			workspaceId: run.workspaceId || '',
+			tabId: run.tabId || '',
+			paneId: run.paneId || run.orcaSessionId || '',
+			startedAt: nowIso,
+			checkedAt: card.syncState?.checkedAt || '',
+			baseCommit: card.pr?.baseCommit || card.syncState?.baseCommit || '',
+			summary: '正在通过 Herdr 检查最新 PR 与 Plan…',
+			lastSnippet: '',
+			upToDate: false,
+		};
+		let updatedCard = await ZoteroMindPlan.updateCard(card.id, { syncState }, {
+			actor: 'ui',
+			origin: 'ui',
+			reason: 'card-sync',
+		});
+		return { ok: true, card: updatedCard, run };
+	}
+
+	async function openCardSyncInHerdr(cardId) {
+		await ensureLoaded();
+		let card = await ZoteroMindPlan?.getCard?.(cardId);
+		let runId = card?.syncState?.runId || '';
+		if (!runId) {
+			return { ok: false, error: '当前没有可打开的核对会话。' };
+		}
+		return openInHerdr(runId);
 	}
 
 	async function openCardRunInHerdr(cardId) {
@@ -7654,6 +7796,8 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 		trigger,
 		buildCardExecutionPrompt,
 		launchFromCard,
+		syncCardStatus,
+		openCardSyncInHerdr,
 		getCardRunState,
 		openCardRunInHerdr,
 		sendFollowupToCardRun,

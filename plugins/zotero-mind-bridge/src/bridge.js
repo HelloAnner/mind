@@ -3364,6 +3364,28 @@
 			return { ok: true, card };
 		},
 
+		'POST /mind/cards/sync': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo?.syncCardStatus) throw new Error('ZoteroMindHerdr.syncCardStatus is not available.');
+			let body = req.data || {};
+			let id = String(body.cardId || body.id || '').trim();
+			if (!id) throw new Error('Missing cardId in request body.');
+			return await mo.syncCardStatus(id, {
+				targetOverride: body.targetOverride && typeof body.targetOverride === 'object' ? body.targetOverride : null,
+			});
+		},
+
+		'POST /mind/cards/:id/sync': async (req) => {
+			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
+			if (!mo?.syncCardStatus) throw new Error('ZoteroMindHerdr.syncCardStatus is not available.');
+			let id = String(req.pathParams?.id || '').trim();
+			if (!id) throw new Error('Missing card id.');
+			let body = req.data || {};
+			return await mo.syncCardStatus(id, {
+				targetOverride: body.targetOverride && typeof body.targetOverride === 'object' ? body.targetOverride : null,
+			});
+		},
+
 		'POST /mind/cards/launch': async (req) => {
 			let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
 			if (!mo?.launchFromCard) throw new Error('ZoteroMindHerdr.launchFromCard is not available.');

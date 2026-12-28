@@ -487,6 +487,69 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 		}
 	}
 
+	async function handleSyncCardStatus(entry) {
+		if (entry.draft.syncing) return;
+		let mh = window.ZoteroMindHerdr || window.ZoteroMindOrca;
+		if (!mh?.syncCardStatus) {
+			showToast(entry, '当前版本未启用 Herdr 状态核对接口', 3200);
+			return;
+		}
+		entry.draft.syncing = true;
+		renderCardIntoEntry(entry);
+		try {
+			let res = await mh.syncCardStatus(entry.card.id, {
+				targetOverride: getCleanTargetOverride(entry),
+			});
+			entry.draft.syncing = false;
+			if (res?.card) {
+				entry.card = res.card;
+				syncDraftFromCard(entry, res.card, { preserveUiState: true });
+			}
+			renderCardIntoEntry(entry);
+			showToast(entry, '已触发 Herdr 核对最新 PR 与 Plan，完成后原地刷新', 3600);
+		}
+		catch (err) {
+			Zotero.logError(err);
+			entry.draft.syncing = false;
+			renderCardIntoEntry(entry);
+			showToast(entry, `核对启动失败：${err.message || err}`, 4200);
+		}
+	}
+
+	async function handleOpenSyncInHerdr(entry) {
+		let mh = window.ZoteroMindHerdr || window.ZoteroMindOrca;
+		if (!mh?.openCardSyncInHerdr) return;
+		let res = await mh.openCardSyncInHerdr(entry.card.id);
+		if (res?.ok) showToast(entry, '已跳转到 Herdr 核对会话', 2200);
+		else showToast(entry, res?.error || '无法打开核对会话', 3000);
+	}
+
+	function renderFreshnessBadge(card) {
+		if (card.kind !== 'pr-launch' && !card.syncState) return null;
+		let ss = card.syncState;
+		if (!ss || ss.status === 'idle') {
+			return h('span', { className: 'zmc-fresh-badge is-unchecked', title: '尚未通过 Herdr 核对最新仓库与 Plan 状态' }, '○ 未核对最新状态');
+		}
+		if (ss.status === 'checking') {
+			let el = formatElapsed(ss.startedAt);
+			return h('span', { className: 'zmc-fresh-badge is-checking is-pulsing', title: ss.lastSnippet || ss.summary || 'Herdr 正在检查最新状态' },
+				`● Herdr 核对中${el ? ` · ${el}` : ''}`
+			);
+		}
+		if (ss.status === 'error') {
+			return h('span', { className: 'zmc-fresh-badge is-error', title: ss.summary || ss.lastSnippet || '核对失败' }, '! 核对失败');
+		}
+		let timeStr = ss.checkedAt ? formatTimeShort(ss.checkedAt) : '';
+		let commitStr = ss.baseCommit ? ` · ${ss.baseCommit.slice(0, 7)}` : '';
+		let label = ss.status === 'updated'
+			? `✓ 已同步最新${timeStr ? ` · ${timeStr}` : ''}${commitStr}`
+			: `✓ 已是最新${timeStr ? ` · ${timeStr}` : ''}${commitStr}`;
+		return h('span', {
+			className: 'zmc-fresh-badge is-fresh',
+			title: ss.summary || '已与最新代码仓及 Plan 核对一致',
+		}, label);
+	}
+
 	async function handleOpenInHerdr(entry) {
 		let mh = window.ZoteroMindHerdr || window.ZoteroMindOrca;
 		if (!mh?.openCardRunInHerdr) {
@@ -664,6 +727,7 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 			h('span', {
 				className: `zmc-status-pill ${statusInfo.cls}${statusInfo.pulse ? ' is-pulsing' : ''}`,
 			}, `${statusInfo.dot} ${statusInfo.label}`),
+			renderFreshnessBadge(card),
 			card.updatedAt ? h('span', { className: 'zmc-eyebrow-time' }, formatTimeShort(card.updatedAt)) : null
 		);
 
@@ -1333,6 +1397,16 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 			h('div', { className: 'zmc-live-controls' },
 				openBtn,
 				doneBtn,
+				(() => {
+					let isChk = entry.draft.syncing || entry.card.syncState?.status === 'checking';
+					let sb = h('button', {
+						type: 'button',
+						className: `zmc-btn-sync${isChk ? ' is-checking' : ''}`,
+						disabled: !!entry.draft.submitting || isChk,
+					}, isChk ? '↻ 正在核对…' : '↻ 核对最新状态');
+					sb.addEventListener('click', () => void handleSyncCardStatus(entry));
+					return sb;
+				})(),
 				relaunchBtn
 			),
 			h('div', { className: 'zmc-followup-row' }, followInput, sendBtn)
@@ -1350,6 +1424,31 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 		// Compact 1-line Herdr target strip (collapsed by default)
 		let targetStrip = renderCompactTargetStrip(entry);
 		if (targetStrip) dock.appendChild(targetStrip);
+
+		// Live / Latest Sync Status strip (when Herdr is checking or has a sync summary)
+		let ss = card.syncState;
+		if (ss && (ss.status === 'checking' || ss.status === 'updated' || ss.status === 'up_to_date' || ss.status === 'error')) {
+			let isChecking = ss.status === 'checking';
+			let syncRight = h('div', { className: 'zmc-sync-bar-right' });
+			if (ss.runId && isChecking) {
+				let viewBtn = h('button', { type: 'button', className: 'zmc-text-link is-accent' }, '查看 Herdr ↗');
+				viewBtn.addEventListener('click', () => void handleOpenSyncInHerdr(entry));
+				syncRight.appendChild(viewBtn);
+			}
+			else if (ss.checkedAt) {
+				syncRight.appendChild(h('span', { className: 'zmc-eyebrow-time' }, formatTimeShort(ss.checkedAt)));
+			}
+			let syncMsg = isChecking
+				? (ss.lastSnippet || ss.summary || '正在通过 Herdr 检查最新 PR 与 Plan…')
+				: (ss.summary || (ss.status === 'error' ? '核对失败，可重新核对' : '已核对最新代码仓与 Plan，当前卡片已是最新'));
+			dock.appendChild(
+				h('div', { className: `zmc-sync-bar is-${ss.status}` },
+					h('span', { className: `zmc-sync-dot is-${ss.status}${isChecking ? ' is-pulsing' : ''}` }),
+					h('span', { className: 'zmc-sync-msg', title: syncMsg }, syncMsg),
+					syncRight
+				)
+			);
+		}
 
 		// Live Herdr status & follow-up controls if active
 		if (runState.hasRun) {
@@ -1510,6 +1609,18 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 			}, card.status === 'done' ? '✓ 已完成' : '✓ 已完成并勾 Plan');
 			doneBtn.addEventListener('click', () => void handleRespondAction(entry, doneAct, { textareaEl }));
 			leftBtns.push(doneBtn);
+
+			if (card.kind === 'pr-launch' || card.herdr) {
+				let isCheckingSync = entry.draft.syncing || card.syncState?.status === 'checking';
+				let syncBtn = h('button', {
+					type: 'button',
+					className: `zmc-btn-sync${isCheckingSync ? ' is-checking' : ''}`,
+					title: '触发 Herdr 检查最新 PR 与代码仓情况，自动同步 Plan 与卡片并确认是否最新',
+					disabled: !!entry.draft.submitting || isCheckingSync,
+				}, isCheckingSync ? '↻ 正在核对…' : '↻ 核对最新状态');
+				syncBtn.addEventListener('click', () => void handleSyncCardStatus(entry));
+				leftBtns.push(syncBtn);
+			}
 
 			let rightBtns = otherActs.map(act => {
 				let shortLabel = act.label === '仅确认不启动' ? '仅确认' : act.label;

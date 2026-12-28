@@ -731,6 +731,29 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		};
 	}
 
+	function normalizeCardSyncState(raw) {
+		if (!raw || typeof raw !== 'object') return null;
+		let st = String(raw.status || '').trim().toLowerCase();
+		if (!['idle', 'checking', 'up_to_date', 'updated', 'error'].includes(st)) {
+			st = raw.checkedAt ? 'up_to_date' : 'idle';
+		}
+		let out = {
+			status: st,
+			runId: String(raw.runId || '').trim(),
+			env: String(raw.env || '').trim(),
+			workspaceId: String(raw.workspaceId || '').trim(),
+			tabId: String(raw.tabId || '').trim(),
+			paneId: String(raw.paneId || '').trim(),
+			startedAt: String(raw.startedAt || '').trim(),
+			checkedAt: String(raw.checkedAt || '').trim(),
+			baseCommit: String(raw.baseCommit || '').trim(),
+			summary: String(raw.summary || '').trim(),
+			lastSnippet: String(raw.lastSnippet || '').trim(),
+			upToDate: raw.upToDate !== undefined ? !!raw.upToDate : (st === 'up_to_date' || st === 'updated'),
+		};
+		return (out.status !== 'idle' || out.checkedAt || out.runId || out.summary) ? out : null;
+	}
+
 	function normalizeCardHerdrRun(raw) {
 		if (!raw || typeof raw !== 'object') return null;
 		let runId = String(raw.runId || '').trim();
@@ -890,6 +913,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		let herdrRun = raw?.herdrRun !== undefined
 			? normalizeCardHerdrRun(raw.herdrRun)
 			: (existing?.herdrRun ? normalizeCardHerdrRun(existing.herdrRun) : null);
+		let syncState = raw?.syncState !== undefined
+			? normalizeCardSyncState(raw.syncState)
+			: (existing?.syncState ? normalizeCardSyncState(existing.syncState) : null);
 		let comparisonMatrix = raw?.comparisonMatrix !== undefined
 			? normalizeComparisonMatrix(raw.comparisonMatrix)
 			: (existing?.comparisonMatrix ? normalizeComparisonMatrix(existing.comparisonMatrix) : null);
@@ -935,6 +961,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		if (dod.length) card.dod = dod;
 		if (herdr) card.herdr = herdr;
 		if (herdrRun) card.herdrRun = herdrRun;
+		if (syncState) card.syncState = syncState;
 		if (comparisonMatrix) card.comparisonMatrix = comparisonMatrix;
 		if (soulFields.length) card.soulFields = soulFields;
 		if (phase) card.phase = phase;
