@@ -17,6 +17,44 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 	const VALID_STATUSES = new Set(['todo', 'in_progress', 'done', 'paused']);
 	const VALID_KINDS = new Set(['plan', 'deliverable', 'criterion']);
 	const VALID_HUMAN_GATES = new Set(['', 'reading', 'annotate', 'review']);
+	const VALID_CARD_STATUSES = new Set(['pending', 'submitted', 'approved', 'skipped', 'deferred']);
+	const CARD_KIND_META = {
+		decision: {
+			kind: 'decision',
+			icon: '🧭',
+			label: '决策卡',
+			shortLabel: '决策',
+			color: '#D97757',
+		},
+		'content-soul': {
+			kind: 'content-soul',
+			icon: '✍️',
+			label: '创作灵魂卡',
+			shortLabel: '灵魂',
+			color: '#C46686',
+		},
+		'publish-preview': {
+			kind: 'publish-preview',
+			icon: '🚀',
+			label: '发布确认卡',
+			shortLabel: '发布',
+			color: '#3987E5',
+		},
+		'lead-outreach': {
+			kind: 'lead-outreach',
+			icon: '🎯',
+			label: '机会与建联卡',
+			shortLabel: '建联',
+			color: '#5E8A6A',
+		},
+		'daily-brief': {
+			kind: 'daily-brief',
+			icon: '⚡',
+			label: '每日作战卡',
+			shortLabel: '作战',
+			color: '#B47222',
+		},
+	};
 
 	const DEFAULT_NODE_W = 268;
 	const DEFAULT_NODE_H = 104;
@@ -287,6 +325,343 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		return PathUtils.join(getPlanDir(), 'plans.json');
 	}
 
+	function getCardsDir() {
+		return PathUtils.join(getPlanDir(), 'cards');
+	}
+
+	function normalizeCardKind(raw) {
+		let k = String(raw || '').trim().toLowerCase();
+		if (k === 'decision' || k === 'decide' || k === '决策' || k === '决策卡') return 'decision';
+		if (k === 'content-soul' || k === 'soul' || k === 'content' || k === '创作灵魂' || k === '创作灵魂卡' || k === '灵魂') return 'content-soul';
+		if (k === 'publish-preview' || k === 'publish' || k === 'preview' || k === '发布' || k === '发布确认' || k === '发布确认卡') return 'publish-preview';
+		if (k === 'lead-outreach' || k === 'outreach' || k === 'lead' || k === '建联' || k === '机会建联' || k === '机会与建联卡') return 'lead-outreach';
+		if (k === 'daily-brief' || k === 'daily' || k === 'brief' || k === '作战' || k === '每日作战' || k === '每日作战卡') return 'daily-brief';
+		return 'decision';
+	}
+
+	function getCardKindMeta(kind) {
+		let norm = normalizeCardKind(kind);
+		return { ...(CARD_KIND_META[norm] || CARD_KIND_META.decision) };
+	}
+
+	function normalizeCardStatus(raw) {
+		let s = String(raw || '').trim().toLowerCase();
+		return VALID_CARD_STATUSES.has(s) ? s : 'pending';
+	}
+
+	function normalizeCardPointer(raw) {
+		if (!raw || typeof raw !== 'object' || !raw.id) return null;
+		let id = String(raw.id).trim();
+		if (!id) return null;
+		return {
+			id,
+			kind: normalizeCardKind(raw.kind),
+			title: String(raw.title || '').trim() || '未命名卡片',
+			status: normalizeCardStatus(raw.status),
+			updatedAt: raw.updatedAt || new Date().toISOString(),
+		};
+	}
+
+	function makeCardPointer(card) {
+		if (!card || !card.id) return null;
+		return {
+			id: card.id,
+			kind: normalizeCardKind(card.kind),
+			title: String(card.title || '').trim() || '未命名卡片',
+			status: normalizeCardStatus(card.status),
+			updatedAt: card.updatedAt || new Date().toISOString(),
+		};
+	}
+
+	function sanitizeCardId(rawId) {
+		let id = String(rawId || '').trim();
+		if (!id || !/^[a-zA-Z0-9_-]{3,96}$/.test(id)) {
+			throw new Error(`Invalid card id: "${rawId}"`);
+		}
+		return id;
+	}
+
+	function makeCardID() {
+		return `card_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+	}
+
+	function getCardPath(id) {
+		return PathUtils.join(getCardsDir(), `${sanitizeCardId(id)}.json`);
+	}
+
+	function defaultCardActions(kind) {
+		let norm = normalizeCardKind(kind);
+		if (norm === 'content-soul') {
+			return [
+				{ id: 'submit', label: '注入灵魂 · 交给 Agent 排版', style: 'primary', status: 'submitted', completesPlan: true },
+				{ id: 'defer', label: '延后', style: 'secondary', status: 'deferred', completesPlan: false },
+				{ id: 'skip', label: '换选题', style: 'danger', status: 'skipped', completesPlan: true },
+			];
+		}
+		if (norm === 'publish-preview') {
+			return [
+				{ id: 'approve', label: '确认放行发布', style: 'primary', status: 'approved', completesPlan: true },
+				{ id: 'revise', label: '打回微调', style: 'secondary', status: 'deferred', completesPlan: false },
+				{ id: 'skip', label: '取消发布', style: 'danger', status: 'skipped', completesPlan: true },
+			];
+		}
+		if (norm === 'lead-outreach') {
+			return [
+				{ id: 'contacted', label: '已亲自建联', style: 'primary', status: 'approved', completesPlan: true },
+				{ id: 'followup', label: '3天后跟进', style: 'secondary', status: 'deferred', completesPlan: false },
+				{ id: 'skip', label: '淘汰', style: 'danger', status: 'skipped', completesPlan: true },
+			];
+		}
+		if (norm === 'daily-brief') {
+			return [
+				{ id: 'approve', label: '今日已对齐', style: 'primary', status: 'approved', completesPlan: true },
+				{ id: 'defer', label: '稍后再看', style: 'secondary', status: 'deferred', completesPlan: false },
+			];
+		}
+		return [
+			{ id: 'approve', label: '拍板确认', style: 'primary', status: 'approved', completesPlan: true },
+			{ id: 'defer', label: '暂缓', style: 'secondary', status: 'deferred', completesPlan: false },
+		];
+	}
+
+	function defaultCardEditor(kind) {
+		let norm = normalizeCardKind(kind);
+		if (norm === 'content-soul') {
+			return {
+				label: '你的核心观点 / 原生大白话（AI 严禁润色改写）',
+				placeholder: '写下你的真实看法、踩坑细节或核心金句…',
+				initialText: '',
+				copyable: true,
+				required: false,
+			};
+		}
+		if (norm === 'lead-outreach') {
+			return {
+				label: '真人建联话术（点击复制后可直接发送）',
+				placeholder: '编辑你的建联开场白或跟进记录…',
+				initialText: '',
+				copyable: true,
+				required: false,
+			};
+		}
+		return null;
+	}
+
+	function normalizeCardSections(raw) {
+		if (!Array.isArray(raw)) return [];
+		let out = [];
+		for (let sec of raw) {
+			if (!sec || typeof sec !== 'object') continue;
+			let type = String(sec.type || '').trim().toLowerCase();
+			let title = String(sec.title || '').trim();
+			if (type === 'bullets') {
+				let items = Array.isArray(sec.items) ? sec.items.map(x => String(x ?? '').trim()).filter(Boolean) : [];
+				out.push({ type: 'bullets', title, items });
+			}
+			else if (type === 'table') {
+				let headers = Array.isArray(sec.headers) ? sec.headers.map(x => String(x ?? '')) : [];
+				let rows = Array.isArray(sec.rows)
+					? sec.rows.filter(Array.isArray).map(r => r.map(cell => String(cell ?? '')))
+					: [];
+				out.push({ type: 'table', title, headers, rows });
+			}
+			else if (type === 'checklist') {
+				let items = Array.isArray(sec.items)
+					? sec.items.map((it, i) => {
+						if (typeof it === 'string') {
+							return { id: `c${i + 1}`, text: it, checked: false, tag: '', docKey: '' };
+						}
+						if (!it || typeof it !== 'object') return null;
+						return {
+							id: String(it.id || `c${i + 1}`).trim(),
+							text: String(it.text || '').trim(),
+							checked: !!it.checked,
+							tag: String(it.tag || '').trim(),
+							docKey: String(it.docKey || '').trim(),
+						};
+					}).filter(Boolean)
+					: [];
+				out.push({ type: 'checklist', title, items });
+			}
+			else if (type === 'media') {
+				let items = Array.isArray(sec.items)
+					? sec.items.map(it => {
+						if (typeof it === 'string') return { path: it.trim(), caption: '' };
+						if (!it || typeof it !== 'object' || !it.path) return null;
+						return {
+							path: String(it.path).trim(),
+							caption: String(it.caption || '').trim(),
+						};
+					}).filter(Boolean)
+					: [];
+				out.push({ type: 'media', title, items });
+			}
+			else if (type === 'link') {
+				let url = String(sec.url || '').trim();
+				if (url) {
+					out.push({
+						type: 'link',
+						title,
+						url,
+						label: String(sec.label || url).trim(),
+					});
+				}
+			}
+		}
+		return out;
+	}
+
+	function normalizeCardOptions(raw) {
+		if (!Array.isArray(raw)) return [];
+		return raw.map((opt, idx) => {
+			if (typeof opt === 'string') {
+				return { id: `opt_${idx + 1}`, label: opt.trim(), desc: '', recommended: false };
+			}
+			if (!opt || typeof opt !== 'object') return null;
+			let label = String(opt.label || opt.title || '').trim();
+			if (!label) return null;
+			return {
+				id: String(opt.id || `opt_${idx + 1}`).trim(),
+				label,
+				desc: String(opt.desc || opt.description || '').trim(),
+				recommended: !!opt.recommended,
+			};
+		}).filter(Boolean);
+	}
+
+	function normalizeCardEditor(raw, kind) {
+		if (raw === false || raw === null) return null;
+		if (raw === undefined) return defaultCardEditor(kind);
+		if (typeof raw !== 'object') return defaultCardEditor(kind);
+		let def = defaultCardEditor(kind) || {
+			label: '补充意见 / 备注',
+			placeholder: '输入内容…',
+			initialText: '',
+			copyable: false,
+			required: false,
+		};
+		return {
+			label: raw.label !== undefined ? String(raw.label) : def.label,
+			placeholder: raw.placeholder !== undefined ? String(raw.placeholder) : def.placeholder,
+			initialText: raw.initialText !== undefined ? String(raw.initialText) : def.initialText,
+			copyable: raw.copyable !== undefined ? !!raw.copyable : !!def.copyable,
+			required: raw.required !== undefined ? !!raw.required : !!def.required,
+		};
+	}
+
+	function normalizeCardActions(raw, kind) {
+		if (!Array.isArray(raw) || !raw.length) return defaultCardActions(kind);
+		let out = [];
+		for (let a of raw) {
+			if (!a || typeof a !== 'object' || !a.id) continue;
+			let style = ['primary', 'secondary', 'danger'].includes(a.style) ? a.style : 'secondary';
+			out.push({
+				id: String(a.id).trim(),
+				label: String(a.label || a.id).trim(),
+				style,
+				status: normalizeCardStatus(a.status),
+				completesPlan: !!a.completesPlan,
+			});
+		}
+		return out.length ? out : defaultCardActions(kind);
+	}
+
+	function normalizeCardResponse(raw) {
+		let r = raw && typeof raw === 'object' ? raw : {};
+		return {
+			actionId: String(r.actionId || '').trim(),
+			selectedOptions: Array.isArray(r.selectedOptions)
+				? [...new Set(r.selectedOptions.map(x => String(x || '').trim()).filter(Boolean))]
+				: [],
+			text: String(r.text ?? ''),
+			checkedIds: Array.isArray(r.checkedIds)
+				? [...new Set(r.checkedIds.map(x => String(x || '').trim()).filter(Boolean))]
+				: [],
+			respondedAt: String(r.respondedAt || ''),
+			actor: String(r.actor || ''),
+		};
+	}
+
+	function normalizeCard(raw, existing = null) {
+		let nowIso = new Date().toISOString();
+		let kind = normalizeCardKind(raw?.kind ?? existing?.kind ?? 'decision');
+		let id = existing?.id || (raw?.id ? sanitizeCardId(raw.id) : makeCardID());
+		let metaRaw = raw?.meta !== undefined ? raw.meta : existing?.meta;
+		let meta = Array.isArray(metaRaw)
+			? metaRaw.map(m => (m && typeof m === 'object'
+				? { label: String(m.label || '').trim(), value: String(m.value ?? '').trim() }
+				: null)).filter(m => m && (m.label || m.value))
+			: [];
+		let docsRaw = raw?.linkedDocs !== undefined ? raw.linkedDocs : existing?.linkedDocs;
+		let linkedDocs = Array.isArray(docsRaw)
+			? docsRaw.map(d => {
+				if (typeof d === 'string') return { key: d.trim(), title: d.trim() };
+				if (!d || typeof d !== 'object' || !d.key) return null;
+				return { key: String(d.key).trim(), title: String(d.title || d.key).trim() };
+			}).filter(Boolean)
+			: [];
+		let sections = raw?.sections !== undefined
+			? normalizeCardSections(raw.sections)
+			: (existing?.sections ? normalizeCardSections(existing.sections) : []);
+		let options = raw?.options !== undefined
+			? normalizeCardOptions(raw.options)
+			: (existing?.options ? normalizeCardOptions(existing.options) : []);
+		let editor = raw?.editor !== undefined
+			? normalizeCardEditor(raw.editor, kind)
+			: (existing ? existing.editor : defaultCardEditor(kind));
+		let actions = raw?.actions !== undefined
+			? normalizeCardActions(raw.actions, kind)
+			: (existing?.actions ? normalizeCardActions(existing.actions, kind) : defaultCardActions(kind));
+		let response = normalizeCardResponse(raw?.response !== undefined ? raw.response : existing?.response);
+		// Keep checkedIds and checklist items in sync
+		if (!response.checkedIds.length && sections.length) {
+			let checked = [];
+			for (let sec of sections) {
+				if (sec.type === 'checklist') {
+					for (let it of sec.items) {
+						if (it.checked) checked.push(it.id);
+					}
+				}
+			}
+			response.checkedIds = [...new Set(checked)];
+		}
+		return {
+			id,
+			planId: String(raw?.planId !== undefined ? (raw.planId || '') : (existing?.planId || '')).trim(),
+			kind,
+			title: String(raw?.title !== undefined ? raw.title : (existing?.title || '')).trim() || '未命名卡片',
+			subtitle: String(raw?.subtitle !== undefined ? (raw.subtitle || '') : (existing?.subtitle || '')).trim(),
+			status: normalizeCardStatus(raw?.status !== undefined ? raw.status : (existing?.status || 'pending')),
+			summary: String(raw?.summary !== undefined ? (raw.summary || '') : (existing?.summary || '')).trim(),
+			meta,
+			linkedDocs,
+			sections,
+			options,
+			multiSelect: raw?.multiSelect !== undefined ? !!raw.multiSelect : !!(existing?.multiSelect),
+			editor,
+			actions,
+			response,
+			createdAt: existing?.createdAt || raw?.createdAt || nowIso,
+			updatedAt: nowIso,
+		};
+	}
+
+	function emitCardChanged(reason = 'change', card = null, cardId = '') {
+		try {
+			window.dispatchEvent(new CustomEvent('zotero-mind-card-changed', {
+				detail: {
+					reason,
+					cardId: card?.id || cardId || '',
+					planId: card?.planId || '',
+					status: card?.status || '',
+					kind: card?.kind || '',
+					updatedAt: card?.updatedAt || new Date().toISOString(),
+				},
+			}));
+		}
+		catch (_) {}
+	}
+
 	function getArchiveDir() {
 		return PathUtils.join(getPlanDir(), 'archive');
 	}
@@ -448,6 +823,7 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 			docCollection: normalizeDocCollection(n.docCollection),
 			orcaTarget: normalizeOrcaTarget(n.orcaTarget),
 			orcaRun: normalizeOrcaRun(n.orcaRun),
+			card: normalizeCardPointer(n.card),
 			order: Number.isFinite(Number(n.order)) ? Number(n.order) : idx,
 			rev: Number.isFinite(Number(n.rev)) && Number(n.rev) >= 1 ? Math.round(Number(n.rev)) : 1,
 			updatedBy: String(n.updatedBy || 'ui'),
@@ -1908,6 +2284,9 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		if (patch.orcaRun !== undefined) {
 			node.orcaRun = normalizeOrcaRun(patch.orcaRun);
 		}
+		if (patch.card !== undefined) {
+			node.card = normalizeCardPointer(patch.card);
+		}
 		if (patch.dependsOn !== undefined) {
 			let idSet = new Set(_store.nodes.map(n => n.id));
 			let nextDeps = normalizeDependsOn(patch.dependsOn, node.id).filter(d => idSet.has(d));
@@ -2213,21 +2592,47 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 	}
 
 	async function deleteNode(id, deleteSubtree = true, opts = {}) {
-		return withWriteLock(async () => {
+		let ownedCards = [];
+		let ids = await withWriteLock(async () => {
 			let store = await ensureLoaded();
 			let origin = opts.origin || 'ui';
 			let actor = opts.actor || (origin === 'ui' ? 'ui' : 'cli');
-			let ids = deleteNodeUnlocked(store, id, deleteSubtree, {
+			let removePreview = new Set([id]);
+			if (deleteSubtree) {
+				for (let cid of getDescendantIDs(id)) removePreview.add(cid);
+			}
+			for (let n of store.nodes) {
+				if (removePreview.has(n.id) && n.card?.id) {
+					ownedCards.push({ cardId: n.card.id, planId: n.id });
+				}
+			}
+			let deletedIds = deleteNodeUnlocked(store, id, deleteSubtree, {
 				...opts,
 				origin,
 				skipPersist: origin !== 'ui',
 			});
-			if (ids.length && origin !== 'ui') {
+			if (deletedIds.length && origin !== 'ui') {
 				await persistNow(false);
-				void appendOpLog({ actor, origin, op: 'delete', nodeId: id, deletedIds: ids });
+				void appendOpLog({ actor, origin, op: 'delete', nodeId: id, deletedIds });
 			}
-			return ids;
+			return deletedIds;
 		});
+		if (ids.length && ownedCards.length) {
+			let deletedSet = new Set(ids);
+			for (let ref of ownedCards) {
+				if (!deletedSet.has(ref.planId)) continue;
+				try {
+					let fp = getCardPath(ref.cardId);
+					let existing = await readJsonSafe(fp);
+					if (existing && (!existing.planId || deletedSet.has(existing.planId))) {
+						await IOUtils.remove(fp, { ignoreAbsent: true });
+						emitCardChanged('delete', null, ref.cardId);
+					}
+				}
+				catch (_) {}
+			}
+		}
+		return ids;
 	}
 
 	function autoLayoutUnlocked(store, measuredSizes = null, { origin = 'ui', skipUndo = false, skipPersist = false, silent = false } = {}) {
@@ -3268,6 +3673,334 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 		}
 	}
 
+	// ---- Native Multi-Surface Cards (~/Zotero/mind-plan/cards/<id>.json) ----
+
+	async function listCards({ kind = '', status = '', planId = '' } = {}) {
+		await ensureLoaded();
+		let cardsDir = getCardsDir();
+		if (!(await IOUtils.exists(cardsDir))) return [];
+		let entries = [];
+		try {
+			entries = await IOUtils.getChildren(cardsDir);
+		}
+		catch (_) {
+			return [];
+		}
+		let normKind = kind ? normalizeCardKind(kind) : '';
+		let normStatus = status ? normalizeCardStatus(status) : '';
+		let targetPlanId = String(planId || '').trim();
+		let out = [];
+		for (let fp of entries) {
+			if (!fp.endsWith('.json')) continue;
+			let raw = await readJsonSafe(fp);
+			if (!raw || typeof raw !== 'object' || !raw.id) continue;
+			let card;
+			try {
+				card = normalizeCard(raw, raw);
+				card.updatedAt = raw.updatedAt || card.updatedAt;
+			}
+			catch (_) {
+				continue;
+			}
+			if (normKind && card.kind !== normKind) continue;
+			if (normStatus && card.status !== normStatus) continue;
+			if (targetPlanId && card.planId !== targetPlanId) continue;
+			out.push(card);
+		}
+		out.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+		return out;
+	}
+
+	async function getCard(id) {
+		await ensureLoaded();
+		let fp;
+		try {
+			fp = getCardPath(id);
+		}
+		catch (_) {
+			return null;
+		}
+		let raw = await readJsonSafe(fp);
+		if (!raw || typeof raw !== 'object' || !raw.id) return null;
+		let card = normalizeCard(raw, raw);
+		card.updatedAt = raw.updatedAt || card.updatedAt;
+		return card;
+	}
+
+	async function createCard(payload = {}, { actor = 'cli', origin = 'api' } = {}) {
+		return withWriteLock(async () => {
+			let store = await ensureLoaded();
+			let card = normalizeCard(payload || {}, null);
+			let linkedNode = null;
+			if (card.planId) {
+				linkedNode = resolveNodeInStore(store, card.planId);
+				if (!linkedNode) {
+					throw new Error(`Plan node not found: "${card.planId}"`);
+				}
+				card.planId = linkedNode.id;
+			}
+			await IOUtils.makeDirectory(getCardsDir(), { ignoreExisting: true, createAncestors: true });
+			await writeJsonAtomic(getCardPath(card.id), card);
+
+			if (linkedNode) {
+				let patch = { card: makeCardPointer(card) };
+				if (!linkedNode.humanGate && payload.humanGate !== '') {
+					patch.humanGate = payload.humanGate ? normalizeHumanGate(payload.humanGate) : 'review';
+				}
+				else if (payload.humanGate !== undefined && payload.humanGate !== '') {
+					patch.humanGate = normalizeHumanGate(payload.humanGate);
+				}
+				updateNodeSync(linkedNode.id, patch, {
+					origin,
+					actor,
+					skipPersist: true,
+					silent: true,
+					allowOverlap: true,
+				});
+				await persistNow(false);
+				emitUpdated('card-attach');
+			}
+			void appendOpLog({ actor, origin, op: 'card-create', cardId: card.id, planId: card.planId, kind: card.kind });
+			emitCardChanged('create', card);
+			return card;
+		});
+	}
+
+	async function updateCard(id, patch = {}, { actor = 'cli', origin = 'api' } = {}) {
+		return withWriteLock(async () => {
+			let store = await ensureLoaded();
+			let fp = getCardPath(id);
+			let raw = await readJsonSafe(fp);
+			if (!raw || typeof raw !== 'object' || !raw.id) {
+				throw new Error(`Card not found: "${id}"`);
+			}
+			let existing = normalizeCard(raw, raw);
+			existing.updatedAt = raw.updatedAt || existing.updatedAt;
+			let prevPlanId = existing.planId || '';
+
+			let mergedInput = { ...patch };
+			if (Array.isArray(patch.checkedIds)) {
+				let checkedSet = new Set(patch.checkedIds.map(x => String(x || '').trim()).filter(Boolean));
+				let baseSections = patch.sections !== undefined ? normalizeCardSections(patch.sections) : existing.sections;
+				mergedInput.sections = baseSections.map(sec => {
+					if (sec.type !== 'checklist') return sec;
+					return {
+						...sec,
+						items: sec.items.map(it => ({ ...it, checked: checkedSet.has(it.id) })),
+					};
+				});
+				mergedInput.response = {
+					...existing.response,
+					...(patch.response && typeof patch.response === 'object' ? patch.response : {}),
+					checkedIds: [...checkedSet],
+				};
+			}
+
+			let updated = normalizeCard(mergedInput, existing);
+			let linkedNode = null;
+			if (updated.planId) {
+				linkedNode = resolveNodeInStore(store, updated.planId);
+				if (linkedNode) updated.planId = linkedNode.id;
+			}
+			await writeJsonAtomic(fp, updated);
+
+			let planMutated = false;
+			if (prevPlanId && prevPlanId !== updated.planId) {
+				let oldNode = store.nodes.find(n => n.id === prevPlanId);
+				if (oldNode && oldNode.card?.id === updated.id) {
+					updateNodeSync(oldNode.id, { card: null }, { origin, actor, skipPersist: true, silent: true, allowOverlap: true });
+					planMutated = true;
+				}
+			}
+			if (linkedNode) {
+				updateNodeSync(linkedNode.id, { card: makeCardPointer(updated) }, {
+					origin,
+					actor,
+					skipPersist: true,
+					silent: true,
+					allowOverlap: true,
+				});
+				planMutated = true;
+			}
+			if (planMutated) {
+				await persistNow(false);
+				emitUpdated('card-update');
+			}
+			void appendOpLog({ actor, origin, op: 'card-update', cardId: updated.id, status: updated.status });
+			emitCardChanged('update', updated);
+			return updated;
+		});
+	}
+
+	async function respondCard(id, responsePayload = {}, { actor = 'ui', origin = 'ui' } = {}) {
+		let res = await withWriteLock(async () => {
+			let store = await ensureLoaded();
+			let fp = getCardPath(id);
+			let raw = await readJsonSafe(fp);
+			if (!raw || typeof raw !== 'object' || !raw.id) {
+				throw new Error(`Card not found: "${id}"`);
+			}
+			let card = normalizeCard(raw, raw);
+			let actionId = String(responsePayload?.actionId || responsePayload?.action || '').trim();
+			let action = actionId
+				? card.actions.find(a => a.id === actionId)
+				: (card.actions.find(a => a.style === 'primary') || card.actions[0] || null);
+			if (actionId && !action) {
+				throw new Error(`Unknown action "${actionId}" for card "${card.id}". Valid actions: ${card.actions.map(a => a.id).join(', ')}`);
+			}
+			let nowIso = new Date().toISOString();
+			let effActor = String(responsePayload?.actor || actor || (origin === 'ui' ? 'ui' : 'cli')).trim();
+			let selectedOptions = Array.isArray(responsePayload?.selectedOptions)
+				? [...new Set(responsePayload.selectedOptions.map(x => String(x || '').trim()).filter(Boolean))]
+				: (Array.isArray(responsePayload?.options)
+					? [...new Set(responsePayload.options.map(x => String(x || '').trim()).filter(Boolean))]
+					: (card.response?.selectedOptions || []));
+			let text = responsePayload?.text !== undefined
+				? String(responsePayload.text)
+				: (card.response?.text || '');
+			let checkedIds = Array.isArray(responsePayload?.checkedIds)
+				? [...new Set(responsePayload.checkedIds.map(x => String(x || '').trim()).filter(Boolean))]
+				: (card.response?.checkedIds || []);
+
+			if (Array.isArray(responsePayload?.checkedIds)) {
+				let checkedSet = new Set(checkedIds);
+				card.sections = card.sections.map(sec => {
+					if (sec.type !== 'checklist') return sec;
+					return {
+						...sec,
+						items: sec.items.map(it => ({ ...it, checked: checkedSet.has(it.id) })),
+					};
+				});
+			}
+
+			card.response = {
+				actionId: action?.id || actionId,
+				selectedOptions,
+				text,
+				checkedIds,
+				respondedAt: nowIso,
+				actor: effActor,
+			};
+			card.status = action?.status
+				|| (responsePayload?.status ? normalizeCardStatus(responsePayload.status) : card.status);
+			card.updatedAt = nowIso;
+			await writeJsonAtomic(fp, card);
+
+			let planCompleted = false;
+			let planNode = null;
+			let autoRelayEvent = null;
+			if (card.planId) {
+				let target = store.nodes.find(n => n.id === card.planId);
+				if (target) {
+					let pointer = makeCardPointer(card);
+					let patch = { card: pointer };
+					if (action?.completesPlan) {
+						let chosenLabels = selectedOptions.map(oid => {
+							let o = card.options.find(x => x.id === oid);
+							return o ? o.label : oid;
+						});
+						let parts = [`[卡片响应 · ${action.label}]`];
+						if (chosenLabels.length) parts.push(`选择: ${chosenLabels.join(' / ')}`);
+						let trimmedText = text.trim();
+						if (trimmedText) {
+							let snippet = (card.kind === 'content-soul' || card.kind === 'lead-outreach')
+								? trimmedText
+								: (trimmedText.length > 320 ? `${trimmedText.slice(0, 320)}…` : trimmedText);
+							parts.push(`内容: ${snippet}`);
+						}
+						let noteLine = parts.join(' | ');
+						let wasDone = target.status === 'done';
+						patch.status = 'done';
+						patch.appendNote = noteLine;
+						if (!target.deliverable) {
+							let shortDeliv = `Card:${card.id} (${action.label}${chosenLabels.length ? ` · ${chosenLabels.join('/')}` : ''})`;
+							patch.deliverable = shortDeliv;
+						}
+						planCompleted = true;
+						if (!wasDone) {
+							autoRelayEvent = {
+								type: 'plan-done',
+								planId: target.id,
+								nodeStatus: 'done',
+								cardId: card.id,
+							};
+						}
+					}
+					planNode = updateNodeSync(target.id, patch, {
+						origin,
+						actor: effActor,
+						skipPersist: true,
+						silent: true,
+						allowOverlap: true,
+					});
+					await persistNow(false);
+					emitUpdated(planCompleted ? 'card-complete' : 'card-respond');
+				}
+			}
+			void appendOpLog({
+				actor: effActor,
+				origin,
+				op: 'card-respond',
+				cardId: card.id,
+				actionId: card.response.actionId,
+				status: card.status,
+				planCompleted,
+			});
+			emitCardChanged('respond', card);
+			return {
+				ok: true,
+				card,
+				planCompleted,
+				planNode: planNode ? { id: planNode.id, title: planNode.title, status: planNode.status } : null,
+				_autoRelayEvent: autoRelayEvent,
+			};
+		});
+		if (origin === 'ui' && res._autoRelayEvent) {
+			try {
+				let mh = window.ZoteroMindHerdr || window.ZoteroMindOrca;
+				if (mh?.notifyExternalWrite) {
+					void Promise.resolve().then(() => mh.notifyExternalWrite(res._autoRelayEvent)).catch(e => Zotero.logError(e));
+				}
+			}
+			catch (_) {}
+		}
+		return res;
+	}
+
+	async function deleteCard(id, { actor = 'cli', origin = 'api' } = {}) {
+		return withWriteLock(async () => {
+			let store = await ensureLoaded();
+			let cleanId = sanitizeCardId(id);
+			let fp = getCardPath(cleanId);
+			let existed = await IOUtils.exists(fp);
+			if (existed) {
+				await IOUtils.remove(fp, { ignoreAbsent: true });
+			}
+			let planMutated = false;
+			for (let n of store.nodes) {
+				if (n.card?.id === cleanId) {
+					updateNodeSync(n.id, { card: null }, {
+						origin,
+						actor,
+						skipPersist: true,
+						silent: true,
+						allowOverlap: true,
+					});
+					planMutated = true;
+				}
+			}
+			if (planMutated) {
+				await persistNow(false);
+				emitUpdated('card-delete');
+			}
+			if (existed || planMutated) {
+				void appendOpLog({ actor, origin, op: 'card-delete', cardId: cleanId });
+				emitCardChanged('delete', null, cleanId);
+			}
+			return { ok: true, id: cleanId, deleted: existed };
+		});
+	}
+
 	function init() {
 		if (_initialized) return;
 		_initialized = true;
@@ -3307,9 +4040,18 @@ var ZoteroMindPlan = window.ZoteroMindPlan = (function () {
 	return {
 		getPlanDir,
 		getPlanPath,
+		getCardsDir,
 		getArchiveDir,
 		getArchiveIndexPath,
 		getArchiveDayPath,
+		normalizeCardKind,
+		getCardKindMeta,
+		listCards,
+		getCard,
+		createCard,
+		updateCard,
+		respondCard,
+		deleteCard,
 		ensureLoaded,
 		reload,
 		persistNow,

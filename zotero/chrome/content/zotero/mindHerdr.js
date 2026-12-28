@@ -5406,6 +5406,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 		let items = [];
 		let seenDocKeys = new Set();
 		let seenPlanIds = new Set();
+		let seenCardIds = new Set();
 		let gateLabelMap = { annotate: '待我批注', reading: '待我阅读', review: '待我确认' };
 
 		// 1. Human-gate queue from ZoteroMindPlan — ONLY Today & Overdue (never clutter with future days!),
@@ -5465,10 +5466,15 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 					}
 					if (primaryDoc?.key) seenDocKeys.add(primaryDoc.key);
 					seenPlanIds.add(q.id);
+					let cardMeta = q.card?.id && ZoteroMindPlan.getCardKindMeta
+						? ZoteroMindPlan.getCardKindMeta(q.card.kind)
+						: null;
+					if (q.card?.id) seenCardIds.add(q.card.id);
 					let isJustRevised = Boolean(latestRun && latestRun.justRevised && latestRun.state === 'done');
 					items.push({
-						id: `plan:${q.id}`,
+						id: q.card?.id ? `card:${q.card.id}` : `plan:${q.id}`,
 						source: 'plan',
+						itemType: q.card?.id ? 'card' : 'doc',
 						bucket: q.humanGate || 'reading', // annotate | reading | review
 						bucketLabel: q.humanGateLabel || '待我阅读',
 						isNow: true,
@@ -5476,15 +5482,101 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 						justRevised: isJustRevised,
 						revisedAt: isJustRevised ? (latestRun.updatedAt || '') : '',
 						planId: q.id,
-						title: q.title,
+						title: q.card?.title || q.title,
 						docKey: primaryDoc?.key || '',
 						docTitle: primaryDoc?.title || '',
+						cardId: q.card?.id || '',
+						cardKind: q.card?.kind || '',
+						cardKindIcon: cardMeta?.icon || '',
+						cardKindLabel: cardMeta ? `${cardMeta.icon} ${cardMeta.shortLabel}` : '',
+						cardStatus: q.card?.status || '',
 						ancestorTitle: q.parentTitle || '',
 						scheduleLabel: q.time?.rangeLabel || '',
 						badgeText: q.time?.badgeText || '今日可处理',
 						docs,
 						orcaRun: latestRun,
 					});
+				}
+
+				// 1b. Active Plan nodes with an attached native Card (even when they have NO attached PDF!)
+				for (let n of (store?.nodes || [])) {
+					if (!n || n.status === 'done' || n.status === 'paused' || !n.card?.id) continue;
+					if (seenPlanIds.has(n.id) || seenCardIds.has(n.card.id)) continue;
+					let cStatus = n.card.status || 'pending';
+					if (cStatus === 'approved' || cStatus === 'submitted' || cStatus === 'skipped') continue;
+					let exec = ZoteroMindPlan.evaluateNodeExecution(n, store);
+					if (exec?.isBlocked) continue;
+					let ev = ZoteroMindPlan.evaluateNodeTime(n, Date.now());
+					let parent = n.parentId ? store.nodes.find(x => x.id === n.parentId) : null;
+					let cardMeta = ZoteroMindPlan.getCardKindMeta
+						? ZoteroMindPlan.getCardKindMeta(n.card.kind)
+						: { icon: '🧭', shortLabel: '卡片', label: '交互卡片' };
+					seenPlanIds.add(n.id);
+					seenCardIds.add(n.card.id);
+					let b = n.humanGate || 'review';
+					items.push({
+						id: `card:${n.card.id}`,
+						source: 'plan',
+						itemType: 'card',
+						bucket: b,
+						bucketLabel: ZoteroMindPlan.humanGateLabel?.(b) || gateLabelMap[b] || '待我确认',
+						isNow: true,
+						isOverdue: !!ev?.isOverdue,
+						justRevised: false,
+						revisedAt: '',
+						planId: n.id,
+						title: n.card.title || n.title,
+						docKey: n.docs?.[0]?.key || '',
+						docTitle: n.docs?.[0]?.title || '',
+						cardId: n.card.id,
+						cardKind: n.card.kind || 'decision',
+						cardKindIcon: cardMeta.icon,
+						cardKindLabel: `${cardMeta.icon} ${cardMeta.shortLabel}`,
+						cardStatus: cStatus,
+						ancestorTitle: parent ? parent.title : '',
+						scheduleLabel: ev?.rangeLabel || '',
+						badgeText: ev?.badgeText || (cStatus === 'deferred' ? '已暂缓' : '待处理'),
+						docs: Array.isArray(n.docs) ? n.docs : [],
+						orcaRun: null,
+					});
+				}
+
+				// 1c. Standalone pending Cards (not bound to a Plan node or not yet seen)
+				if (ZoteroMindPlan.listCards) {
+					let pendingCards = await ZoteroMindPlan.listCards({ status: 'pending' });
+					for (let c of (pendingCards || [])) {
+						if (!c?.id || seenCardIds.has(c.id)) continue;
+						if (c.planId && seenPlanIds.has(c.planId)) continue;
+						let cardMeta = ZoteroMindPlan.getCardKindMeta
+							? ZoteroMindPlan.getCardKindMeta(c.kind)
+							: { icon: '🧭', shortLabel: '卡片', label: '交互卡片' };
+						seenCardIds.add(c.id);
+						items.push({
+							id: `card:${c.id}`,
+							source: 'card',
+							itemType: 'card',
+							bucket: 'review',
+							bucketLabel: '待我确认',
+							isNow: true,
+							isOverdue: false,
+							justRevised: false,
+							revisedAt: '',
+							planId: c.planId || '',
+							title: c.title,
+							docKey: c.linkedDocs?.[0]?.key || '',
+							docTitle: c.linkedDocs?.[0]?.title || '',
+							cardId: c.id,
+							cardKind: c.kind || 'decision',
+							cardKindIcon: cardMeta.icon,
+							cardKindLabel: `${cardMeta.icon} ${cardMeta.shortLabel}`,
+							cardStatus: c.status || 'pending',
+							ancestorTitle: c.subtitle || '',
+							scheduleLabel: '',
+							badgeText: '待处理',
+							docs: Array.isArray(c.linkedDocs) ? c.linkedDocs : [],
+							orcaRun: null,
+						});
+					}
 				}
 			}
 			catch (e) {
@@ -5581,6 +5673,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 			annotate: items.filter(x => x.bucket === 'annotate').length,
 			reading: items.filter(x => x.bucket === 'reading').length,
 			review: items.filter(x => x.bucket === 'review').length,
+			card: items.filter(x => x.itemType === 'card' || Boolean(x.cardId)).length,
 			agent: items.filter(x => x.bucket === 'waiting_input' || x.bucket === 'error').length,
 		};
 		return { ok: true, counts, items };

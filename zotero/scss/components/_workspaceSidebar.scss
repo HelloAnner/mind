@@ -574,6 +574,10 @@
 	&.is-epub {
 		color: #059669;
 	}
+	&.is-card {
+		font-size: 13px;
+		line-height: 1;
+	}
 }
 
 .zws-doc-body {
@@ -682,6 +686,59 @@
 	@media (prefers-color-scheme: dark) {
 		background: rgba(0, 192, 111, 0.16);
 		color: #6ae4b9;
+	}
+}
+
+.zws-pill-card {
+	font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+	display: inline-flex;
+	align-items: center;
+	white-space: nowrap;
+	flex-shrink: 0;
+	padding: 0 5px;
+	border-radius: 4px;
+	font-weight: 650;
+	font-size: 10px;
+	background: #f7ede8;
+	color: #b85233;
+
+	&.is-kind-content-soul {
+		background: #f9edf2;
+		color: #a84266;
+	}
+	&.is-kind-publish-preview {
+		background: #e7eef6;
+		color: #2463ae;
+	}
+	&.is-kind-lead-outreach {
+		background: #edf3ee;
+		color: #2f6846;
+	}
+	&.is-kind-daily-brief {
+		background: #fbf4e6;
+		color: #9e6218;
+	}
+
+	@media (prefers-color-scheme: dark) {
+		background: rgba(255, 158, 100, 0.16);
+		color: #ff9e64;
+
+		&.is-kind-content-soul {
+			background: rgba(254, 172, 208, 0.16);
+			color: #feacd0;
+		}
+		&.is-kind-publish-preview {
+			background: rgba(121, 168, 255, 0.16);
+			color: #79a8ff;
+		}
+		&.is-kind-lead-outreach {
+			background: rgba(0, 192, 111, 0.16);
+			color: #6ae4b9;
+		}
+		&.is-kind-daily-brief {
+			background: rgba(254, 196, 63, 0.16);
+			color: #fec43f;
+		}
 	}
 }
 

@@ -361,7 +361,8 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			let inWt = (node.worktree || '').toLowerCase().includes(q);
 			let inGrp = (node.parallelGroup || '').toLowerCase().includes(q);
 			let inDocs = (node.docs || []).some(d => (d.title || '').toLowerCase().includes(q));
-			if (!inTitle && !inNote && !inDeliv && !inCrit && !inWt && !inGrp && !inDocs) return false;
+			let inCard = (node.card?.title || '').toLowerCase().includes(q);
+			if (!inTitle && !inNote && !inDeliv && !inCrit && !inWt && !inGrp && !inDocs && !inCard) return false;
 		}
 		return true;
 	}
@@ -619,6 +620,16 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		document.addEventListener('visibilitychange', syncWindowActivity);
 		syncWindowActivity();
 		window.addEventListener('zotero-mind-plan-updated', () => {
+			if (!_isOpen) return;
+			if (_dragState || _activeEditor) {
+				_pendingRefresh = true;
+			}
+			else {
+				_pendingRefresh = false;
+				void refreshAll();
+			}
+		});
+		window.addEventListener('zotero-mind-card-changed', () => {
 			if (!_isOpen) return;
 			if (_dragState || _activeEditor) {
 				_pendingRefresh = true;
@@ -1323,6 +1334,36 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			shelfItems.push(critChip);
 		}
 
+		// 2a-card. Linked Native Interactive Card micro-pill
+		if (node.card?.id) {
+			let cardMeta = ZoteroMindPlan.getCardKindMeta
+				? ZoteroMindPlan.getCardKindMeta(node.card.kind)
+				: { icon: '🧭', label: '交互卡片', kind: 'decision' };
+			let cStatusMap = {
+				pending: '待处理',
+				submitted: '已提交',
+				approved: '已确认',
+				skipped: '已跳过',
+				deferred: '已暂缓',
+			};
+			let cStatus = node.card.status || 'pending';
+			let cStatusLabel = cStatusMap[cStatus] || cStatus;
+			let cardChip = h('button', {
+				type: 'button',
+				className: `zmp-micro zmp-micro-card is-kind-${cardMeta.kind} is-status-${cStatus}`,
+				title: `打开${cardMeta.label}：${node.card.title || node.title}（${cStatusLabel}）`,
+			},
+				h('span', { className: 'zmp-micro-card-label' }, `${cardMeta.icon} ${cardMeta.label}`),
+				h('span', { className: 'zmp-micro-card-status' }, cStatusLabel),
+			);
+			cardChip.addEventListener('mousedown', (e) => e.stopPropagation());
+			cardChip.addEventListener('click', (e) => {
+				e.stopPropagation();
+				void window.ZoteroMindCardView?.openCard?.(node.card.id);
+			});
+			shelfItems.push(cardChip);
+		}
+
 		// 2b. Linked Document micro-cards (always shown so user sees global plan + docs at a glance!)
 		if (node.docs?.length) {
 			for (let doc of node.docs) {
@@ -1526,7 +1567,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 		shelfItems.push(moreChip);
 
 		let shelfEl = h('div', {
-			className: `zmp-node-shelf${(ev.hasSchedule || node.docs?.length || node.deliverable || node.criteria || node.worktree || node.parallelGroup || node.orcaTarget || node.docCollection || (orcaState !== 'idle') || ex.dependsOn.length || (ex.unblocks.length && !isDone)) ? ' has-pinned' : ''}`,
+			className: `zmp-node-shelf${(ev.hasSchedule || node.card?.id || node.docs?.length || node.deliverable || node.criteria || node.worktree || node.parallelGroup || node.orcaTarget || node.docCollection || (orcaState !== 'idle') || ex.dependsOn.length || (ex.unblocks.length && !isDone)) ? ' has-pinned' : ''}`,
 		}, shelfItems);
 
 		let wrapCls = [
@@ -3101,7 +3142,7 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 
 	// ---- Lifecycle ----
 
-	async function open() {
+	async function open(opts = null) {
 		if (window.ZoteroMindGraphView?.isOpen) {
 			try { window.ZoteroMindGraphView.close(); } catch (_) {}
 		}
@@ -3115,6 +3156,10 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			_camY = Number(_store.viewport.y) || 0;
 			_zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(_store.viewport.zoom) || 1));
 		}
+		let focusNodeId = opts && typeof opts === 'object' ? String(opts.focusNodeId || '').trim() : '';
+		if (focusNodeId && _store?.nodes?.some(n => n.id === focusNodeId)) {
+			_selectedId = focusNodeId;
+		}
 		renderAll();
 
 		let autoRes = ZoteroMindPlan.consumeLastAutoArchive?.();
@@ -3122,7 +3167,10 @@ var ZoteroMindPlanView = window.ZoteroMindPlanView = (function () {
 			showToast(`已自动归档 ${autoRes.count} 条过期超 ${_store?.settings?.autoArchiveDays || 3} 天的计划`, 4200);
 		}
 
-		if (_store.nodes.length && _camX === 0 && _camY === 0 && _zoom === 1) {
+		if (focusNodeId && _store?.nodes?.some(n => n.id === focusNodeId)) {
+			requestAnimationFrame(() => focusNode(focusNodeId, Math.max(0.95, _zoom)));
+		}
+		else if (_store.nodes.length && _camX === 0 && _camY === 0 && _zoom === 1) {
 			requestAnimationFrame(() => fitToAll(false));
 		}
 

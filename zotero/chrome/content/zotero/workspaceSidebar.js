@@ -1448,7 +1448,11 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				h('span', { className: 'zws-nav-label' }, '等待处理'),
 				(() => {
 					let docCount = (_waitingData?.items || []).filter(item =>
-						(item.docs && item.docs.length > 0) || item.bucket === 'waiting_input' || item.bucket === 'error'
+						item.itemType === 'card'
+						|| Boolean(item.cardId)
+						|| (item.docs && item.docs.length > 0)
+						|| item.bucket === 'waiting_input'
+						|| item.bucket === 'error'
 					).length;
 					return docCount > 0
 						? h('span', {
@@ -1880,9 +1884,13 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 
 	function renderWaitingPanel(entries = []) {
 		let allItems = _waitingData?.items || [];
-		// Focus on items that have a readable document (or active Agent waiting/error)
+		// Include native interactive cards, readable documents, and active Agent waiting/error alerts
 		let docItems = allItems.filter(item =>
-			(item.docs && item.docs.length > 0) || item.bucket === 'waiting_input' || item.bucket === 'error'
+			item.itemType === 'card'
+			|| Boolean(item.cardId)
+			|| (item.docs && item.docs.length > 0)
+			|| item.bucket === 'waiting_input'
+			|| item.bucket === 'error'
 		);
 		let counts = {
 			total: docItems.length,
@@ -1932,31 +1940,43 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 
 		let libID = Zotero.Libraries.userLibraryID;
 		let activeEntry = (entries || []).find(e => e.active) || null;
+		let activeCardId = window.ZoteroMindCardView?.getActiveCardId?.() || null;
 		let openByItemID = new Map((entries || []).map(e => [e.itemID, e]));
 		let list = h('div', { className: 'zws-reading-list' });
 
 		for (let item of filtered) {
+			let isCardItem = item.itemType === 'card' || Boolean(item.cardId);
 			let primaryDoc = item.docs?.[0] || null;
-			let zItem = primaryDoc?.key ? Zotero.Items.getByLibraryAndKey(libID, primaryDoc.key) : null;
+			let zItem = (!isCardItem && primaryDoc?.key) ? Zotero.Items.getByLibraryAndKey(libID, primaryDoc.key) : null;
 			let att = zItem && !zItem.deleted
 				? (zItem.isAttachment() ? zItem : null)
 				: null;
 			let itemID = att?.id || zItem?.id || null;
 			let isEpub = att?.attachmentContentType === 'application/epub+zip';
-			let formatCls = isEpub ? 'is-epub' : 'is-pdf';
+			let formatCls = isCardItem ? 'is-card' : (isEpub ? 'is-epub' : 'is-pdf');
 			let isOrcaAlert = item.source === 'orca';
-			let isActive = Boolean(!isOrcaAlert && itemID && activeEntry && (activeEntry.itemID === itemID || activeEntry.parentItemID === itemID));
-			let openTab = (!isOrcaAlert && itemID) ? openByItemID.get(itemID) : null;
+			let isActive = isCardItem
+				? Boolean(activeCardId && activeCardId === item.cardId)
+				: Boolean(!isOrcaAlert && itemID && activeEntry && (activeEntry.itemID === itemID || activeEntry.parentItemID === itemID));
+			let openTab = (!isCardItem && !isOrcaAlert && itemID) ? openByItemID.get(itemID) : null;
 
-			let displayTitle = isOrcaAlert
-				? (item.title || primaryDoc?.title || item.docTitle)
-				: (primaryDoc?.title || item.docTitle || item.title);
+			let displayTitle = isCardItem
+				? (item.title || item.cardId)
+				: (isOrcaAlert
+					? (item.title || primaryDoc?.title || item.docTitle)
+					: (primaryDoc?.title || item.docTitle || item.title));
 			let metaNodes = [];
 			if (isActive) {
 				metaNodes.push(h('span', { className: 'zws-pin-tag' }, '当前'));
 			}
 			else if (openTab) {
 				metaNodes.push(h('span', { className: 'zws-open-tag' }, '正在阅读'));
+			}
+			if (isCardItem) {
+				let kindBadge = item.cardKindLabel || '🧭 卡片';
+				metaNodes.push(
+					h('span', { className: `zws-pill-card is-kind-${item.cardKind || 'decision'}` }, kindBadge)
+				);
 			}
 			if (item.justRevised) {
 				metaNodes.push(
@@ -1973,21 +1993,34 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 					)
 				);
 			}
-			let infoParts = [item.bucketLabel];
+			let infoParts = isCardItem ? [] : [item.bucketLabel];
 			if (item.badgeText) infoParts.push(item.badgeText);
-			metaNodes.push(h('span', null, infoParts.join(' · ')));
+			if (infoParts.length) metaNodes.push(h('span', null, infoParts.join(' · ')));
+
+			let iconEl = isCardItem
+				? h('span', { className: `zws-doc-icon is-card is-kind-${item.cardKind || 'decision'}` }, item.cardKindIcon || '🧭')
+				: h('span', { className: `zws-doc-icon ${formatCls}` }, createSvgIcon(isEpub ? 'epub' : 'pdf'));
 
 			let row = h('div', {
 				className: 'zws-doc-row',
 				title: `${displayTitle}${item.title && item.title !== displayTitle ? `\nPlan：${item.title}` : ''}`,
 			},
-				h('span', { className: `zws-doc-icon ${formatCls}` }, createSvgIcon(isEpub ? 'epub' : 'pdf')),
+				iconEl,
 				h('div', { className: 'zws-doc-body' },
 					h('div', { className: 'zws-doc-title' }, displayTitle),
 					h('div', { className: 'zws-doc-meta' }, ...metaNodes)
 				)
 			);
 			row.addEventListener('click', async () => {
+				if (isCardItem && item.cardId) {
+					try {
+						await window.ZoteroMindCardView?.openCard?.(item.cardId);
+					}
+					catch (err) {
+						Zotero.logError(err);
+					}
+					return;
+				}
 				if (primaryDoc?.key) {
 					let openKey = primaryDoc.key;
 					try {
@@ -2323,6 +2356,12 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 
 	function closeActiveDocument() {
 		if (!window.Zotero_Tabs) return false;
+		let selTab = Zotero_Tabs._tabs?.find(t => t.id === Zotero_Tabs.selectedID);
+		if (selTab?.type === 'mindcard') {
+			Zotero_Tabs.close(selTab.id);
+			scheduleRender(40);
+			return true;
+		}
 		let entries = getReaderTabEntries();
 		let active = entries.find(e => e.active);
 		if (!active) return false;
@@ -3288,6 +3327,10 @@ var ZoteroWorkspaceSidebar = window.ZoteroWorkspaceSidebar = (function () {
 				scheduleRender(80);
 			});
 			window.addEventListener('zotero-mind-plan-updated', () => {
+				void refreshWaitingQueueData(true);
+				scheduleRender(120);
+			});
+			window.addEventListener('zotero-mind-card-changed', () => {
 				void refreshWaitingQueueData(true);
 				scheduleRender(120);
 			});

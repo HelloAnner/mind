@@ -1120,6 +1120,74 @@
 	color: var(--zmp-text);
 }
 
+.zmp-micro-card {
+	gap: 5px;
+	font-weight: 650;
+	background: #f7ede8;
+	color: #b85233;
+	border-color: rgba(217, 119, 87, 0.4);
+
+	&.is-kind-content-soul {
+		background: #f9edf2;
+		color: #a84266;
+		border-color: rgba(196, 102, 134, 0.38);
+	}
+	&.is-kind-publish-preview {
+		background: #e7eef6;
+		color: #2463ae;
+		border-color: rgba(57, 135, 229, 0.36);
+	}
+	&.is-kind-lead-outreach {
+		background: #edf3ee;
+		color: #2f6846;
+		border-color: rgba(94, 138, 106, 0.38);
+	}
+	&.is-kind-daily-brief {
+		background: #fbf4e6;
+		color: #9e6218;
+		border-color: rgba(180, 114, 34, 0.38);
+	}
+	&.is-status-approved,
+	&.is-status-submitted {
+		opacity: 0.78;
+	}
+
+	.zmp-micro-card-status {
+		font-size: 9.5px;
+		font-weight: 600;
+		opacity: 0.82;
+		padding-left: 4px;
+		border-left: 1px solid currentColor;
+	}
+
+	@media (prefers-color-scheme: dark) {
+		background: #23140b;
+		color: #ff9e64;
+		border-color: rgba(255, 158, 100, 0.42);
+
+		&.is-kind-content-soul {
+			background: #210e19;
+			color: #feacd0;
+			border-color: rgba(254, 172, 208, 0.42);
+		}
+		&.is-kind-publish-preview {
+			background: #0b192c;
+			color: #79a8ff;
+			border-color: rgba(121, 168, 255, 0.38);
+		}
+		&.is-kind-lead-outreach {
+			background: #071e12;
+			color: #00c06f;
+			border-color: rgba(0, 192, 111, 0.38);
+		}
+		&.is-kind-daily-brief {
+			background: #1e1606;
+			color: #fec43f;
+			border-color: rgba(254, 196, 63, 0.4);
+		}
+	}
+}
+
 .zmp-micro-bind {
 	background: #e7eef6;
 	color: #2463ae;

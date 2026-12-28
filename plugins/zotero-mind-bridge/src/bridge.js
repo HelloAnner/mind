@@ -3285,6 +3285,105 @@
 			return { ok: true, open: false };
 		},
 
+		// ---- Mind Multi-Surface Native Cards (/mind/cards/*) ----
+
+		'GET /mind/cards': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let q = req.searchParams;
+			let cards = await mp.listCards({
+				kind: q.get('kind') || '',
+				status: q.get('status') || '',
+				planId: q.get('planId') || '',
+			});
+			return { ok: true, count: cards.length, cardsDir: mp.getCardsDir(), cards };
+		},
+
+		'GET /mind/card': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let id = String(req.searchParams.get('id') || '').trim();
+			if (!id) throw new Error('Missing card id query parameter.');
+			let card = await mp.getCard(id);
+			if (!card) {
+				let e = new Error(`Card not found: "${id}"`);
+				e.status = 404;
+				throw e;
+			}
+			return { ok: true, card };
+		},
+
+		'GET /mind/cards/:id': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let id = String(req.pathParams?.id || '').trim();
+			if (!id) throw new Error('Missing card id.');
+			let card = await mp.getCard(id);
+			if (!card) {
+				let e = new Error(`Card not found: "${id}"`);
+				e.status = 404;
+				throw e;
+			}
+			return { ok: true, card };
+		},
+
+		'POST /mind/cards': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let body = req.data || {};
+			let card = await mp.createCard(body, {
+				actor: String(body.actor || 'cli'),
+				origin: 'api',
+			});
+			return { ok: true, card };
+		},
+
+		'PATCH /mind/cards/:id': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let id = String(req.pathParams?.id || '').trim();
+			if (!id) throw new Error('Missing card id.');
+			let body = req.data || {};
+			let card = await mp.updateCard(id, body, {
+				actor: String(body.actor || 'cli'),
+				origin: 'api',
+			});
+			return { ok: true, card };
+		},
+
+		'POST /mind/cards/:id/respond': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let id = String(req.pathParams?.id || '').trim();
+			if (!id) throw new Error('Missing card id.');
+			let body = req.data || {};
+			let res = await mp.respondCard(id, body, {
+				actor: String(body.actor || 'cli'),
+				origin: 'api',
+			});
+			return res;
+		},
+
+		'POST /mind/cards/:id/open': async (req) => {
+			let cv = Zotero.getMainWindow()?.ZoteroMindCardView;
+			if (!cv) throw new Error('ZoteroMindCardView is not available.');
+			let id = String(req.pathParams?.id || '').trim();
+			if (!id) throw new Error('Missing card id.');
+			return await cv.openCard(id);
+		},
+
+		'DELETE /mind/cards/:id': async (req) => {
+			let mp = Zotero.getMainWindow()?.ZoteroMindPlan;
+			if (!mp) throw new Error('ZoteroMindPlan is not available.');
+			let id = String(req.pathParams?.id || '').trim();
+			if (!id) throw new Error('Missing card id.');
+			let body = req.data || {};
+			return await mp.deleteCard(id, {
+				actor: String(body.actor || 'cli'),
+				origin: 'api',
+			});
+		},
+
 		// ---- Mind Herdr Control Plane (/mind/herdr/* + legacy /mind/orca/* aliases) ----
 
 		'GET /mind/herdr/health': async () => {
@@ -3602,6 +3701,7 @@
 						}
 						let isLibraryWrite = request.method === 'POST'
 							&& !routePath.startsWith('/mind/plan/')
+							&& !routePath.startsWith('/mind/card')
 							&& !routePath.startsWith('/mind/graph/')
 							&& !routePath.startsWith('/mind/reader/')
 							&& !routePath.startsWith('/mind/herdr/')
@@ -3609,7 +3709,9 @@
 						let result = isLibraryWrite
 							? await withLibraryWriteLock(() => handler(request))
 							: await handler(request);
-						if (request.method === 'POST' && routePath.startsWith('/mind/plan/') && routePath !== '/mind/plan/open' && routePath !== '/mind/plan/close') {
+						let isPlanOrCardMutation = (request.method === 'POST' && routePath.startsWith('/mind/plan/') && routePath !== '/mind/plan/open' && routePath !== '/mind/plan/close')
+							|| (request.method === 'POST' && routePath === '/mind/cards/:id/respond' && result?._autoRelayEvent);
+						if (isPlanOrCardMutation) {
 							try {
 								let mo = Zotero.getMainWindow()?.ZoteroMindHerdr || Zotero.getMainWindow()?.ZoteroMindOrca;
 								if (mo?.notifyExternalWrite) {
@@ -3647,6 +3749,9 @@
 								conflicts: e.conflicts,
 								suggestedSlot: e.suggestedSlot,
 							});
+						}
+						if (e?.status === 404) {
+							return jsonResponse(404, { ok: false, error: e.message || 'Not Found' });
 						}
 						let msg = e?.message || String(e);
 						if (/SQLITE_BUSY|database is locked/i.test(msg)) {

@@ -335,6 +335,7 @@ export function loadPlanFile() {
 					docCollection: String(n.docCollection ?? '').trim().split('/').map(s => s.trim()).filter(Boolean).join('/'),
 					orcaTarget: n.orcaTarget && typeof n.orcaTarget === 'object' ? n.orcaTarget : null,
 					orcaRun: n.orcaRun && typeof n.orcaRun === 'object' ? n.orcaRun : null,
+					card: n.card && typeof n.card === 'object' && n.card.id ? n.card : null,
 					rev: Number.isFinite(Number(n.rev)) && Number(n.rev) >= 1 ? Math.round(Number(n.rev)) : 1,
 					updatedBy: String(n.updatedBy || 'ui'),
 				}))

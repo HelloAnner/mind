@@ -250,6 +250,15 @@ Commands:
   plan archive config    Configure auto-archive [--auto on|off] [--days N]
   plan open | close      Open or close the 「我的计划」 board in Zotero UI
 
+  card list              List native interactive cards [--kind decision|content-soul|publish-preview|lead-outreach|daily-brief]
+                         [--status pending|submitted|approved|skipped|deferred] [--plan <planId>]
+  card get <cardId>      Show full card JSON & details
+  card create            Create a native card (--file <json> | --stdin | --title "..." --kind <k> [--plan <planId>] [--summary "..."])
+  card update <cardId>   Update card fields (--file <json> | --stdin | [--title "..."] [--summary "..."] [--status <s>])
+  card respond <cardId>  Submit card response --action <actionId> [--option o1,o2] [--text "..."] [--checked c1,c2]
+  card open <cardId>     Open card in a dedicated native Zotero tab
+  card delete <cardId>   Delete card and unlink from Plan node (alias: rm)
+
 PDF Source Provenance & Revision Workflow (for AI):
   All generated PDF native sources (.tex + figures/*.svg) are stored under ~/Zotero/mind-sources/
   with index ~/Zotero/mind-sources/index.json (never overwrites historical PDFs or sources).
@@ -3208,6 +3217,168 @@ async function main() {
 		}
 
 		throw new Error(`Unknown herdr subcommand: ${action}. Run "zmind --help" for usage.`);
+	}
+
+	// ---- card (Native Multi-Surface Interactive Cards) ----
+	if (cmd === 'card' || cmd === 'cards') {
+		const action = String(sub || 'list').toLowerCase();
+		const kindIconMap = {
+			decision: '🧭 决策卡',
+			'content-soul': '✍️ 创作灵魂卡',
+			'publish-preview': '🚀 发布确认卡',
+			'lead-outreach': '🎯 机会与建联卡',
+			'daily-brief': '⚡ 每日作战卡',
+		};
+
+		if (action === 'list' || action === 'ls') {
+			const query = {};
+			if (flags.kind && flags.kind !== true) query.kind = String(flags.kind);
+			if (flags.status && flags.status !== true) query.status = String(flags.status);
+			if (flags.plan && flags.plan !== true) query.planId = String(flags.plan);
+			const data = await apiRequest('GET', '/mind/cards', { port, query });
+			outputResult(data, asJson, (d) => {
+				console.log(`交互卡片共 ${d.count || 0} 张（目录：${d.cardsDir || '~/Zotero/mind-plan/cards'}）`);
+				for (const c of (d.cards || [])) {
+					const kLabel = kindIconMap[c.kind] || c.kind;
+					console.log(`  [${c.status}] ${kLabel}  ${c.title}  (${c.id})${c.planId ? ` ← plan:${c.planId}` : ''}`);
+				}
+			});
+			return;
+		}
+
+		if (action === 'get' || action === 'show') {
+			const cardId = rest[0];
+			if (!cardId) throw new Error('Usage: zmind card get <cardId>');
+			const data = await apiRequest('GET', `/mind/cards/${encodeURIComponent(cardId)}`, { port });
+			outputResult(data, asJson, (d) => {
+				const c = d.card;
+				console.log(`${kindIconMap[c.kind] || c.kind}  ${c.title}  [${c.status}]`);
+				console.log(`  ID: ${c.id}${c.planId ? ` | Plan: ${c.planId}` : ''}`);
+				if (c.subtitle) console.log(`  副标题: ${c.subtitle}`);
+				if (c.summary) console.log(`  摘要: ${c.summary}`);
+				if (c.options?.length) {
+					console.log(`  选项: ${c.options.map(o => `${o.id}:${o.label}${o.recommended ? '(推荐)' : ''}`).join(' | ')}`);
+				}
+				if (c.actions?.length) {
+					console.log(`  动作: ${c.actions.map(a => `${a.id}(${a.label})`).join(' · ')}`);
+				}
+				if (c.response?.respondedAt) {
+					console.log(`  响应: action=${c.response.actionId} @ ${c.response.respondedAt}${c.response.selectedOptions?.length ? ` options=${c.response.selectedOptions.join(',')}` : ''}`);
+					if (c.response.text) console.log(`  文本: ${c.response.text}`);
+				}
+			});
+			return;
+		}
+
+		if (action === 'create' || action === 'add' || action === 'new') {
+			let payload = {};
+			if (flags.file || flags.stdin) {
+				const rawText = readTextInput(flags);
+				try {
+					payload = JSON.parse(rawText);
+				}
+				catch (err) {
+					throw new Error(`Invalid JSON input for card create: ${err.message}`);
+				}
+			}
+			if (flags.title && flags.title !== true) payload.title = String(flags.title);
+			else if (!payload.title && rest[0]) payload.title = String(rest[0]);
+			if (flags.kind && flags.kind !== true) payload.kind = String(flags.kind);
+			if (flags.plan && flags.plan !== true) payload.planId = String(flags.plan);
+			if (flags.summary && flags.summary !== true) payload.summary = String(flags.summary);
+			if (flags.subtitle && flags.subtitle !== true) payload.subtitle = String(flags.subtitle);
+			if (flags.actor && flags.actor !== true) payload.actor = String(flags.actor);
+			if (!payload.title) {
+				throw new Error('Usage: zmind card create (--file <json> | --stdin | --title "..." --kind <k> [--plan <planId>] [--summary "..."])');
+			}
+			const data = await apiRequest('POST', '/mind/cards', { port, body: payload });
+			outputResult(data, asJson, (d) => {
+				const c = d.card;
+				console.log(`已创建卡片：${kindIconMap[c.kind] || c.kind} ${c.title} (${c.id})${c.planId ? ` → 已关联 Plan ${c.planId}` : ''}`);
+			});
+			return;
+		}
+
+		if (action === 'update' || action === 'edit') {
+			const cardId = rest[0];
+			if (!cardId) throw new Error('Usage: zmind card update <cardId> (--file <json> | --stdin)');
+			let patch = {};
+			if (flags.file || flags.stdin) {
+				const rawText = readTextInput(flags);
+				try {
+					patch = JSON.parse(rawText);
+				}
+				catch (err) {
+					throw new Error(`Invalid JSON input for card update: ${err.message}`);
+				}
+			}
+			if (flags.title && flags.title !== true) patch.title = String(flags.title);
+			if (flags.subtitle && flags.subtitle !== true) patch.subtitle = String(flags.subtitle);
+			if (flags.summary && flags.summary !== true) patch.summary = String(flags.summary);
+			if (flags.status && flags.status !== true) patch.status = String(flags.status);
+			if (flags.kind && flags.kind !== true) patch.kind = String(flags.kind);
+			if (flags.plan && flags.plan !== true) patch.planId = String(flags.plan);
+			if (flags.actor && flags.actor !== true) patch.actor = String(flags.actor);
+			if (!Object.keys(patch).length) {
+				throw new Error('Usage: zmind card update <cardId> (--file <json> | --stdin | [--title "..."] [--summary "..."] [--status <s>])');
+			}
+			const data = await apiRequest('PATCH', `/mind/cards/${encodeURIComponent(cardId)}`, { port, body: patch });
+			outputResult(data, asJson, (d) => {
+				console.log(`已更新卡片：${d.card.title} (${d.card.id}) [${d.card.status}]`);
+			});
+			return;
+		}
+
+		if (action === 'respond' || action === 'reply' || action === 'submit') {
+			const cardId = rest[0];
+			const actionId = flags.action && flags.action !== true ? String(flags.action) : '';
+			if (!cardId || !actionId) {
+				throw new Error('Usage: zmind card respond <cardId> --action <actionId> [--option <o1,o2>] [--text "..."] [--checked <c1,c2>]');
+			}
+			const body = { actionId };
+			if (flags.option && flags.option !== true) {
+				body.selectedOptions = String(flags.option).split(',').map(s => s.trim()).filter(Boolean);
+			}
+			else if (flags.options && flags.options !== true) {
+				body.selectedOptions = String(flags.options).split(',').map(s => s.trim()).filter(Boolean);
+			}
+			if (flags.text !== undefined && flags.text !== true) {
+				body.text = String(flags.text);
+			}
+			if (flags.checked && flags.checked !== true) {
+				body.checkedIds = String(flags.checked).split(',').map(s => s.trim()).filter(Boolean);
+			}
+			if (flags.actor && flags.actor !== true) {
+				body.actor = String(flags.actor);
+			}
+			const data = await apiRequest('POST', `/mind/cards/${encodeURIComponent(cardId)}/respond`, { port, body });
+			outputResult(data, asJson, (d) => {
+				console.log(`已提交响应：${d.card.title} (${d.card.id}) -> ${d.card.status}${d.planCompleted ? `（已同步完成 Plan ${d.card.planId}）` : ''}`);
+			});
+			return;
+		}
+
+		if (action === 'open') {
+			const cardId = rest[0];
+			if (!cardId) throw new Error('Usage: zmind card open <cardId>');
+			const data = await apiRequest('POST', `/mind/cards/${encodeURIComponent(cardId)}/open`, { port, body: {} });
+			outputResult(data, asJson, (d) => {
+				console.log(`已在 Zotero 标签页打开卡片：${d.cardId} (tab=${d.tabId})`);
+			});
+			return;
+		}
+
+		if (action === 'delete' || action === 'rm' || action === 'remove') {
+			const cardId = rest[0];
+			if (!cardId) throw new Error('Usage: zmind card delete <cardId>');
+			const data = await apiRequest('DELETE', `/mind/cards/${encodeURIComponent(cardId)}`, { port });
+			outputResult(data, asJson, (d) => {
+				console.log(d.deleted ? `已删除卡片：${d.id}` : `卡片不存在（已清理关联）：${d.id}`);
+			});
+			return;
+		}
+
+		throw new Error(`Unknown card subcommand: ${action}. Run "zmind --help" for usage.`);
 	}
 
 	throw new Error(`Unknown command: ${cmd}. Run "zmind --help" for usage.`);
