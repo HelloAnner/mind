@@ -647,11 +647,9 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 		if (card.herdr?.repoName) parts.push(card.herdr.repoName);
 		if (card.herdr?.worktree) parts.push(card.herdr.worktree);
 		if (card.pr?.baseBranch || card.pr?.baseCommit) {
-			parts.push(`base ${card.pr.baseBranch || ''}${card.pr.baseCommit ? `@${card.pr.baseCommit}` : ''}`);
+			parts.push(`基于 ${card.pr.baseBranch || ''}${card.pr.baseCommit ? `@${card.pr.baseCommit}` : ''}`);
 		}
-		if (card.pr?.targetBranch) parts.push(`→ ${card.pr.targetBranch}`);
 		if (card.herdr?.agent) parts.push(card.herdr.agent);
-		if (card.herdr?.model) parts.push(card.herdr.model);
 		return parts.join(' · ');
 	}
 
@@ -659,198 +657,174 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 		let card = entry.card;
 		let meta = ZoteroMindPlan.getCardKindMeta(card.kind);
 		let statusInfo = STATUS_META[card.status] || STATUS_META.pending;
-		let codeLabel = card.pr?.code ? `${meta.icon} ${card.pr.code}` : `${meta.icon} ${meta.shortLabel}`;
+		let codeLabel = card.pr?.code ? card.pr.code : meta.shortLabel;
 
-		let leftGroup = h('div', { className: 'zmc-cmd-left' },
-			h('span', { className: `zmc-code-badge is-kind-${card.kind}` }, codeLabel),
-			h('h1', { className: 'zmc-cmd-title', title: card.title }, card.title),
+		let topLeft = h('div', { className: 'zmc-eyebrow-left' },
+			h('span', { className: `zmc-code-tag is-kind-${card.kind}` }, codeLabel),
 			h('span', {
 				className: `zmc-status-pill ${statusInfo.cls}${statusInfo.pulse ? ' is-pulsing' : ''}`,
-			}, `${statusInfo.dot} ${statusInfo.label}`)
+			}, `${statusInfo.dot} ${statusInfo.label}`),
+			card.updatedAt ? h('span', { className: 'zmc-eyebrow-time' }, formatTimeShort(card.updatedAt)) : null
 		);
 
-		let rightTools = h('div', { className: 'zmc-cmd-tools' });
+		let topRight = h('div', { className: 'zmc-eyebrow-tools' });
 		if (card.pr?.prUrl) {
-			let prBtn = h('button', {
-				type: 'button',
-				className: 'zmc-ghost-btn',
-				title: card.pr.prUrl,
-			}, 'PR ↗');
-			prBtn.addEventListener('click', () => {
-				try { Zotero.launchURL(card.pr.prUrl); } catch (_) {}
-			});
-			rightTools.appendChild(prBtn);
+			let prBtn = h('button', { type: 'button', className: 'zmc-text-link', title: card.pr.prUrl }, 'PR ↗');
+			prBtn.addEventListener('click', () => { try { Zotero.launchURL(card.pr.prUrl); } catch (_) {} });
+			topRight.appendChild(prBtn);
 		}
 		if (card.externalUrl) {
-			let extBtn = h('button', {
-				type: 'button',
-				className: 'zmc-ghost-btn',
-				title: card.externalUrl,
-			}, `${card.externalLabel || '原帖'} ↗`);
-			extBtn.addEventListener('click', () => {
-				try { Zotero.launchURL(card.externalUrl); } catch (_) {}
-			});
-			rightTools.appendChild(extBtn);
+			let extBtn = h('button', { type: 'button', className: 'zmc-text-link', title: card.externalUrl }, `${card.externalLabel || '原帖'} ↗`);
+			extBtn.addEventListener('click', () => { try { Zotero.launchURL(card.externalUrl); } catch (_) {} });
+			topRight.appendChild(extBtn);
 		}
 		if (card.planId) {
 			let planBtn = h('button', {
 				type: 'button',
-				className: 'zmc-ghost-btn',
-				title: `在「我的计划」画布定位节点 (${card.planId})`,
-			}, 'Plan ↗');
+				className: 'zmc-text-link',
+				title: `在「我的计划」定位节点 (${card.planId})`,
+			}, '查看 Plan ↗');
 			planBtn.addEventListener('click', () => {
 				void window.ZoteroMindPlanView?.open?.({ focusNodeId: card.planId });
 			});
-			rightTools.appendChild(planBtn);
+			topRight.appendChild(planBtn);
 		}
 		if (entry.draft.nextPendingCard) {
 			let nextCard = entry.draft.nextPendingCard;
-			let nextMeta = ZoteroMindPlan.getCardKindMeta(nextCard.kind);
 			let nextBtn = h('button', {
 				type: 'button',
-				className: 'zmc-ghost-btn is-next',
-				title: `打开下一张待处理卡片（不关闭当前页）：${nextMeta.icon} ${nextCard.title}`,
-			}, '下一张待处理 →');
+				className: 'zmc-text-link is-accent',
+				title: `打开下一张待处理卡片（不关闭当前页）：${nextCard.title}`,
+			}, '下一张 →');
 			nextBtn.addEventListener('click', () => {
-				// NEVER call closeCard(curId) — open next card while keeping current tab intact!
 				void openCard(nextCard.id);
 			});
-			rightTools.appendChild(nextBtn);
+			topRight.appendChild(nextBtn);
 		}
 
-		let row1 = h('div', { className: 'zmc-cmd-row1' }, leftGroup, rightTools);
+		let eyebrow = h('div', { className: 'zmc-eyebrow' }, topLeft, topRight);
+		let titleEl = h('h1', { className: 'zmc-title' }, card.title);
+		let leadEl = card.summary ? h('p', { className: 'zmc-lead' }, card.summary) : null;
 
-		// Row 2: Monospace telemetry + metrics/meta chips
-		let telemetry = buildTelemetryText(card);
-		let metricsChips = [];
+		// Subtle single-line meta + linked docs bar (zero stacked boxes)
+		let metaItems = [];
 		for (let m of (card.metrics || [])) {
-			metricsChips.push(
-				h('span', { className: `zmc-metric-chip${m.tone ? ` is-tone-${m.tone}` : ''}` },
-					m.label ? h('span', { className: 'zmc-metric-k' }, m.label) : null,
-					h('span', { className: 'zmc-metric-v' }, m.value)
+			metaItems.push(
+				h('span', { className: `zmc-meta-item${m.tone ? ` is-tone-${m.tone}` : ''}` },
+					m.label ? h('span', { className: 'zmc-meta-k' }, `${m.label} `) : null,
+					h('span', { className: 'zmc-meta-v' }, m.value)
 				)
 			);
 		}
 		for (let m of (card.meta || [])) {
-			metricsChips.push(
-				h('span', { className: 'zmc-metric-chip' },
-					m.label ? h('span', { className: 'zmc-metric-k' }, m.label) : null,
-					h('span', { className: 'zmc-metric-v' }, m.value)
+			metaItems.push(
+				h('span', { className: 'zmc-meta-item' },
+					m.label ? h('span', { className: 'zmc-meta-k' }, `${m.label} `) : null,
+					h('span', { className: 'zmc-meta-v' }, m.value)
 				)
 			);
 		}
-
-		let row2Children = [];
-		if (telemetry) {
-			row2Children.push(h('span', { className: 'zmc-telemetry-line' }, telemetry));
-		}
-		else if (card.subtitle) {
-			row2Children.push(h('span', { className: 'zmc-subtitle-inline' }, card.subtitle));
-		}
-		if (metricsChips.length) {
-			row2Children.push(h('div', { className: 'zmc-metrics-inline' }, metricsChips));
-		}
-		if (card.updatedAt) {
-			row2Children.push(h('span', { className: 'zmc-cmd-time' }, formatTimeShort(card.updatedAt)));
+		for (let d of (card.linkedDocs || [])) {
+			let docLink = h('button', {
+				type: 'button',
+				className: 'zmc-inline-doc-link',
+				title: `打开 Zotero 文档：${d.title} (${d.key})`,
+			}, `📄 ${d.title || d.key} ↗`);
+			docLink.addEventListener('click', () => {
+				void ZoteroMindPlan.openDocument(d.key);
+			});
+			metaItems.push(docLink);
 		}
 
-		let row2 = row2Children.length ? h('div', { className: 'zmc-cmd-row2' }, row2Children) : null;
-		return h('header', { className: 'zmc-header' }, row1, row2);
+		let metaRow = metaItems.length ? h('div', { className: 'zmc-header-meta' }, metaItems) : null;
+		return h('header', { className: 'zmc-header' }, eyebrow, titleEl, leadEl, metaRow);
 	}
 
-	// ---- Left Column Blocks ----
+	// ---- Editorial Vertical Content Sections (Flat, Zero Nested Boxes) ----
 
 	function renderBaselineBlock(card) {
 		if (!card.completedBaseline?.length) return null;
 		let statusIcon = (st) => (st === 'merged' ? '✓' : (st === 'in_flight' ? '●' : '○'));
-		return h('section', { className: 'zmc-panel zmc-baseline-panel' },
-			h('div', { className: 'zmc-panel-head' },
-				h('h2', { className: 'zmc-panel-title' }, '① 之前已完成（上游基线）'),
-				h('span', { className: 'zmc-panel-badge' }, `${card.completedBaseline.length} 项`)
-			),
-			h('div', { className: 'zmc-baseline-grid' },
+		return h('section', { className: 'zmc-section zmc-baseline-section' },
+			h('h2', { className: 'zmc-sec-heading' }, '之前做完了什么'),
+			h('ul', { className: 'zmc-baseline-list' },
 				card.completedBaseline.map(b =>
-					h('div', { className: `zmc-baseline-row is-${b.status || 'merged'}` },
+					h('li', { className: `zmc-baseline-item is-${b.status || 'merged'}` },
 						h('span', { className: `zmc-base-mark is-${b.status || 'merged'}` }, statusIcon(b.status)),
 						h('span', { className: 'zmc-base-id' }, b.id),
-						h('span', { className: 'zmc-base-summary' }, b.summary)
+						h('span', { className: 'zmc-base-text' }, b.summary)
 					)
 				)
 			)
 		);
 	}
 
-	function renderScopeContrastBlock(card) {
-		let scope = card.scope;
-		if (!scope || (!scope.inScope?.length && !scope.outOfScope?.length)) return null;
-
-		let inPanel = h('div', { className: 'zmc-scope-col is-in-scope' },
-			h('div', { className: 'zmc-scope-head' },
-				h('span', { className: 'zmc-scope-title' }, '本次要做 · In-Scope'),
-				h('span', { className: 'zmc-scope-count' }, String(scope.inScope?.length || 0))
-			),
-			h('div', { className: 'zmc-inscope-list' },
-				(scope.inScope || []).map(item => {
-					let docChip = null;
+	function renderInScopeBlock(card) {
+		let items = card.scope?.inScope || [];
+		if (!items.length) return null;
+		return h('section', { className: 'zmc-section zmc-inscope-section' },
+			h('h2', { className: 'zmc-sec-heading' }, '这次要做什么'),
+			h('ol', { className: 'zmc-do-list' },
+				items.map((item, idx) => {
+					let docLink = null;
 					if (item.docKey || item.docSection) {
-						docChip = h('button', {
+						docLink = h('button', {
 							type: 'button',
-							className: 'zmc-doc-ref-chip',
-							title: item.docKey ? `打开架构母本 (${item.docKey})` : item.docSection,
+							className: 'zmc-subtle-ref',
+							title: item.docKey ? `打开参考文档 (${item.docKey})` : item.docSection,
 						}, `${item.docSection || item.docKey} ↗`);
 						if (item.docKey) {
-							docChip.addEventListener('click', () => {
+							docLink.addEventListener('click', () => {
 								void ZoteroMindPlan.openDocument(item.docKey);
 							});
 						}
 					}
-					return h('div', { className: 'zmc-inscope-item' },
-						h('div', { className: 'zmc-inscope-top' },
-							h('span', { className: 'zmc-inscope-title' }, item.title || '范围项'),
-							docChip
-						),
-						item.paths?.length
-							? h('div', { className: 'zmc-path-list' },
-								item.paths.map(p => h('code', { className: 'zmc-path-pill' }, p))
-							)
-							: null,
-						item.detail ? h('div', { className: 'zmc-inscope-detail' }, item.detail) : null
+					return h('li', { className: 'zmc-do-item' },
+						h('div', { className: 'zmc-do-num' }, String(idx + 1)),
+						h('div', { className: 'zmc-do-body' },
+							h('div', { className: 'zmc-do-head' },
+								h('span', { className: 'zmc-do-title' }, item.title || '改动项'),
+								docLink
+							),
+							item.detail ? h('p', { className: 'zmc-do-detail' }, item.detail) : null,
+							item.paths?.length
+								? h('div', { className: 'zmc-path-row' },
+									item.paths.map(p => h('code', { className: 'zmc-path-tag' }, p))
+								)
+								: null
+						)
 					);
 				})
 			)
 		);
+	}
 
-		let outPanel = h('div', { className: 'zmc-scope-col is-out-scope' },
-			h('div', { className: 'zmc-scope-head' },
-				h('span', { className: 'zmc-scope-title' }, '严格边界 · 绝不做红线'),
-				h('span', { className: 'zmc-scope-count' }, String(scope.outOfScope?.length || 0))
-			),
-			h('ul', { className: 'zmc-redline-list' },
-				(scope.outOfScope || []).map(red =>
-					h('li', { className: 'zmc-redline-item' },
-						h('span', { className: 'zmc-redline-x' }, '✗'),
-						h('span', { className: 'zmc-redline-text' }, red)
+	function renderOutOfScopeBlock(card) {
+		let items = card.scope?.outOfScope || [];
+		if (!items.length) return null;
+		return h('section', { className: 'zmc-section zmc-outscope-section' },
+			h('h2', { className: 'zmc-sec-heading is-warn' }, '这次明确不做（边界）'),
+			h('div', { className: 'zmc-redline-callout' },
+				h('ul', { className: 'zmc-redline-list' },
+					items.map(red =>
+						h('li', { className: 'zmc-redline-item' },
+							h('span', { className: 'zmc-redline-x' }, '×'),
+							h('span', { className: 'zmc-redline-text' }, red)
+						)
 					)
 				)
 			)
 		);
-
-		return h('section', { className: 'zmc-panel zmc-scope-panel' },
-			h('div', { className: 'zmc-panel-head' },
-				h('h2', { className: 'zmc-panel-title' }, '② 本次范围 vs 严格边界红线')
-			),
-			h('div', { className: 'zmc-scope-contrast' }, inPanel, outPanel)
-		);
 	}
 
-	function renderDodBlock(entry, { title = '③ 验收门槛（DoD）', compact = false } = {}) {
+	function renderDodBlock(entry, { title = '怎么算做完' } = {}) {
 		let dod = entry.card.dod || [];
 		if (!dod.length) return null;
 		let total = dod.length;
 		let doneCount = dod.filter(d => entry.draft.dodCheckedIds.has(d.id)).length;
-		let countEl = h('span', { className: 'zmc-panel-badge is-mono' }, `${doneCount}/${total}`);
+		let countEl = h('span', { className: 'zmc-sec-count' }, `${doneCount} / ${total}`);
 
-		let listEl = h('div', { className: `zmc-dod-list${compact ? ' is-compact' : ''}` },
+		let listEl = h('div', { className: 'zmc-dod-list' },
 			dod.map(item => {
 				let checked = entry.draft.dodCheckedIds.has(item.id);
 				let cb = h('input', {
@@ -870,7 +844,7 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 					else entry.draft.dodCheckedIds.delete(item.id);
 					row.classList.toggle('is-checked', cb.checked);
 					let cur = dod.filter(x => entry.draft.dodCheckedIds.has(x.id)).length;
-					countEl.textContent = `${cur}/${total}`;
+					countEl.textContent = `${cur} / ${total}`;
 					try {
 						await ZoteroMindPlan.updateCard(entry.card.id, {
 							dodCheckedIds: [...entry.draft.dodCheckedIds],
@@ -878,16 +852,16 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 					}
 					catch (err) {
 						Zotero.logError(err);
-						showToast(entry, `保存 DoD 勾选失败：${err.message || err}`);
+						showToast(entry, `保存勾选失败：${err.message || err}`);
 					}
 				});
 				return row;
 			})
 		);
 
-		return h('section', { className: `zmc-panel zmc-dod-panel${compact ? ' is-compact' : ''}` },
-			h('div', { className: 'zmc-panel-head' },
-				h('h2', { className: 'zmc-panel-title' }, title),
+		return h('section', { className: 'zmc-section zmc-dod-section' },
+			h('div', { className: 'zmc-sec-head-row' },
+				h('h2', { className: 'zmc-sec-heading' }, title),
 				countEl
 			),
 			listEl
@@ -1174,17 +1148,17 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 		return null;
 	}
 
-	function renderLeftColumn(entry) {
+	function renderBodyFlow(entry) {
 		let card = entry.card;
-		let col = h('main', { className: 'zmc-main' });
+		let body = h('main', { className: 'zmc-flow' });
 
 		// Phase Switcher for content-soul (and legacy publish-preview)
 		if (card.kind === 'content-soul' || card.kind === 'publish-preview') {
 			let curPhase = entry.draft.activePhase || (card.kind === 'publish-preview' ? 'preview' : 'soul');
 			let phaseBar = h('div', { className: 'zmc-phase-switcher' },
 				[
-					{ id: 'soul', label: '阶段 1：写入灵魂' },
-					{ id: 'preview', label: `阶段 2：多平台终审${card.platforms?.length ? ` (${card.platforms.length})` : ''}` },
+					{ id: 'soul', label: '阶段 1 · 写核心观点' },
+					{ id: 'preview', label: `阶段 2 · 多平台终审${card.platforms?.length ? ` (${card.platforms.length})` : ''}` },
 				].map(ph => {
 					let btn = h('button', {
 						type: 'button',
@@ -1197,93 +1171,61 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 					return btn;
 				})
 			);
-			col.appendChild(phaseBar);
+			body.appendChild(phaseBar);
 		}
 
-		if (card.summary) {
-			col.appendChild(h('div', { className: 'zmc-summary' }, card.summary));
-		}
-
-		// PR-Launch signature blocks
 		let baseBlock = renderBaselineBlock(card);
-		if (baseBlock) col.appendChild(baseBlock);
+		if (baseBlock) body.appendChild(baseBlock);
 
-		let scopeBlock = renderScopeContrastBlock(card);
-		if (scopeBlock) col.appendChild(scopeBlock);
+		let inScopeBlock = renderInScopeBlock(card);
+		if (inScopeBlock) body.appendChild(inScopeBlock);
 
-		// Decision comparison matrix + interactive options
+		let outScopeBlock = renderOutOfScopeBlock(card);
+		if (outScopeBlock) body.appendChild(outScopeBlock);
+
 		let matrixBlock = renderComparisonMatrix(card);
-		if (matrixBlock) col.appendChild(matrixBlock);
+		if (matrixBlock) body.appendChild(matrixBlock);
 
 		let optBlock = renderOptionsPanel(entry);
-		if (optBlock) col.appendChild(optBlock);
+		if (optBlock) body.appendChild(optBlock);
 
-		// Content-Soul Phase 2 multi-platform preview
 		if ((card.kind === 'content-soul' || card.kind === 'publish-preview') && entry.draft.activePhase === 'preview') {
-			col.appendChild(renderPlatformsPreview(entry));
+			body.appendChild(renderPlatformsPreview(entry));
 		}
 
-		// Lead-outreach direct external action callout
-		if (card.kind === 'lead-outreach' && card.externalUrl) {
-			let openExtBtn = h('button', {
-				type: 'button',
-				className: 'zmc-link-btn',
-				title: card.externalUrl,
-			}, `↗ ${card.externalLabel || '打开原帖 / 机会页面'}`);
-			openExtBtn.addEventListener('click', () => {
-				try { Zotero.launchURL(card.externalUrl); } catch (_) {}
-			});
-			col.appendChild(openExtBtn);
-		}
+		let dodBlock = renderDodBlock(entry, { title: '怎么算做完' });
+		if (dodBlock) body.appendChild(dodBlock);
 
-		// DoD block (in left column for pr-launch & general cards; in preview phase also shown compactly on right)
-		if (card.dod?.length && !((card.kind === 'content-soul' || card.kind === 'publish-preview') && entry.draft.activePhase === 'preview')) {
-			let dodTitle = card.kind === 'pr-launch' ? '③ 验收门槛（DoD）' : '验收门槛（DoD）';
-			let dodBlock = renderDodBlock(entry, { title: dodTitle });
-			if (dodBlock) col.appendChild(dodBlock);
-		}
-
-		// Generic sections (bullets / tables / checklist / media / links)
 		for (let sec of (card.sections || [])) {
 			let rendered = renderSection(entry, sec);
-			if (rendered) col.appendChild(rendered);
+			if (rendered) body.appendChild(rendered);
 		}
 
-		if (!col.childElementCount) {
-			col.appendChild(h('div', { className: 'zmc-empty-note' }, '此卡片暂无额外正文区，请在右侧操作台完成确认或发射。'));
-		}
-		return col;
+		return body;
 	}
 
-	// ---- Right Sticky Column (Mission Control & Live Herdr Panel) ----
+	// ---- Bottom Decision & Execution Dock (Always at Bottom, Spacious, Zero Truncation) ----
 
-	function renderTargetBox(entry) {
+	function renderCompactTargetStrip(entry) {
 		let card = entry.card;
 		if (!card.herdr) return null;
 		let ov = entry.draft.targetOverride || {};
 		let effEnv = ov.env || card.herdr.env || '1002';
-		let effRepo = card.herdr.repoName || '—';
-		let effWt = ov.worktree || card.herdr.worktree || '—';
-		let effBranch = ov.branch || card.herdr.branch || card.pr?.targetBranch || '—';
+		let effRepo = card.herdr.repoName || '';
+		let effWt = ov.worktree || card.herdr.worktree || '';
+		let effBranch = ov.branch || card.herdr.branch || card.pr?.targetBranch || '';
 		let effAgent = card.herdr.agent || 'agy';
-		let effModel = card.herdr.model ? `${effAgent} · ${card.herdr.model}` : effAgent;
+
+		let summaryParts = [effEnv, effRepo, effWt, effBranch, effAgent].filter(Boolean);
 
 		let toggleBtn = h('button', {
 			type: 'button',
-			className: 'zmc-mini-link',
-		}, entry.draft.showTargetEdit ? '收起' : '微调');
+			className: 'zmc-text-link',
+		}, entry.draft.showTargetEdit ? '收起配置 ▴' : '修改目标 ▾');
 		toggleBtn.addEventListener('click', () => {
 			entry.draft.showTargetEdit = !entry.draft.showTargetEdit;
 			renderCardIntoEntry(entry);
 		});
-
-		let kvRows = [
-			['环境', effEnv],
-			['仓库', effRepo],
-			['工作树', effWt],
-			['分支', effBranch],
-			['Agent', effModel],
-		];
 
 		let editPanel = null;
 		if (entry.draft.showTargetEdit) {
@@ -1302,43 +1244,35 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 					inp
 				);
 			};
-			editPanel = h('div', { className: 'zmc-target-edit' },
-				makeInput('环境 (env)', 'env', '1002 / local'),
-				makeInput('工作树 (worktree)', 'worktree', 'wt-fx-pr-e'),
-				makeInput('分支 (branch)', 'branch', 'feat/pr-e'),
-				makeInput('路径 (worktreePath)', 'worktreePath', '/Users/anner/...')
+			editPanel = h('div', { className: 'zmc-target-edit-grid' },
+				makeInput('机器环境', 'env', '1002 / local'),
+				makeInput('Worktree', 'worktree', 'wt-fx-pr-g1'),
+				makeInput('目标分支', 'branch', 'feat/...'),
+				makeInput('目录路径', 'worktreePath', '/Users/anner/...')
 			);
 		}
 
-		return h('div', { className: 'zmc-rail-card zmc-target-box' },
-			h('div', { className: 'zmc-rail-head' },
-				h('span', { className: 'zmc-rail-title' }, '执行目标'),
+		return h('div', { className: 'zmc-dock-target' },
+			h('div', { className: 'zmc-dock-target-line' },
+				h('span', { className: 'zmc-dock-target-k' }, '执行环境'),
+				h('code', { className: 'zmc-dock-target-v', title: summaryParts.join(' · ') }, summaryParts.join(' · ')),
 				toggleBtn
-			),
-			h('div', { className: 'zmc-kv-grid' },
-				kvRows.map(([k, v]) =>
-					h('div', { className: 'zmc-kv-cell' },
-						h('span', { className: 'zmc-kv-k' }, k),
-						h('span', { className: 'zmc-kv-v', title: v }, v)
-					)
-				)
 			),
 			editPanel
 		);
 	}
 
-	function renderLiveHerdrPanel(entry, runState) {
+	function renderLiveHerdrStrip(entry, runState) {
 		let rMeta = RUN_STATE_META[runState.status] || RUN_STATE_META.working;
 		let locParts = [runState.env || entry.card.herdr?.env || '1002'];
-		if (runState.workspaceId) locParts.push(`ws:${runState.workspaceId.slice(0, 8)}`);
-		if (runState.tabId) locParts.push(`tab:${runState.tabId.slice(0, 8)}`);
-		else if (runState.paneId) locParts.push(`pane:${runState.paneId.slice(0, 8)}`);
+		if (runState.workspaceId) locParts.push(runState.workspaceId);
+		if (runState.tabId) locParts.push(runState.tabId);
+		else if (runState.paneId) locParts.push(runState.paneId);
 		let elapsed = formatElapsed(runState.startedAt || runState.updatedAt);
 
 		let openBtn = h('button', {
 			type: 'button',
-			className: 'zmc-primary-btn is-herdr-open',
-			title: '聚焦 Herdr 会话标签页 (⌘O)',
+			className: 'zmc-btn-primary is-herdr',
 		},
 			h('span', null, '↗ 在 Herdr 中打开'),
 			h('kbd', { className: 'zmc-kbd' }, '⌘O')
@@ -1348,8 +1282,9 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 		let followInput = h('input', {
 			type: 'text',
 			className: 'zmc-followup-input',
-			placeholder: '给运行中的 Herdr 发一句补充指令…',
+			placeholder: '直接给运行中的 Herdr 发一句补充指示…',
 			value: entry.draft.followupText || '',
+			disabled: !!entry.draft.sendingFollowup,
 		});
 		followInput.addEventListener('input', () => {
 			entry.draft.followupText = followInput.value;
@@ -1363,351 +1298,249 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 
 		let sendBtn = h('button', {
 			type: 'button',
-			className: 'zmc-followup-send',
+			className: 'zmc-btn-subtle',
 			disabled: !!entry.draft.sendingFollowup,
 		}, entry.draft.sendingFollowup ? '发送中…' : '发送');
 		sendBtn.addEventListener('click', () => void handleSendFollowup(entry));
 
 		let relaunchBtn = h('button', {
 			type: 'button',
-			className: 'zmc-sec-btn',
+			className: 'zmc-btn-ghost',
 			disabled: !!entry.draft.submitting,
-			title: '开启全新 Herdr 会话重新发射本卡片',
-		}, '↻ 重新发射');
+		}, '重新发射');
 		relaunchBtn.addEventListener('click', () => void handleLaunchHerdr(entry, { actionId: 'launch', forceNew: true }));
 
 		let doneBtn = h('button', {
 			type: 'button',
-			className: 'zmc-sec-btn is-done-btn',
+			className: 'zmc-btn-done',
 			disabled: !!entry.draft.submitting || entry.card.status === 'done',
-			title: '标记卡片与关联 Plan 已完成（不会关闭本标签页）',
-		}, entry.card.status === 'done' ? '✓ 已完成' : '✓ 标记卡片完成');
+		}, entry.card.status === 'done' ? '✓ 已完成' : '✓ 已完成并勾 Plan');
 		doneBtn.addEventListener('click', () => void handleMarkCardDone(entry));
 
 		let snippetText = String(runState.lastSnippet || runState.error || '').trim()
-			|| (rMeta.pulse ? 'Agent 正在执行，等待输出摘要…' : '本轮会话已就绪，可发追问或打开 Herdr 查看详情');
+			|| (rMeta.pulse ? 'Agent 正在执行中…' : '会话运行就绪，可发追问或打开 Herdr 查看');
 
-		return h('div', { className: `zmc-rail-card zmc-herdr-live ${rMeta.cls}` },
-			h('div', { className: 'zmc-live-head' },
+		return h('div', { className: `zmc-herdr-live ${rMeta.cls}` },
+			h('div', { className: 'zmc-live-top' },
 				h('div', { className: 'zmc-live-status-wrap' },
 					h('span', { className: `zmc-live-dot ${rMeta.cls}${rMeta.pulse ? ' is-pulsing' : ''}` }),
-					h('span', { className: `zmc-live-state ${rMeta.cls}` }, rMeta.label)
+					h('span', { className: `zmc-live-state ${rMeta.cls}` }, rMeta.label),
+					h('span', { className: 'zmc-live-loc' }, locParts.join(' · '))
 				),
 				elapsed ? h('span', { className: 'zmc-live-elapsed' }, elapsed) : null
 			),
-			h('div', { className: 'zmc-live-loc' }, locParts.join(' · ')),
 			h('div', { className: 'zmc-live-snippet', title: snippetText }, snippetText),
-			openBtn,
-			h('div', { className: 'zmc-followup-row' }, followInput, sendBtn),
-			h('div', { className: 'zmc-sec-row' }, relaunchBtn, doneBtn)
+			h('div', { className: 'zmc-live-controls' },
+				openBtn,
+				doneBtn,
+				relaunchBtn
+			),
+			h('div', { className: 'zmc-followup-row' }, followInput, sendBtn)
 		);
 	}
 
-	function renderControlsCard(entry, runState) {
+	function renderBottomDecisionDock(entry) {
 		let card = entry.card;
+		let runState = getLiveRunState(card);
 		let isSoulPhase = (card.kind === 'content-soul' || card.kind === 'publish-preview') && entry.draft.activePhase === 'soul';
 		let isPreviewPhase = (card.kind === 'content-soul' || card.kind === 'publish-preview') && entry.draft.activePhase === 'preview';
 
-		let box = h('div', { className: 'zmc-rail-card zmc-controls-box' });
+		let dock = h('footer', { className: 'zmc-decision-dock' });
 
-		// Multi-field human soul inputs for content-soul phase 1
-		if (isSoulPhase && card.soulFields?.length) {
-			box.appendChild(
-				h('div', { className: 'zmc-soul-banner' }, '✨ 灵魂直出：原文交付，严禁 AI 改写或洗稿')
-			);
-			for (let sf of card.soulFields) {
-				let curVal = entry.draft.soulValues.get(sf.id) ?? sf.value ?? '';
-				let cnt = h('span', { className: 'zmc-char-cnt' }, `${curVal.length} 字`);
-				let ta = h('textarea', {
-					className: 'zmc-textarea is-soul-field',
-					rows: 3,
-					placeholder: sf.placeholder || `填写 ${sf.label}…`,
-					value: curVal,
+		// Compact 1-line Herdr target strip (collapsed by default)
+		let targetStrip = renderCompactTargetStrip(entry);
+		if (targetStrip) dock.appendChild(targetStrip);
+
+		// Live Herdr status & follow-up controls if active
+		if (runState.hasRun) {
+			dock.appendChild(renderLiveHerdrStrip(entry, runState));
+		}
+
+		// Show pre-launch / decision / soul / outreach inputs & action bar
+		if (!runState.hasRun || card.kind !== 'pr-launch') {
+			// Soul multi-field editor
+			if (isSoulPhase && card.soulFields?.length) {
+				dock.appendChild(h('div', { className: 'zmc-soul-note' }, '写下你自己的原话，AI 排版时一字不改'));
+				for (let sf of card.soulFields) {
+					let curVal = entry.draft.soulValues.get(sf.id) ?? sf.value ?? '';
+					let cnt = h('span', { className: 'zmc-char-cnt' }, `${curVal.length} 字`);
+					let ta = h('textarea', {
+						className: 'zmc-textarea',
+						rows: 3,
+						placeholder: sf.placeholder || `填写 ${sf.label}…`,
+						value: curVal,
+					});
+					ta.value = curVal;
+					ta.addEventListener('input', () => {
+						entry.draft.soulValues.set(sf.id, ta.value);
+						cnt.textContent = `${ta.value.length} 字`;
+					});
+					dock.appendChild(
+						h('div', { className: 'zmc-field-group' },
+							h('div', { className: 'zmc-field-head' },
+								h('label', { className: 'zmc-field-label' }, sf.label, sf.required ? h('span', { className: 'zmc-req' }, ' *') : null),
+								cnt
+							),
+							ta
+						)
+					);
+				}
+			}
+
+			// Single spacious editor
+			let showSingleEditor = !(isSoulPhase && card.soulFields?.length) && (card.editor || card.kind === 'pr-launch');
+			let textareaEl = null;
+			if (showSingleEditor) {
+				let labelText = card.kind === 'pr-launch'
+					? '补充要求或完成备注（可选）'
+					: (card.editor?.label || '补充说明（可选）');
+				let placeholderText = card.kind === 'pr-launch'
+					? '要发给 Herdr 的额外要求，或者已完成时的 PR 链接 / 备注…'
+					: (card.editor?.placeholder || '写下你的备注…');
+				let charCountEl = h('span', { className: 'zmc-char-cnt' }, `${(entry.draft.text || '').length} 字`);
+				textareaEl = h('textarea', {
+					className: 'zmc-textarea',
+					rows: card.kind === 'lead-outreach' ? 5 : 3,
+					placeholder: placeholderText,
+					value: entry.draft.text || '',
 				});
-				ta.addEventListener('input', () => {
-					entry.draft.soulValues.set(sf.id, ta.value);
-					cnt.textContent = `${ta.value.length} 字`;
+				textareaEl.value = entry.draft.text || '';
+				textareaEl.addEventListener('input', () => {
+					entry.draft.text = textareaEl.value;
+					entry.draft.textDirty = true;
+					charCountEl.textContent = `${textareaEl.value.length} 字`;
 				});
-				box.appendChild(
+
+				let headRight = h('div', { className: 'zmc-field-head-right' }, charCountEl);
+				if (card.kind === 'lead-outreach' || card.editor?.copyable) {
+					let copyBtn = h('button', { type: 'button', className: 'zmc-text-link' }, card.externalUrl ? '📋 复制并打开原帖 ↗' : '📋 复制话术');
+					copyBtn.addEventListener('click', async () => {
+						let txt = String(textareaEl.value || '').trim();
+						if (txt) await copyTextToClipboard(txt);
+						if (card.externalUrl) { try { Zotero.launchURL(card.externalUrl); } catch (_) {} }
+						showToast(entry, txt ? '已复制内容' : '暂无可复制内容');
+					});
+					headRight.appendChild(copyBtn);
+				}
+				if (isPreviewPhase && card.platforms?.length) {
+					let copyCurBtn = h('button', { type: 'button', className: 'zmc-text-link' }, '📋 复制当前平台正文');
+					copyCurBtn.addEventListener('click', async () => {
+						let p = card.platforms.find(x => x.id === entry.draft.activePlatformId) || card.platforms[0];
+						if (!p) return;
+						let full = [p.title, p.body, p.tags?.map(t => (t.startsWith('#') ? t : `#${t}`)).join(' ')].filter(Boolean).join('\n\n');
+						let ok = await copyTextToClipboard(full);
+						showToast(entry, ok ? `已复制「${p.name}」正文` : '复制失败');
+					});
+					headRight.appendChild(copyCurBtn);
+				}
+
+				dock.appendChild(
 					h('div', { className: 'zmc-field-group' },
 						h('div', { className: 'zmc-field-head' },
-							h('label', { className: 'zmc-field-label' },
-								sf.label,
-								sf.required ? h('span', { className: 'zmc-req' }, ' *') : null
-							),
-							cnt
+							h('label', { className: 'zmc-field-label' }, labelText),
+							headRight
 						),
-						ta
+						textareaEl
+					)
+				);
+			}
+
+			// Actions bar: Left = [Primary CTA] + [✓ 已完成并勾 Plan] | Right = [仅确认] [暂缓] [跳过]
+			let actions = card.actions || [];
+			let primaryAct = actions.find(a => a.style === 'primary') || actions[0] || null;
+			let otherActs = actions.filter(a => a !== primaryAct && a.id !== 'done' && a.style !== 'done');
+			let doneAct = actions.find(a => a.id === 'done' || a.style === 'done')
+				|| { id: 'done', label: '✓ 已完成并勾 Plan', style: 'done', status: 'done', completesPlan: true };
+
+			let primaryLabel = primaryAct?.label || '确认';
+			let primaryFn = null;
+			if (card.kind === 'pr-launch') {
+				primaryLabel = '⚡ 确认并在 Herdr 启动';
+				primaryFn = () => handleLaunchHerdr(entry, { actionId: primaryAct?.id || 'launch' });
+			}
+			else if (card.kind === 'decision') {
+				if (card.herdr) {
+					primaryLabel = '⚡ 拍板并在 Herdr 启动';
+					primaryFn = () => handleLaunchHerdr(entry, { actionId: primaryAct?.id || 'approve' });
+				}
+				else {
+					primaryLabel = `✓ ${primaryAct?.label || '拍板确认'}`;
+					primaryFn = () => handleRespondAction(entry, primaryAct || { id: 'approve', label: '拍板确认', style: 'primary', status: 'approved', completesPlan: true }, { textareaEl });
+				}
+			}
+			else if (card.kind === 'lead-outreach') {
+				primaryLabel = `✓ ${primaryAct?.label || '标记已建联'}`;
+				primaryFn = () => handleRespondAction(entry, primaryAct || { id: 'contacted', label: '标记已建联', style: 'primary', status: 'approved', completesPlan: true }, { textareaEl });
+			}
+			else if (isSoulPhase) {
+				primaryLabel = card.herdr ? '⚡ 锁定观点并派发排版' : '✓ 锁定观点';
+				primaryFn = card.herdr
+					? () => handleLaunchHerdr(entry, { actionId: primaryAct?.id || 'submit' })
+					: () => handleRespondAction(entry, primaryAct || { id: 'submit', label: '锁定观点', style: 'primary', status: 'submitted', completesPlan: true }, { textareaEl });
+			}
+			else if (isPreviewPhase) {
+				primaryLabel = '🚀 确认零改写发布';
+				primaryFn = () => handleRespondAction(entry, primaryAct || { id: 'approve', label: '确认零改写发布', style: 'primary', status: 'approved', completesPlan: true }, { textareaEl });
+			}
+			else if (primaryAct) {
+				primaryFn = () => handleRespondAction(entry, primaryAct, { textareaEl });
+			}
+
+			if (!runState.hasRun && primaryFn) entry._primaryHandler = primaryFn;
+
+			let leftBtns = [];
+			if (primaryFn) {
+				let pBtn = h('button', {
+					type: 'button',
+					className: 'zmc-btn-primary',
+					disabled: !!entry.draft.submitting,
+				},
+					h('span', null, entry.draft.submitting ? '正在处理…' : primaryLabel),
+					h('kbd', { className: 'zmc-kbd' }, '⌘↵')
+				);
+				pBtn.addEventListener('click', () => void primaryFn());
+				leftBtns.push(pBtn);
+			}
+
+			let doneBtn = h('button', {
+				type: 'button',
+				className: 'zmc-btn-done',
+				title: '任务已完成：标记本卡完成并直接勾选关联 Plan（不关闭本页）',
+				disabled: !!entry.draft.submitting || card.status === 'done',
+			}, card.status === 'done' ? '✓ 已完成' : '✓ 已完成并勾 Plan');
+			doneBtn.addEventListener('click', () => void handleRespondAction(entry, doneAct, { textareaEl }));
+			leftBtns.push(doneBtn);
+
+			let rightBtns = otherActs.map(act => {
+				let shortLabel = act.label === '仅确认不启动' ? '仅确认' : act.label;
+				let sBtn = h('button', {
+					type: 'button',
+					className: `zmc-btn-ghost${act.style === 'danger' ? ' is-danger' : ''}`,
+					disabled: !!entry.draft.submitting,
+				}, shortLabel);
+				sBtn.addEventListener('click', () => void handleRespondAction(entry, act, { textareaEl }));
+				return sBtn;
+			});
+
+			dock.appendChild(
+				h('div', { className: 'zmc-dock-actions' },
+					h('div', { className: 'zmc-dock-actions-left' }, leftBtns),
+					rightBtns.length ? h('div', { className: 'zmc-dock-actions-right' }, rightBtns) : null
+				)
+			);
+
+			if (card.response?.respondedAt) {
+				let actObj = actions.find(a => a.id === card.response.actionId);
+				let statusInfo = STATUS_META[card.status] || STATUS_META.pending;
+				dock.appendChild(
+					h('div', { className: 'zmc-receipt' },
+						`上次记录：${actObj ? actObj.label : (card.response.actionId === 'done' ? '已完成' : statusInfo.label)} · ${formatTimeShort(card.response.respondedAt)}`
 					)
 				);
 			}
 		}
 
-		// Preview phase compact DoD checklist
-		if (isPreviewPhase && card.dod?.length) {
-			let compactDod = renderDodBlock(entry, { title: '发布前终审核对', compact: true });
-			if (compactDod) box.appendChild(compactDod);
-		}
-
-		// Main textarea (for pr-launch constraints, lead-outreach draft, decision note, or content-soul fallback)
-		let textareaEl = null;
-		let showTextarea = Boolean(card.editor)
-			|| card.kind === 'pr-launch'
-			|| card.kind === 'decision'
-			|| card.kind === 'lead-outreach'
-			|| (isSoulPhase && !card.soulFields?.length);
-
-		if (showTextarea && !isPreviewPhase) {
-			let labelText = card.editor?.label
-				|| (card.kind === 'pr-launch'
-					? '补充约束 / 边界微调'
-					: (card.kind === 'lead-outreach'
-						? '真人建联话术'
-						: (card.kind === 'decision' ? '拍板附言 / 补充约束' : '你的核心观点（原声直出）')));
-			let placeholderText = card.editor?.placeholder
-				|| (card.kind === 'pr-launch'
-					? '补充约束 / 边界微调（可选，自动拼入 Herdr Prompt）'
-					: (card.kind === 'lead-outreach'
-						? '手写破冰话术（严禁 AI 群发）…'
-						: '可选：写下补充约束或理由…'));
-
-			let charCnt = h('span', { className: 'zmc-char-cnt' }, `${entry.draft.text.length} 字`);
-			textareaEl = h('textarea', {
-				className: 'zmc-textarea',
-				rows: card.kind === 'lead-outreach' || isSoulPhase ? 5 : 3,
-				placeholder: placeholderText,
-				value: entry.draft.text,
-			});
-			textareaEl.addEventListener('input', () => {
-				entry.draft.text = textareaEl.value;
-				entry.draft.textDirty = true;
-				charCnt.textContent = `${entry.draft.text.length} 字`;
-			});
-
-			let headRight = h('div', { className: 'zmc-field-tools' }, charCnt);
-			if (card.editor?.copyable || card.kind === 'lead-outreach') {
-				let copyBtn = h('button', {
-					type: 'button',
-					className: 'zmc-mini-link',
-					title: '复制话术到剪贴板',
-				}, '📋 复制');
-				copyBtn.addEventListener('click', async () => {
-					if (!textareaEl.value.trim()) {
-						showToast(entry, '暂无可复制文本');
-						return;
-					}
-					let ok = await copyTextToClipboard(textareaEl.value);
-					showToast(entry, ok ? '已复制到剪贴板' : '复制失败');
-				});
-				headRight.appendChild(copyBtn);
-			}
-
-			box.appendChild(
-				h('div', { className: 'zmc-field-group' },
-					h('div', { className: 'zmc-field-head' },
-						h('label', { className: 'zmc-field-label' },
-							labelText,
-							card.editor?.required ? h('span', { className: 'zmc-req' }, ' *') : null
-						),
-						headRight
-					),
-					textareaEl
-				)
-			);
-		}
-
-		// Primary & secondary actions (tailored by kind & phase)
-		let actions = card.actions || [];
-		let primaryAct = actions.find(a => a.style === 'primary') || actions[0] || null;
-		let secondaryActs = actions.filter(a => a !== primaryAct);
-		if (!secondaryActs.some(a => a.id === 'done') && primaryAct?.id !== 'done') {
-			secondaryActs = [
-				...secondaryActs,
-				{ id: 'done', label: '✓ 已完成', style: 'done', status: 'done', completesPlan: true },
-			];
-		}
-
-		// Determine primary action label + handler
-		let primaryLabel = primaryAct?.label || '确认';
-		let primaryFn = null;
-
-		if (card.kind === 'pr-launch') {
-			primaryLabel = '⚡ 确认边界并在 Herdr 启动';
-			primaryFn = () => handleLaunchHerdr(entry, { actionId: primaryAct?.id || 'launch' });
-		}
-		else if (card.kind === 'decision') {
-			if (card.herdr) {
-				primaryLabel = '⚡ 拍板并在 Herdr 启动';
-				primaryFn = () => handleLaunchHerdr(entry, { actionId: primaryAct?.id || 'approve' });
-			}
-			else {
-				primaryLabel = `✓ ${primaryAct?.label || '拍板确认'}`;
-				primaryFn = () => handleRespondAction(entry, primaryAct || { id: 'approve', label: '拍板确认', style: 'primary', status: 'approved', completesPlan: true }, { textareaEl });
-			}
-		}
-		else if (card.kind === 'lead-outreach') {
-			primaryLabel = `✓ ${primaryAct?.label || '标记已建联'}`;
-			primaryFn = () => handleRespondAction(entry, primaryAct || { id: 'contacted', label: '标记已建联', style: 'primary', status: 'approved', completesPlan: true }, { textareaEl });
-		}
-		else if (isSoulPhase) {
-			if (card.herdr) {
-				primaryLabel = '⚡ 锁定灵魂并派发排版';
-				primaryFn = () => handleLaunchHerdr(entry, { actionId: primaryAct?.id || 'submit' });
-			}
-			else {
-				primaryLabel = `✓ ${primaryAct?.label || '锁定灵魂'}`;
-				primaryFn = () => handleRespondAction(entry, primaryAct || { id: 'submit', label: '锁定灵魂', style: 'primary', status: 'submitted', completesPlan: true }, { textareaEl });
-			}
-		}
-		else if (isPreviewPhase) {
-			primaryLabel = '🚀 确认零改写发布/预填';
-			primaryFn = () => handleRespondAction(entry, primaryAct || { id: 'approve', label: '确认零改写发布/预填', style: 'primary', status: 'approved', completesPlan: true }, { textareaEl });
-		}
-		else if (primaryAct) {
-			primaryFn = () => handleRespondAction(entry, primaryAct, { textareaEl });
-		}
-
-		// Register Cmd+Enter primary handler on entry (unless a live Herdr panel already owns it)
-		if (!runState.hasRun && primaryFn) {
-			entry._primaryHandler = primaryFn;
-		}
-		else if (!entry._primaryHandler && primaryFn) {
-			entry._primaryHandler = primaryFn;
-		}
-
-		// Lead-outreach quick copy & open URL combo button
-		if (card.kind === 'lead-outreach') {
-			let comboBtn = h('button', {
-				type: 'button',
-				className: 'zmc-sec-btn is-full',
-			}, card.externalUrl ? '📋 复制话术并打开原帖 ↗' : '📋 复制建联话术');
-			comboBtn.addEventListener('click', async () => {
-				let txt = String(entry.draft.text || '').trim();
-				if (txt) await copyTextToClipboard(txt);
-				if (card.externalUrl) {
-					try { Zotero.launchURL(card.externalUrl); } catch (_) {}
-				}
-				showToast(entry, txt ? '已复制话术' + (card.externalUrl ? '并打开原帖' : '') : '已打开原帖');
-			});
-			box.appendChild(comboBtn);
-		}
-
-		// Preview phase quick copy active platform body
-		if (isPreviewPhase && card.platforms?.length) {
-			let copyCurBtn = h('button', {
-				type: 'button',
-				className: 'zmc-sec-btn is-full',
-			}, '📋 复制当前平台正文');
-			copyCurBtn.addEventListener('click', async () => {
-				let p = card.platforms.find(x => x.id === entry.draft.activePlatformId) || card.platforms[0];
-				if (!p) return;
-				let full = [p.title, p.body, p.tags?.map(t => (t.startsWith('#') ? t : `#${t}`)).join(' ')].filter(Boolean).join('\n\n');
-				let ok = await copyTextToClipboard(full);
-				showToast(entry, ok ? `已复制「${p.name}」正文` : '复制失败');
-			});
-			box.appendChild(copyCurBtn);
-		}
-
-		// Full-width Anthropic Clay primary CTA
-		if (primaryFn) {
-			let pBtn = h('button', {
-				type: 'button',
-				className: 'zmc-primary-btn',
-				disabled: !!entry.draft.submitting,
-			},
-				h('span', null, entry.draft.submitting ? '正在提交…' : primaryLabel),
-				h('kbd', { className: 'zmc-kbd' }, '⌘↵')
-			);
-			pBtn.addEventListener('click', () => void primaryFn());
-			box.appendChild(pBtn);
-		}
-
-		// Secondary compact row
-		if (secondaryActs.length) {
-			box.appendChild(
-				h('div', { className: 'zmc-sec-row' },
-					secondaryActs.map(act => {
-						let isDoneAct = act.id === 'done' || act.style === 'done';
-						let extraCls = act.style === 'danger'
-							? ' is-danger'
-							: (isDoneAct ? ' is-done-btn' : '');
-						let sBtn = h('button', {
-							type: 'button',
-							className: `zmc-sec-btn${extraCls}`,
-							title: isDoneAct
-								? '任务已完成：标记本卡片完成并直接勾选关联 Plan（不关闭本页）'
-								: undefined,
-							disabled: !!entry.draft.submitting || (isDoneAct && card.status === 'done'),
-						}, isDoneAct && card.status === 'done' ? '✓ 已完成' : act.label);
-						sBtn.addEventListener('click', () => void handleRespondAction(entry, act, { textareaEl }));
-						return sBtn;
-					})
-				)
-			);
-		}
-
-		// Receipt of last response
-		if (card.response?.respondedAt) {
-			let actObj = actions.find(a => a.id === card.response.actionId);
-			let statusInfo = STATUS_META[card.status] || STATUS_META.pending;
-			box.appendChild(
-				h('div', { className: 'zmc-receipt' },
-					`上次记录：${actObj ? actObj.label : (card.response.actionId || statusInfo.label)} · ${formatTimeShort(card.response.respondedAt)}`
-				)
-			);
-		}
-
-		return box;
-	}
-
-	function renderLinkedDocsFooter(card) {
-		if (!card.linkedDocs?.length) return null;
-		return h('div', { className: 'zmc-rail-card zmc-docs-footer' },
-			h('div', { className: 'zmc-rail-head' },
-				h('span', { className: 'zmc-rail-title' }, '关联支撑文档'),
-				h('span', { className: 'zmc-panel-badge is-mono' }, String(card.linkedDocs.length))
-			),
-			h('div', { className: 'zmc-docs-list' },
-				card.linkedDocs.map(d => {
-					let btn = h('button', {
-						type: 'button',
-						className: 'zmc-doc-row-btn',
-						title: `打开 Zotero 文档：${d.title} (${d.key})`,
-					},
-						h('span', { className: 'zmc-doc-row-icon' }, '📄'),
-						h('span', { className: 'zmc-doc-row-title' }, d.title || d.key),
-						h('span', { className: 'zmc-doc-row-arrow' }, '↗')
-					);
-					btn.addEventListener('click', () => {
-						void ZoteroMindPlan.openDocument(d.key);
-					});
-					return btn;
-				})
-			)
-		);
-	}
-
-	function renderRightRail(entry) {
-		let card = entry.card;
-		let runState = getLiveRunState(card);
-		let rail = h('aside', { className: 'zmc-rail' });
-
-		let targetBox = renderTargetBox(entry);
-		if (targetBox) rail.appendChild(targetBox);
-
-		if (runState.hasRun) {
-			rail.appendChild(renderLiveHerdrPanel(entry, runState));
-		}
-
-		// Show controls card when not yet launched, OR for non-PR cards / re-decision / soul editing
-		if (!runState.hasRun || card.kind !== 'pr-launch') {
-			rail.appendChild(renderControlsCard(entry, runState));
-		}
-
-		let docsFooter = renderLinkedDocsFooter(card);
-		if (docsFooter) rail.appendChild(docsFooter);
-
-		return rail;
+		return dock;
 	}
 
 	function renderCardIntoEntry(entry) {
@@ -1715,7 +1548,6 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 		let meta = ZoteroMindPlan.getCardKindMeta(card.kind);
 		entry._primaryHandler = null;
 
-		// Keep Zotero tab title synchronized
 		try {
 			let tabObj = window.Zotero_Tabs?._tabs?.find(t => t.id === entry.tabId);
 			if (tabObj) {
@@ -1725,19 +1557,17 @@ var ZoteroMindCardView = window.ZoteroMindCardView = (function () {
 		}
 		catch (_) {}
 
-		let cockpit = h('article', {
-			className: `zmc-cockpit is-kind-${card.kind} is-status-${card.status}`,
+		let page = h('article', {
+			className: `zmc-page is-kind-${card.kind} is-status-${card.status}`,
 			style: { '--zmc-kind-accent': meta.color },
 		},
 			renderHeader(entry),
-			h('div', { className: 'zmc-grid' },
-				renderLeftColumn(entry),
-				renderRightRail(entry)
-			)
+			renderBodyFlow(entry),
+			renderBottomDecisionDock(entry)
 		);
 
 		let existingToast = entry.rootEl.querySelector('.zmc-toast');
-		entry.rootEl.replaceChildren(cockpit);
+		entry.rootEl.replaceChildren(page);
 		if (existingToast) entry.rootEl.appendChild(existingToast);
 	}
 
