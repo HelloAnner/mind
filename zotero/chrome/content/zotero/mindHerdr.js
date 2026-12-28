@@ -5048,37 +5048,28 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 			let newItem = await Zotero.Items.getByLibraryAndKeyAsync(libID, newKey).catch(() => null);
 			let newTitle = newItem?.getDisplayTitle?.() || newItem?.getField?.('title') || '';
 			for (let n of (store?.nodes || [])) {
-				let hasDocRef = Array.isArray(n.docs) && n.docs.some(d => d?.key === oldKey);
-				let hasSrsRef = n.srs?.docKey === oldKey;
-				if (!hasDocRef && !hasSrsRef) continue;
-				let patch = {};
-				if (hasDocRef) {
-					let nextDocs = [];
-					let seen = new Set();
-					for (let d of n.docs) {
-						if (!d?.key) continue;
-						if (d.key === oldKey) {
-							if (!seen.has(newKey)) {
-								seen.add(newKey);
-								nextDocs.push({
-									key: newKey,
-									title: newTitle || d.title || newKey,
-									format: d.format || 'PDF',
-									path: d.path || '',
-								});
-							}
-						}
-						else if (!seen.has(d.key)) {
-							seen.add(d.key);
-							nextDocs.push(d);
+				if (!Array.isArray(n.docs) || !n.docs.some(d => d?.key === oldKey)) continue;
+				let nextDocs = [];
+				let seen = new Set();
+				for (let d of n.docs) {
+					if (!d?.key) continue;
+					if (d.key === oldKey) {
+						if (!seen.has(newKey)) {
+							seen.add(newKey);
+							nextDocs.push({
+								key: newKey,
+								title: newTitle || d.title || newKey,
+								format: d.format || 'PDF',
+								path: d.path || '',
+							});
 						}
 					}
-					patch.docs = nextDocs;
+					else if (!seen.has(d.key)) {
+						seen.add(d.key);
+						nextDocs.push(d);
+					}
 				}
-				if (hasSrsRef) {
-					patch.srs = { ...n.srs, docKey: newKey };
-				}
-				await ZoteroMindPlan.updateNode(n.id, patch, { origin: 'cli', actor: 'mind-orca', immediatePersist: true });
+				await ZoteroMindPlan.updateNode(n.id, { docs: nextDocs }, { origin: 'cli', actor: 'mind-orca', immediatePersist: true });
 				count++;
 			}
 		}
@@ -5415,7 +5406,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 		let items = [];
 		let seenDocKeys = new Set();
 		let seenPlanIds = new Set();
-		let gateLabelMap = { annotate: '待我批注', reading: '待我阅读', review: '待我确认', spaced: '待复习' };
+		let gateLabelMap = { annotate: '待我批注', reading: '待我阅读', review: '待我确认' };
 
 		// 1. Human-gate queue from ZoteroMindPlan — ONLY Today & Overdue (never clutter with future days!),
 		//    PLUS any freshly revised (`justRevised`) gate returned by AI; EXCLUDE gates actively running in background (`dispatching`/`working`).
@@ -5461,7 +5452,7 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 					let primaryDoc = docs[0] || null;
 					let latestRun = getLatestRunFor({ planId: q.id, docKey: primaryDoc?.key || '' }) || q.orcaRun || null;
 					// Ball is in AI's court ONLY when THIS exact gate or a `pdf-revise` on this doc is actively running;
-					// a separate downstream `plan-execute` coding card referencing this PDF must NOT hide spaced reviews or other gates!
+					// a separate downstream `plan-execute` coding card referencing this PDF must NOT hide other gates!
 					let isActivelyRevising = Boolean(
 						latestRun
 						&& (latestRun.state === 'dispatching' || latestRun.state === 'working')
@@ -5491,7 +5482,6 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 						ancestorTitle: q.parentTitle || '',
 						scheduleLabel: q.time?.rangeLabel || '',
 						badgeText: q.time?.badgeText || '今日可处理',
-						srsMeta: q.srs || null,
 						docs,
 						orcaRun: latestRun,
 					});
@@ -5591,7 +5581,6 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 			annotate: items.filter(x => x.bucket === 'annotate').length,
 			reading: items.filter(x => x.bucket === 'reading').length,
 			review: items.filter(x => x.bucket === 'review').length,
-			spaced: items.filter(x => x.bucket === 'spaced').length,
 			agent: items.filter(x => x.bucket === 'waiting_input' || x.bucket === 'error').length,
 		};
 		return { ok: true, counts, items };
@@ -6049,75 +6038,6 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 			clearRevisedFlagsFor({ planId: targetPlan?.id || '', docKey: effDocKey, seriesId: docInfo?.seriesId || '' });
 		}
 
-		// Decision 0: Ebbinghaus Spaced Repetition (SRS · 「待复习」)
-		if (decision === 'srs-enroll') {
-			if (!window.ZoteroMindPlan?.enrollSrsDocument) {
-				showToast('Plan 模块未就绪，无法加入复习队列', 'err', 3500);
-				return { ok: false, error: 'ZoteroMindPlan SRS unavailable' };
-			}
-			try {
-				let res = await ZoteroMindPlan.enrollSrsDocument({
-					docKey: effDocKey,
-					title: docInfo?.title || '',
-					seriesId: docInfo?.seriesId || '',
-					actor: 'ui',
-				});
-				emitStateChange({ reason: 'srs-enroll', docKey: effDocKey });
-				if (res.alreadyEnrolled) {
-					showToast(`已在复习队列中 · R${res.round}/${res.totalRounds}（下次 ${res.nextDate || '今日'}）`, 'info', 3000);
-				}
-				else {
-					let shiftNote = res.shiftedDays ? `（当日达上限顺延 ${res.shiftedDays} 天）` : '';
-					showToast(`🔁 已加入艾宾浩斯复习 · R1 (+${res.intervalDays}天) 排在 ${res.nextDate}${shiftNote}`, 'ok', 3600);
-				}
-				return { ok: true, decision, srs: res };
-			}
-			catch (e) {
-				showToast(`加入复习失败：${e?.message || e}`, 'err', 4000);
-				return { ok: false, error: e?.message || String(e) };
-			}
-		}
-
-		if (decision === 'srs-remember' || decision === 'srs-fuzzy' || decision === 'srs-graduate') {
-			if (!window.ZoteroMindPlan?.completeSrsRound) {
-				showToast('Plan 模块未就绪，无法记录复习结果', 'err', 3500);
-				return { ok: false, error: 'ZoteroMindPlan SRS unavailable' };
-			}
-			let outcome = decision.replace('srs-', '');
-			try {
-				let srsSt = ZoteroMindPlan.getSrsStatus({ docKey: effDocKey, seriesId: docInfo?.seriesId || '' });
-				let res = await ZoteroMindPlan.completeSrsRound({
-					nodeId: srsSt?.activeRoundNode?.id || (targetPlan?.humanGate === 'spaced' ? targetPlan.id : ''),
-					docKey: effDocKey,
-					seriesId: docInfo?.seriesId || '',
-					outcome,
-					actor: 'ui',
-				});
-				emitStateChange({ reason: 'srs-review', decision, docKey: effDocKey, srs: res });
-				// Close finished review tab, remove from 「正在阅读」, and smoothly open next waiting doc
-				await advanceAfterReaderAction(effDocKey, { preferredBucket: 'spaced' });
-				if (res.graduated) {
-					let msg = outcome === 'graduate'
-						? '🎓 已结束复习 · 不再提醒'
-						: `🎓 全部 ${res.totalRounds} 轮复习完成 · 正式毕业！`;
-					showToast(msg, 'ok', 3600);
-				}
-				else if (outcome === 'fuzzy') {
-					let shiftNote = res.shiftedDays ? `（顺延 ${res.shiftedDays} 天）` : '';
-					showToast(`↻ 已安排巩固 (+${res.nextInterval}天) · 排在 ${res.nextDate}${shiftNote}`, 'info', 3400);
-				}
-				else {
-					let shiftNote = res.shiftedDays ? `（当日达上限顺延 ${res.shiftedDays} 天）` : '';
-					showToast(`✓ 记住了 · 下一轮 R${res.nextRound}/${res.totalRounds} (+${res.nextInterval}天) 排在 ${res.nextDate}${shiftNote}`, 'ok', 3600);
-				}
-				return { ok: true, decision, srs: res };
-			}
-			catch (e) {
-				showToast(`记录复习失败：${e?.message || e}`, 'err', 4200);
-				return { ok: false, error: e?.message || String(e) };
-			}
-		}
-
 		// Decision 1: 「已批注」 -> 视频 [vN 成片确认] 自动派生 v(N+1) 节点并派发 1003；其余文档打回触发 pdf-revise
 		if (decision === 'annotated') {
 			if (!openPopover && targetPlan && parseMotionGateMeta(targetPlan)) {
@@ -6334,27 +6254,6 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 				displayState = 'idle';
 			}
 		}
-		let srsStatus = null;
-		if (window.ZoteroMindPlan?.getSrsStatus) {
-			try {
-				await ZoteroMindPlan.ensureLoaded();
-				let st = ZoteroMindPlan.getSrsStatus({ docKey: attKey, seriesId: docInfo?.seriesId || '' });
-				srsStatus = {
-					enrolled: !!st.enrolled,
-					active: !!st.active,
-					graduated: !!st.graduated,
-					dueNow: !!st.dueNow,
-					overdue: !!st.overdue,
-					round: st.round || 0,
-					totalRounds: st.totalRounds || 5,
-					intervalDays: st.intervalDays || 1,
-					isConsolidation: !!st.isConsolidation,
-					nextDate: st.nextDate || '',
-					roundNodeId: st.activeRoundNode?.id || '',
-				};
-			}
-			catch (_) {}
-		}
 		return {
 			itemKey: attKey,
 			targetLabel: `${resolved.target.env} · ${resolved.target.repoName || '默认'}`,
@@ -6366,7 +6265,6 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 			linkedPlanStatus: lp?.status || '',
 			linkedPlanHumanGate: lp?.humanGate || '',
 			canCompletePlan: Boolean(lp && lp.status !== 'done'),
-			srs: srsStatus,
 			state: displayState,
 			activePreset: latestRun?.preset || '',
 			runId: latestRun?.runId || '',

@@ -7,7 +7,7 @@ export const DEFAULT_PLAN_ROOT = process.env.ZMIND_PLAN_DIR
 
 const VALID_STATUSES = new Set(['todo', 'in_progress', 'done', 'paused']);
 const VALID_KINDS = new Set(['plan', 'deliverable', 'criterion']);
-const VALID_HUMAN_GATES = new Set(['', 'reading', 'annotate', 'review', 'spaced']);
+const VALID_HUMAN_GATES = new Set(['', 'reading', 'annotate', 'review']);
 
 export function normalizeHumanGate(raw) {
 	if (raw === null || raw === undefined || raw === false) return '';
@@ -16,7 +16,6 @@ export function normalizeHumanGate(raw) {
 	if (g === 'read' || g === 'reading' || g === 'pdf' || g === 'doc' || g === '阅读' || g === '待阅读' || g === '待我阅读') return 'reading';
 	if (g === 'annotate' || g === 'annotation' || g === 'comment' || g === 'mark' || g === '批注' || g === '待批注' || g === '待我批注') return 'annotate';
 	if (g === 'review' || g === 'approve' || g === 'confirm' || g === 'check' || g === 'human' || g === '审阅' || g === '待审阅' || g === '确认' || g === '待确认' || g === '待我确认' || g === '人工') return 'review';
-	if (g === 'spaced' || g === 'srs' || g === 'ebbinghaus' || g === 'memory' || g === '复习' || g === '待复习' || g === '待我复习' || g === '艾宾浩斯') return 'spaced';
 	return VALID_HUMAN_GATES.has(g) ? g : '';
 }
 
@@ -24,7 +23,6 @@ export function humanGateLabel(gate) {
 	if (gate === 'reading') return '待我阅读';
 	if (gate === 'annotate') return '待我批注';
 	if (gate === 'review') return '待我确认';
-	if (gate === 'spaced') return '待复习';
 	return '';
 }
 const DEFAULT_NODE_W = 268;
@@ -486,7 +484,7 @@ function getActiveHumanGateIntervalsLocal(store, excludeId = null) {
 		if (!n || n.id === excludeId) continue;
 		if (n.status === 'done' || n.status === 'paused') continue;
 		const gate = normalizeHumanGate(n.humanGate);
-		if (!gate || gate === 'spaced') continue;
+		if (!gate) continue;
 		const iv = computeHumanScheduleInterval(n.schedule);
 		if (!iv) continue;
 		out.push({ node: n, gate, interval: iv });
@@ -545,7 +543,7 @@ export function checkHumanGateScheduleConflictsLocal(store, {
 	dailyCapMinutes = DEFAULT_HUMAN_DAILY_CAP_MINUTES,
 } = {}) {
 	const gate = normalizeHumanGate(humanGate);
-	if (!gate || gate === 'spaced' || status === 'done' || status === 'paused') {
+	if (!gate || status === 'done' || status === 'paused') {
 		return { hasConflict: false, conflicts: [], dailyTotalMinutes: 0, dailyCapMinutes, exceedsDailyCap: false, suggestedSlot: null };
 	}
 	const cand = computeHumanScheduleInterval(schedule);

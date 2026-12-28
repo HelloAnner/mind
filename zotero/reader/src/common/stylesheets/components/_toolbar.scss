@@ -171,19 +171,6 @@
 	background: color-mix(in srgb, var(--fill-quinary) 70%, transparent);
 	-moz-window-dragging: no-drag;
 
-	.orca-srs-stage {
-		display: inline-flex;
-		align-items: center;
-		height: 22px;
-		padding: 0 6px;
-		border-radius: 5px;
-		background: rgba(94, 138, 106, 0.13);
-		color: #3B6147;
-		font-size: 11px;
-		font-weight: 700;
-		white-space: nowrap;
-	}
-
 	.orca-btn {
 		position: relative;
 		display: inline-flex;
@@ -248,41 +235,6 @@
 			border-color: rgba(217, 119, 87, 0.38);
 		}
 
-		&.is-srs-remember {
-			color: #2F6846;
-			background: rgba(94, 138, 106, 0.16);
-			border-color: rgba(94, 138, 106, 0.42);
-
-			&:hover {
-				background: rgba(94, 138, 106, 0.26);
-			}
-		}
-
-		&.is-srs-fuzzy {
-			color: #9A6315;
-			background: rgba(180, 114, 34, 0.13);
-			border-color: rgba(180, 114, 34, 0.36);
-
-			&:hover {
-				background: rgba(180, 114, 34, 0.22);
-			}
-		}
-
-		&.is-srs-end {
-			color: #73726C;
-		}
-
-		&.is-srs-enrolled {
-			color: #3B6147;
-			background: rgba(94, 138, 106, 0.11);
-			border-color: rgba(94, 138, 106, 0.32);
-		}
-
-		&.is-srs-graduated {
-			color: #5E5D59;
-			opacity: 0.85;
-		}
-
 		.orca-badge {
 			display: inline-flex;
 			align-items: center;
@@ -342,11 +294,6 @@
 	@media (prefers-color-scheme: dark) {
 		background: rgba(255, 255, 255, 0.06);
 
-		.orca-srs-stage {
-			background: rgba(0, 192, 111, 0.14);
-			color: #6ae4b9;
-		}
-
 		.orca-btn {
 			color: #e6e6e6;
 
@@ -396,41 +343,6 @@
 				color: #ff9e64;
 				background: rgba(255, 158, 100, 0.15);
 				border-color: rgba(255, 158, 100, 0.42);
-			}
-
-			&.is-srs-remember {
-				color: #6ae4b9;
-				background: rgba(0, 192, 111, 0.16);
-				border-color: rgba(0, 192, 111, 0.42);
-
-				&:hover {
-					background: rgba(0, 192, 111, 0.25);
-				}
-			}
-
-			&.is-srs-fuzzy {
-				color: #fec43f;
-				background: rgba(254, 196, 63, 0.14);
-				border-color: rgba(254, 196, 63, 0.38);
-
-				&:hover {
-					background: rgba(254, 196, 63, 0.22);
-				}
-			}
-
-			&.is-srs-end {
-				color: #a6a6a6;
-			}
-
-			&.is-srs-enrolled {
-				color: #6ae4b9;
-				background: rgba(0, 192, 111, 0.13);
-				border-color: rgba(0, 192, 111, 0.34);
-			}
-
-			&.is-srs-graduated {
-				color: #a6a6a6;
-				opacity: 0.85;
 			}
 
 			.orca-badge {

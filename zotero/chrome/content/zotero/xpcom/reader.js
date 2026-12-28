@@ -1303,16 +1303,6 @@ class ReaderInstance {
 								});
 								ok = !!res?.ok;
 							}
-							else if (action === 'srs-enroll' || action === 'srs-remember' || action === 'srs-fuzzy' || action === 'srs-graduate') {
-								let res = await mo.handleReaderDecision({
-									docKey: this._item.key,
-									planId: payload?.planId || '',
-									decision: action,
-									anchorX,
-									anchorY,
-								});
-								ok = !!res?.ok;
-							}
 							else if (action === 'complete-plan' && payload?.planId) {
 								let res = await mo.completeLinkedPlan(payload.planId);
 								ok = !!res?.ok;
