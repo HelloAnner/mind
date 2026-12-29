@@ -27,6 +27,24 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 	const MODELS_TTL_MS = 30 * 60 * 1000;
 	const ACTIVE_STATES = new Set(['dispatching', 'working', 'waiting_input']);
 	const VALID_STATES = new Set(['idle', 'dispatching', 'working', 'waiting_input', 'done', 'error', 'stale']);
+	const DOC_SCOPED_PRESETS = new Set(['pdf-revise', 'pdf-to-code', 'pdf-discuss', 'pdf-export-feishu']);
+
+	function runHasDocIdentity(r) {
+		return Boolean(r && (String(r.seriesId || '').trim() || String(r.attachmentKey || '').trim() || String(r.docKey || '').trim()));
+	}
+
+	function matchesRunDoc(r, { docKey = '', itemKey = '', parentKey = '', seriesId = '' } = {}) {
+		if (!r) return false;
+		let runSeries = String(r.seriesId || '').trim();
+		let targetSeries = String(seriesId || '').trim();
+		if (targetSeries && runSeries) {
+			return runSeries === targetSeries;
+		}
+		let targetKeys = new Set([docKey, itemKey, parentKey].map(k => String(k || '').trim()).filter(Boolean));
+		if (!targetKeys.size) return false;
+		let runKeys = [r.attachmentKey, r.docKey].map(k => String(k || '').trim()).filter(Boolean);
+		return runKeys.some(k => targetKeys.has(k));
+	}
 	const HOME_DIR = (() => {
 		try {
 			return Services.dirsvc.get('Home', Components.interfaces.nsIFile).path;
@@ -899,9 +917,11 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 			keys.push(`plan:${planId}`);
 			return keys;
 		}
+		// Doc-scoped runs MUST isolate sticky sessions strictly by document identity (seriesId / docKey)
+		// so multiple PDFs attached to the same Plan node never hijack each other's Herdr tab.
 		if (seriesId) keys.push(`series:${seriesId}`);
-		if (planId) keys.push(`plan:${planId}`);
 		if (docKey) keys.push(`doc:${docKey}`);
+		if (!keys.length && planId) keys.push(`plan:${planId}`);
 		return keys;
 	}
 
@@ -916,10 +936,22 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 		if (!ttlMs) return null;
 		let now = Date.now();
 		let keys = getStickyBindingKeys({ kind, seriesId, planId, docKey });
+		let isDocLookup = kind !== 'plan' && Boolean(seriesId || docKey);
 		for (let k of keys) {
 			let entry = _sessions.entries[k];
 			if (!entry || !entry.orcaSessionId) continue;
 			if (env && entry.env && entry.env !== env) continue;
+			if (isDocLookup) {
+				if (seriesId && entry.seriesId && entry.seriesId !== seriesId) continue;
+				if (!seriesId && docKey && entry.docKey && entry.docKey !== docKey) continue;
+			}
+			// Never hijack a Herdr pane that is currently running an active task
+			let paneId = entry.paneId || entry.orcaSessionId;
+			let busyWithActiveRun = (_runs || []).some(r =>
+				ACTIVE_STATES.has(r.state)
+				&& (r.paneId === paneId || r.orcaSessionId === paneId)
+			);
+			if (busyWithActiveRun) continue;
 			let expMs = Date.parse(entry.expiresAt || '') || (Date.parse(entry.lastUsedAt || entry.createdAt || '') + ttlMs);
 			if (Number.isFinite(expMs) && expMs <= now) continue;
 			return { bindingKey: k, entry };
@@ -2407,8 +2439,10 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 	function buildSessionTitle({ preset = 'pdf-revise', planNode = null, docInfo = null, customTitle = '' } = {}) {
 		let custom = String(customTitle || '').trim();
 		if (custom) return custom.slice(0, 60);
-		// User preference: clear, human-readable title matching the Plan card title whenever linked!
-		if (planNode && planNode.title) {
+		// User preference: clear, human-readable title matching the Plan card title whenever 1:1 linked;
+		// for multi-doc Plan nodes, doc-level revisions use the specific PDF title so each doc's Herdr tab is distinguishable.
+		let isMultiDocPlan = Array.isArray(planNode?.docs) && planNode.docs.length > 1;
+		if (planNode && planNode.title && !(DOC_SCOPED_PRESETS.has(preset) && isMultiDocPlan && docInfo?.title)) {
 			let pTitle = String(planNode.title).trim();
 			if (preset === 'pdf-revise') {
 				let clean = pTitle.startsWith('修订') || pTitle.includes('批注') ? pTitle : `修订：${pTitle}`;
@@ -2670,11 +2704,11 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 		return _runs.filter(r => ACTIVE_STATES.has(r.state));
 	}
 
-	function findActiveRunFor({ docKey = '', seriesId = '', planId = '', cardId = '', kind = '', preset = '' } = {}) {
+	function findActiveRunFor({ docKey = '', itemKey = '', parentKey = '', seriesId = '', planId = '', cardId = '', kind = '', preset = '' } = {}) {
 		if (!_runs) return null;
 		let isCardMode = Boolean(cardId) && (kind === 'card' || preset === 'card-launch');
 		let isPlanMode = Boolean(planId) && (kind === 'plan' || preset === 'plan-execute' || preset === 'action-brief-pdf');
-		let isDocMode = kind === 'doc' || preset === 'pdf-revise';
+		let isDocMode = kind === 'doc' || DOC_SCOPED_PRESETS.has(preset);
 		return _runs.find(r => {
 			if (!ACTIVE_STATES.has(r.state)) return false;
 			if (isCardMode) {
@@ -2684,25 +2718,33 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 				// Plan cards deduplicate strictly by planId so multiple cards sharing a prerequisite/reference PDF run in parallel
 				return Boolean(r.planId && r.planId === planId);
 			}
-			if (isDocMode && r.kind === 'plan' && r.preset !== 'pdf-revise') {
-				// A read-only plan-execute run referencing this PDF must not block doc-level actions (e.g. pdf-revise)
-				return false;
+			if (isDocMode) {
+				// Doc-level status & deduplication MUST match strictly by THIS document's identity
+				// (seriesId / attachmentKey / docKey) so sibling PDFs attached to the same Plan node never bleed into or block each other.
+				if (r.kind !== 'doc' && !DOC_SCOPED_PRESETS.has(r.preset)) return false;
+				return matchesRunDoc(r, { docKey, itemKey, parentKey, seriesId });
 			}
 			if (cardId && r.cardId && r.cardId === cardId) return true;
-			if (planId && r.planId && r.planId === planId) return true;
-			if (seriesId && r.seriesId && r.seriesId === seriesId) return true;
-			if (docKey && (r.docKey === docKey || r.attachmentKey === docKey)) return true;
+			if (matchesRunDoc(r, { docKey, itemKey, parentKey, seriesId })) return true;
+			if (planId && r.planId && r.planId === planId) {
+				if ((docKey || itemKey || parentKey || seriesId) && runHasDocIdentity(r)) return false;
+				return true;
+			}
 			return false;
 		}) || null;
 	}
 
-	function getLatestRunFor({ docKey = '', seriesId = '', planId = '', cardId = '' } = {}) {
+	function getLatestRunFor({ docKey = '', itemKey = '', parentKey = '', seriesId = '', planId = '', cardId = '', kind = '', preset = '' } = {}) {
 		if (!_runs) return null;
+		let isDocMode = kind === 'doc' || DOC_SCOPED_PRESETS.has(preset);
 		return _runs.find(r => {
+			if (isDocMode) {
+				if (r.kind !== 'doc' && !DOC_SCOPED_PRESETS.has(r.preset)) return false;
+				return matchesRunDoc(r, { docKey, itemKey, parentKey, seriesId });
+			}
 			if (cardId && r.cardId === cardId) return true;
+			if (matchesRunDoc(r, { docKey, itemKey, parentKey, seriesId })) return true;
 			if (planId && r.planId === planId) return true;
-			if (seriesId && r.seriesId && r.seriesId === seriesId) return true;
-			if (docKey && (r.docKey === docKey || r.attachmentKey === docKey)) return true;
 			return false;
 		}) || null;
 	}
@@ -2881,6 +2923,8 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 			preset,
 			cardId,
 			docKey: docInfo?.attachmentKey || docKey,
+			itemKey: docInfo?.itemKey || docKey,
+			parentKey: docInfo?.parentKey || '',
 			seriesId: docInfo?.seriesId || '',
 			planId: planNode?.id || planId,
 		});
@@ -6238,11 +6282,15 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 		}
 
 		// 2. Mark matching pdf-revise run as done + justRevised/reopenedToWaiting (or create a lightweight revised record for standalone docs)
-		let matchedRun = _runs.find(r =>
-			(planNode && r.planId === planNode.id)
-			|| (docInfo?.seriesId && r.seriesId === docInfo.seriesId)
-			|| (finalDocKey && (r.docKey === finalDocKey || r.attachmentKey === finalDocKey))
-		) || null;
+		let hasDocTarget = Boolean(docInfo?.seriesId || finalDocKey);
+		let matchedRun = hasDocTarget
+			? (_runs.find(r => matchesRunDoc(r, {
+				docKey: finalDocKey,
+				itemKey: docInfo?.itemKey || '',
+				parentKey: docInfo?.parentKey || '',
+				seriesId: docInfo?.seriesId || '',
+			})) || _runs.find(r => planNode && r.planId === planNode.id && !runHasDocIdentity(r)) || null)
+			: (_runs.find(r => planNode && r.planId === planNode.id) || null);
 		if (matchedRun) {
 			if (ACTIVE_STATES.has(matchedRun.state)) {
 				matchedRun.state = 'done';
@@ -6298,12 +6346,13 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 		};
 	}
 
-	function clearRevisedFlagsFor({ planId = '', docKey = '', seriesId = '' } = {}) {
+	function clearRevisedFlagsFor({ planId = '', docKey = '', itemKey = '', parentKey = '', seriesId = '' } = {}) {
 		let dirty = false;
+		let hasDocTarget = Boolean(docKey || itemKey || parentKey || seriesId);
 		for (let r of (_runs || [])) {
-			let match = (planId && r.planId === planId)
-				|| (seriesId && r.seriesId === seriesId)
-				|| (docKey && (r.docKey === docKey || r.attachmentKey === docKey));
+			let match = hasDocTarget
+				? (matchesRunDoc(r, { docKey, itemKey, parentKey, seriesId }) || (!runHasDocIdentity(r) && planId && r.planId === planId))
+				: Boolean(planId && r.planId === planId);
 			if (match && (r.justRevised || r.reopenedToWaiting)) {
 				r.justRevised = false;
 				r.reopenedToWaiting = false;
@@ -7166,22 +7215,19 @@ var ZoteroMindHerdr = window.ZoteroMindHerdr = (function () {
 			ts: Date.now(),
 		});
 		let activeRun = findActiveRunFor({
+			kind: 'doc',
 			docKey: attKey,
+			itemKey: docInfo?.itemKey || itemKey,
+			parentKey: docInfo?.parentKey || '',
 			seriesId: docInfo?.seriesId || '',
-			planId: lp?.id || '',
 		});
-		// Do not let a separate downstream `plan-execute` coding task lock the PDF Reader toolbar
-		if (activeRun && activeRun.preset === 'plan-execute' && (!lp?.id || activeRun.planId !== lp.id)) {
-			activeRun = null;
-		}
 		let latestRun = activeRun || getLatestRunFor({
+			kind: 'doc',
 			docKey: attKey,
+			itemKey: docInfo?.itemKey || itemKey,
+			parentKey: docInfo?.parentKey || '',
 			seriesId: docInfo?.seriesId || '',
-			planId: lp?.id || '',
 		});
-		if (latestRun && latestRun.preset === 'plan-execute' && (!lp?.id || latestRun.planId !== lp.id)) {
-			latestRun = null;
-		}
 		// Ensure focus poller picks up this doc immediately if it is currently focused and active
 		if (activeRun) {
 			let scope = getCurrentFocusScope();
@@ -7433,7 +7479,8 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 		await ensureLoaded();
 		ensureStyles();
 
-		let kind = (preset === 'plan-execute' || (planId && !docKey) || (planId && preset !== 'pdf-revise')) ? 'plan' : 'doc';
+		let isDocPreset = DOC_SCOPED_PRESETS.has(preset);
+		let kind = (preset === 'plan-execute' || preset === 'action-brief-pdf' || (planId && !docKey) || (planId && !isDocPreset)) ? 'plan' : 'doc';
 		let activePreset = preset || (kind === 'plan' ? 'plan-execute' : 'pdf-revise');
 
 		// Instant zero-popup mode (Shift+click or clickMode === 'instant')
@@ -7463,6 +7510,8 @@ body.zmo-paused-anim .zmo-dot-waiting { animation-play-state: paused !important;
 			kind: planId && !docKey ? 'plan' : 'doc',
 			preset: activePreset,
 			docKey: resolved.docInfo?.attachmentKey || docKey,
+			itemKey: resolved.docInfo?.itemKey || docKey,
+			parentKey: resolved.docInfo?.parentKey || '',
 			seriesId: resolved.docInfo?.seriesId || '',
 			planId: effectivePlanNode?.id || planId,
 		});
